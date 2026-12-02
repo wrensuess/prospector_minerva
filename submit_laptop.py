@@ -53,7 +53,7 @@ if __name__ == '__main__':
         os.system('python '+_cmd)#, jobname='mb', log_dir=logdir, acc=acc, i=idx0, wtime=wtime, env='prosp-dev')
         time.sleep(0.05)
 
-
+    '''
     ################################ step 2. post-prsocessing ################################
 
     wtime = 48
@@ -113,3 +113,4 @@ if __name__ == '__main__':
     print(_cmd)
     # run_params(_cmd, jobname='spec', log_dir='log/', acc='sc', i=0, wtime=10)
     os.system('python '+_cmd)
+    '''
