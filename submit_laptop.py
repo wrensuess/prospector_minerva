@@ -6,12 +6,13 @@ from utils import get_dir
 
 if __name__ == '__main__':
     
-    field = 'UDS'
+    #field = 'UDS'
     ###ver = 'test' #'v0.0_LW_Kf444w_SUPER'
     ###spsver = 'spsv0.0'
-    ver = 'v0.01_LW_Kf444w_SUPER'
-    spsver = 'spsv0.01'
-    outdir = '../test_prospector/' # make sure slash at end
+    #ver = 'v0.01_LW_Kf444w_SUPER'
+    #spsver = 'spsv0.01'
+    
+    outdir = '../test_abhiyan/' # make sure slash at end
     ncores = 1 # this might actually be the number of fits that each core does? test.
     chaindir = 'chains_parrot_{}_{}'.format(ver, spsver) # where to put the chains
     fast_dyn = 2 # real fits that we're using should be 0! 1 is faster fit for testing, 2 is fully debug mode
@@ -20,12 +21,13 @@ if __name__ == '__main__':
     
     print("make sure youre in the prosp environment!! this script doesn't activate it for you :P")
 
-    catalog = 'MINERVA-{}_{}_CATALOG.fits'.format(field, ver)
+    #catalog = 'MINERVA-{}_{}_CATALOG.fits'.format(field, ver)
+    catalog = 'UNCOVER-abell_v5.3.0_CATALOG.fits'
 
     #cat = Table.read(get_dir("phot", outdir)+catalog) # this can be updated as needed
     cat = Table.read('../phot_catalog/' + catalog) ###
     tot = np.arange(len(cat))
-    assert len(tot) <= 5 # let's not go crazy here -- obviously update later!
+    #assert len(tot) <= 5 # let's not go crazy here -- obviously update later!
     
     # divide the thing into cores
     groups = np.array_split(tot, ncores) # divide the total number into xxx cores
@@ -44,10 +46,10 @@ if __name__ == '__main__':
     for igroup in range(len(groups)):
         idx0 = groups[igroup][0]
         idx1 = groups[igroup][-1] + 1 # +1 b/c id1 is not included when running the fit
-        if 'zspec' in catalog:
-            _cmd = 'uncover_gen1_parrot_phisfhzspec_params.py --catalog {} --idx0 {} --idx1 {} --outdir {}'.format(catalog, idx0, idx1, outdir)
-        else:
-            _cmd = 'uncover_gen1_parrot_phisfh_params.py --catalog {} --idx0 {} --idx1 {} --outdir {} --dyn {}'.format(catalog, idx0, idx1, outdir+chaindir, fast_dyn)
+        #if 'zspec' in catalog:
+        #    _cmd = 'uncover_gen1_parrot_phisfhzspec_params.py --catalog {} --idx0 {} --idx1 {} --outdir {}'.format(catalog, idx0, idx1, outdir)
+        #else:
+        _cmd = 'uncover_gen1_parrot_phisfh_params.py --catalog {} --idx0 {} --idx1 {} --outdir {} --dyn {}'.format(catalog, idx0, idx1, outdir+chaindir, fast_dyn)
         if igroup == 0:
             print(_cmd)
         os.system('python '+_cmd)#, jobname='mb', log_dir=logdir, acc=acc, i=idx0, wtime=wtime, env='prosp-dev')
