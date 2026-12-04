@@ -33,6 +33,7 @@ if __name__ == '__main__':
     
     # divide the thing into cores
     groups = np.array_split(tot, ncores) # divide the total number into xxx cores
+    print(groups)
 
     # create output and log directories
     isExist = os.path.exists(outdir + chaindir)
