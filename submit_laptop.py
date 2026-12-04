@@ -11,6 +11,8 @@ if __name__ == '__main__':
     ###spsver = 'spsv0.0'
     #ver = 'v0.01_LW_Kf444w_SUPER'
     #spsver = 'spsv0.01'
+    ver = 'v5.3.0'
+    spsver = 'sps0'
     
     outdir = '../test_abhiyan/' # make sure slash at end
     ncores = 1 # this might actually be the number of fits that each core does? test.
