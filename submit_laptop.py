@@ -45,7 +45,7 @@ if __name__ == '__main__':
         os.makedirs(logdir)
         print("new log directory created:", logdir)
    
-    for igroup in range(len(groups)):
+    for igroup in range(1):#len(groups)):
         idx0 = groups[igroup][0]
         idx1 = groups[igroup][-1] + 1 # +1 b/c id1 is not included when running the fit
         #if 'zspec' in catalog:

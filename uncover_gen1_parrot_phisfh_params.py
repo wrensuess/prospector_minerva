@@ -95,6 +95,7 @@ print(run_params)
 # load catalog
 mdir = ut_cwd.photdir
 cat = Table.read(mdir+catalog_file)
+print(cat['id'])
 #fit_cat_id = np.loadtxt(mdir+fit_file)[args.idx0:args.idx1] #w/o load balancer, for v0721
 #print(fit_cat_id)
 
