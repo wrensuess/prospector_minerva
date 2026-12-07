@@ -1,16 +1,17 @@
-"""Combine redshift-window NSS runs into one posterior and evidence, and compare with
-free-redshift runs.
+"""Combine redshift-window NSS runs of one galaxy into one posterior and evidence, and compare
+with free-redshift runs.
 
-Each window run used efsps's p(z) restricted to the table nodes inside the window and
-renormalised, so
+Each window run sampled the full z prior restricted to its window and renormalised, so
 
-    Z_total = sum_w P_w Z_w,    P_w = integral of the full-range p(z) over the window,
+    Z_total = sum_w P_w Z_w,    P_w = the full z prior's mass inside the window,
 
-provided the window edges are table nodes (they then tile the full range exactly).
-The combined posterior weights each window's samples by P_w Z_w / Z_total.
+with P_w from each fit's own prior (fit_config.window_prior_mass): uniform z -> the window's
+fraction of the full z range; number_density -> the integral of efsps's n(z) over the table
+nodes inside the window (window edges must be table nodes to tile the range exactly). The
+combined posterior weights each window's samples by P_w Z_w / Z_total. Fits made before prior
+files need --priors FILE (the prior they were made with).
 """
 import argparse
-import glob
 import json
 import os
 import sys
@@ -18,24 +19,16 @@ import sys
 import numpy as np
 from scipy.special import logsumexp
 
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
-from efsps_photfit.priors import RedshiftPrior
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fit_config                                                  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--id", required=True)
 p.add_argument("--results", default="results")
 p.add_argument("--windows", nargs="+", required=True, help="run tags of the window runs")
 p.add_argument("--free", nargs="*", default=[], help="run tags of free-redshift runs")
+p.add_argument("--priors", default=None, help="prior file, for window fits made before prior files")
 args = p.parse_args()
-
-full = RedshiftPrior(0.01, 15.0)
-zn, pn = full.z_nodes, full.pdf_nodes
-
-
-def prior_mass(lo, hi):
-    m = (zn >= lo - 1e-9) & (zn <= hi + 1e-9)
-    return float(np.trapezoid(pn[m], zn[m]))
-
 
 edges = np.array([0.0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 10, 12, 15.1])
 
@@ -44,18 +37,25 @@ def zhist(z, w):
     return np.array([w[(z >= a) & (z < b)].sum() for a, b in zip(edges[:-1], edges[1:])])
 
 
-rows, parts = [], []
+rows, parts, full = [], [], None
 for tag in args.windows:
-    s = json.load(open(os.path.join(args.results, f"{args.id}_{tag}.json")))
+    js = os.path.join(args.results, f"{args.id}_{tag}.json")
+    s = json.load(open(js))
     d = np.load(os.path.join(args.results, f"{args.id}_{tag}.npz"))
-    lo, hi = s["settings"]["z_window"]
-    lo_node = zn[zn >= lo - 1e-9][0]
-    hi_node = zn[zn <= hi + 1e-9][-1]
-    P = prior_mass(lo_node, hi_node)
-    rows.append((tag, lo_node, hi_node, P, s["logZ"], s["logZ_err"], s["max_logL"],
-                 s["model_rows_evaluated"], s["wall_s"]))
+    try:
+        wp = fit_config.window_prior_mass(s, args.priors, what=js)
+    except fit_config.PriorConfigError as e:
+        raise SystemExit(f"REFUSED: {e}")
+    if full is not None and wp["full"] != full:
+        raise SystemExit(f"REFUSED: {js}: its full z prior {wp['full']} differs from the first "
+                         f"window's {full}; windows of different priors do not combine")
+    full = wp["full"]
+    P = wp["P"]
+    rows.append((tag, wp["lo"], wp["hi"], P, s["logZ"], s["logZ_err"], s["max_logL"],
+                 s.get("model_rows_evaluated") or 0, s["wall_s"]))
     iz = list(d["names"]).index("zred")
     parts.append((d["theta"][:, iz], d["w"], s["logZ"] + np.log(P), s["logZ_err"]))
+print(f"full z prior: {full}")
 
 cover = sum(r[3] for r in rows)
 logZ_terms = np.array([pt[2] for pt in parts])

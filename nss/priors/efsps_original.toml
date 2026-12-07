@@ -1,0 +1,39 @@
+# Legacy: efsps-photfit's own prior, exactly (its config.PARAMETER_TABLE and NZSFH at 6d5ab6d),
+# the prior of the NSS runs before 2026-11-11. Not for new fits.
+#   python fit_config.py show priors/efsps_original.toml --diff priors/production.toml
+
+[redshift]
+zred = { prior = "number_density", bounds = [0.001, 15.0] }  # Prospector-beta n(z) (pdf_of_z_l20t18); emulator range is 0.01–15
+
+[stars]
+logmass = { prior = "mass_function", bounds = [7.0, 12.5], mass_function = "leja20_tacchella18" }
+#   Leja+20 below z = 3, blended into Tacchella+18 above z = 4; floor 10^7
+logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
+#   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
+logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }
+#   all 9 ratios; truncated at the (symmetric) bounds; the emulator clips them to ±4
+afe = { fixed = 0.0 }                                       # [α/Fe], solar-scaled
+
+[dust]
+dust2          = { prior = "uniform", bounds = [0.0, 4.0] }                   # τ_V of diffuse dust
+dust_index     = { prior = "uniform", bounds = [-2.0, 0.5] }                  # emulator clips to [-1, 0.4]
+dust1_fraction = { prior = "truncnormal", bounds = [0.0, 2.0], mu = 1.0, sigma = 0.3 }   # birth-cloud dust1 / dust2
+av_cap = "none"                                                               # no A_V cap
+duste_umin  = { prior = "uniform", bounds = [0.1, 25.0] }        # minimum radiation-field intensity
+duste_qpah  = { prior = "uniform", bounds = [0.5, 7.0] }         # emulator clips to [0.5, 4.58]
+duste_gamma = { prior = "log_uniform", bounds = [1e-3, 0.15] }   # warm-dust fraction
+
+[agn]
+fagn    = { prior = "log_uniform", bounds = [1e-5, 3.0] }        # log-uniform AGN fraction
+agn_tau = { prior = "log_uniform", bounds = [5.0, 150.0] }       # AGN torus optical depth
+
+[nebular]
+gas_logz = { prior = "uniform", bounds = [-2.0, 0.5] }           # gas-phase metallicity, free of logzsol
+gas_logu = { prior = "uniform", bounds = [-4.0, -1.0] }          # ionisation parameter
+gas_logn = { prior = "uniform", bounds = [1.0001, 3.9999] }      # log n_H [cm^-3]
+delta_ionspec_logLratio2 = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising-spectrum shape offset
+delta_ionspec_logLratio3 = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising-spectrum shape offset
+delta_gas_logqion        = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising photon rate offset
+gas_logno   = { fixed = 0.0 }                                    # log N/O relative to E-FSPS's default scaling
+gas_logco   = { fixed = 0.0 }                                    # log C/O relative to E-FSPS's default scaling
+eline_sigma = { fixed = 100.0 }                                  # line width, km/s

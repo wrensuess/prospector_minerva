@@ -132,9 +132,15 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
 
 def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                 max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
-                keep_discards=10000, mass_coord="cdf", dust_prior=None, max_iterations=None):
-    if dust_prior is not None and mass_coord != "marginal":
-        raise ValueError("the dust prior is implemented for --mass-coord marginal only")
+                keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None):
+    """dust_cap: None (default) = the A_V cap of the prior the model was built from
+    (model.nss_prior_config, the prior file's av_cap); "none" = no cap; a dict (dust2 units)
+    replaces it (mass_marginal.model_dust_cap). The cap lives in the mass integral, so
+    mass_coord "cdf" refuses a prior whose av_cap is on."""
+    from mass_marginal import model_dust_cap
+    if model_dust_cap(model, dust_cap) is not None and mass_coord != "marginal":
+        raise ValueError("the prior's A_V cap (av_cap) is applied only with --mass-coord "
+                         f"marginal, not {mass_coord}; use a prior file with av_cap = \"none\"")
     if mass_coord == "cdf":
         ll = JaxLogLike(model)
         res = run_nss_core(ll, model.n_dim, n_live, num_delete,
@@ -148,7 +154,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
     # mass integrated out of the likelihood (mass_marginal.py): 25 sampled parameters;
     # prior draws in the standard 26-d cube, mapped to the sampled coordinates
     from mass_marginal import MassMarginal
-    mm = MassMarginal(model, dust_prior=dust_prior)
+    mm = MassMarginal(model, dust_cap=dust_cap)
     res = run_nss_core(mm.loglike, mm.n_dim, n_live, num_delete, num_inner_steps, seed,
                        termination, max_seconds, log_every, n_prior_start, prior_batch,
                        keep_discards, logprior=mm.logprior, d_u=model.n_dim,
@@ -330,8 +336,6 @@ def main():
                         "130 with --mass-coord cdf (the earlier standard)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--termination", type=float, default=-3.0)
-    p.add_argument("--fix-z", type=float, default=None)
-    p.add_argument("--z-window", type=float, nargs=2, default=None)
     p.add_argument("--max-seconds", type=float, default=5400.0,
                    help="stop sampling after this many seconds (prior start not counted); the "
                         "fit gets status timed_out and no postprocessing. Default 5400 (90 min; "
@@ -352,16 +356,12 @@ def main():
                    help="marginal (default, adopted 2026-11-11): integrate mass out of the "
                         "likelihood (mass_marginal.py; needs --mass-prior tabulated); cdf: sample "
                         "logmass through its prior inverse CDF (the earlier standard)")
-    p.add_argument("--fagn-prior", choices=["flat1_s025", "loguniform"], default="flat1_s025",
-                   help="flat1_s025 (default, production since 2026-11-11; nss_priors.py): flat "
-                        "in log10 fagn to -1, then a 0.25-dex half-Gaussian tail; loguniform: "
-                        "efsps's original log-uniform on [1e-5, 3]")
-    p.add_argument("--dust-prior", choices=["none", "mass", "sfr", "mass_sfr"], default="mass",
-                   help="soft-ceiling dust2 prior (dust_prior.py) against the low-z dusty-dwarf "
-                        "trap: today's flat dust2 prior below a ceiling, a half-Gaussian penalty "
-                        "(sigma 0.2) above. Default mass (adopted 2026-11-11): ceiling A_V = 1 mag "
-                        "below log M 8, rising to 4 (no change) at log M 9. none = no dust prior. "
-                        "Needs --mass-coord marginal")
+    p.add_argument("--priors", default=None, metavar="FILE",
+                   help="the prior file (fit_config.py): every parameter's prior, the redshift "
+                        "(free, fixed, or each galaxy's catalogue value), the chained mass / "
+                        "metallicity / SFH priors and the A_V cap. Default priors/production.toml "
+                        "next to this script. The fit JSON stores the prior used and its sha256 "
+                        "(\"prior\")")
     p.add_argument("--no-full-npz", action="store_true",
                    help="don't write <id>_<tag>.npz (all weighted samples, ~14 MB); use with "
                         "--save-draws for large test runs where only the draws are copied back")
@@ -376,6 +376,21 @@ def main():
                         "explicitly asked for")
     args = p.parse_args()
     args.n_prior_start = int(args.n_prior_start)
+    import fit_config
+    # the prior file: a setup error (not this galaxy's), so it fails loudly, before any work
+    try:
+        cfg = fit_config.as_config(args.priors)
+    except fit_config.PriorConfigError as e:
+        raise SystemExit(f"REFUSED prior file: {e}")
+    if cfg.dust_cap() is not None and args.mass_coord != "marginal":
+        raise SystemExit(f"REFUSED: {cfg.label()} sets av_cap, which lives in the mass integral: "
+                         f"it needs --mass-coord marginal, not {args.mass_coord} (or a prior file "
+                         "with av_cap = \"none\")")
+    if cfg.mass_kind == "uniform" and args.mass_prior == "exact":
+        raise SystemExit(f"REFUSED: {cfg.label()} has the top-hat mass prior (logmass prior "
+                         "\"uniform\"), a table that is already exact "
+                         "(tabulated_mass_prior.TopHatMassPrior): use --mass-prior tabulated "
+                         "(the default)")
 
     # deterministic input failures: recorded once as status bad_input (exit code 0, so job
     # scripts judge by the file, and pipeline_status.py never retries it); anything else
@@ -386,8 +401,12 @@ def main():
         if not _per_object_refusal(e):
             raise                      # the catalogue itself is unreadable: not this galaxy's
         return write_bad_input(args, str(e))
+    try:                               # zred from the catalogue: this galaxy's value, or bad_input
+        cfg = cfg.resolve_redshift(args.catalog, phot.id)
+    except fit_config.BadRedshift as e:
+        return write_bad_input(args, str(e))
     try:
-        model = build(phot, args.fix_z, args.z_window, fagn_prior=args.fagn_prior)
+        model = build(phot, priors=cfg)
     except ValueError as e:
         if str(e) != NO_VALID_PHOTOMETRY:
             raise
@@ -400,17 +419,15 @@ def main():
           f"n_live={args.n_live}, num_delete={args.num_delete}, "
           f"num_inner_steps={args.num_inner_steps}, seed={args.seed}, mass prior {args.mass_prior}, "
           f"prior start {args.n_prior_start}, mass coordinate {args.mass_coord}, "
-          f"fagn prior {args.fagn_prior}, dust prior {args.dust_prior}, "
           f"emulator {C.net_for_md5(model.emu.md5)} ({model.emu.md5})",
           flush=True)
+    print(f"[{phot.id}] {cfg.summary_line()}", flush=True)
     if args.mass_coord == "marginal" and args.mass_prior != "tabulated":
         raise SystemExit("--mass-coord marginal needs --mass-prior tabulated")
     res = run_nss_jax(model, args.n_live, args.num_delete, args.num_inner_steps, args.seed,
                       args.termination, args.max_seconds, n_prior_start=args.n_prior_start,
                       keep_discards=args.keep_discards, mass_coord=args.mass_coord,
-                      dust_prior=None if args.dust_prior == "none" else args.dust_prior,
                       max_iterations=args.max_iterations)
-    # (with --mass-coord cdf, pass --dust-prior none: the dust prior lives in the mass integral)
     summary, theta = summarise(model, res, phot, args, args.tag)
     status = res["status"]
     if status != "nonfinite" and not (np.isfinite(summary["logZ"]) and np.isfinite(summary["logZ_err"])
@@ -430,12 +447,8 @@ def main():
     summary["mass_prior"] = args.mass_prior
     summary["malloc_tuning"] = malloc_tools.ENABLED
     summary["xla_flags"] = os.environ.get("XLA_FLAGS", "")
-    summary["fagn_prior"] = args.fagn_prior
-    summary["dust_prior"] = args.dust_prior
-    if args.dust_prior != "none":
-        summary["dust_prior_cfg"] = res["mass_marginal"].dust_cfg
-    summary["nss_prior_overrides"] = {k: [v[0], list(v[1])]
-                                      for k, v in model.nss_prior_overrides.items()}
+    # the whole prior: file, sha256, canonical content (what rebuilds use), final bounds
+    summary["prior"] = cfg.record(model)
     summary["catalog"] = os.path.abspath(args.catalog)
     summary["emulator"] = {"file": os.path.basename(model.emu.path), "md5": model.emu.md5,
                            "net": C.net_for_md5(model.emu.md5)}

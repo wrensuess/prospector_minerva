@@ -1,5 +1,6 @@
 """Why does one redshift solution outweigh another? Split each solution's evidence into a fit
-term and a prior-volume cost per parameter, from windowed NSS runs (nss_jax.py --z-window).
+term and a prior-volume cost per parameter, from NSS runs restricted to redshift windows (each a
+narrowed zred prior: nss_efsps.build(..., z_window=...), or settings.z_window for older runs).
 
 For a run restricted to a redshift window w (prior renormalized inside it):
     log Z_w = <log L>_post - KL(post || prior)
@@ -15,8 +16,10 @@ or 1 means the solution lives in the tail of that prior.
 Compare two solutions of the same galaxy:
     log(weight_A / weight_B) = log(P_A/P_B) + (<log L>_A - <log L>_B) - sum_p (KL_p,A - KL_p,B) + (I_A - I_B)
 
-  python evidence_budget.py <run_A.npz> <run_B.npz> [...]      (one galaxy; same parameters)
-Each .npz is nss_jax.py output with its .json next to it (settings.z_window).
+  python evidence_budget.py <run_A.npz> <run_B.npz> [...] [--priors FILE]   (one galaxy; same parameters)
+Each .npz is nss_jax.py output with its .json next to it; the window is the fit's final zred
+range (fit_config.z_window_of). The full z prior is --priors FILE, else the
+prior file stored with the first run; runs made before prior files need --priors.
 """
 import json
 import os
@@ -25,6 +28,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fit_config                                                  # noqa: E402
 
 NBINS = 40
 
@@ -47,7 +51,7 @@ def budget(f, uz, zz):
     mean_logl = float(np.sum(w * logl))
     kl_tot = mean_logl - lz
     kls = np.array([kl_u(u[:, p], w) for p in range(u.shape[1])])
-    lo, hi = s["settings"]["z_window"]
+    lo, hi = fit_config.z_window_of(s)
     pw = float(np.interp(hi, zz, uz) - np.interp(lo, zz, uz))
     medu = np.array([np.sum(w[np.argsort(u[:, p])].cumsum() < 0.5) for p in range(u.shape[1])])
     medu = np.array([np.sort(u[:, p])[min(k, len(w) - 1)] for p, k in enumerate(medu)])
@@ -62,10 +66,26 @@ def main():
     from nss_efsps import build
     from photometry import read_photometry
     from diagnose_nss import u_to_z_table
-    files = sys.argv[1:]
+    import fit_config
+    args = sys.argv[1:]
+    priors = None
+    if "--priors" in args:
+        i = args.index("--priors")
+        priors = args[i + 1]
+        args = args[:i] + args[i + 2:]
+    files = args
     s0 = json.load(open(files[0][:-4] + ".json"))
+    # the FULL z prior (the window runs narrowed it): --priors, else the stored prior's file
+    try:
+        if priors is not None:
+            cfg = fit_config.as_config(priors)
+        else:
+            cfg = fit_config.config_for_fit(s0, None, what=files[0][:-4] + ".json")
+            cfg = cfg.source or cfg
+    except fit_config.PriorConfigError as e:
+        raise SystemExit(f"REFUSED: {e}")
     phot = read_photometry(s0["catalog"], [s0["id"]])[0]
-    m = build(phot)
+    m = build(phot, priors=cfg)
     uz, zz = u_to_z_table(m, m.col["zred"], 20001)
     B = [budget(f, uz, zz) for f in files]
     names = B[0]["names"]

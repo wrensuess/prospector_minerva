@@ -1,75 +1,43 @@
-"""Priors that differ from efsps-photfit's config table, applied on the NSS side.
+"""NSS-side prior machinery: applies a prior file (fit_config.py, priors/*.toml) to a built
+efsps-photfit FitModel. efsps-photfit is Joel's repo and stays unmodified (commit 6d5ab6d).
 
-efsps-photfit is Joel's repo and stays unmodified (commit 6d5ab6d), so prior changes are
-applied to a built FitModel here:
+Every NUMBER of a fit's prior lives in its prior file (priors/production.toml for production);
+this module holds no presets. nss_efsps.build(phot, priors=...) does, in order:
+  1. efsps's table from the file through efsps's own config.apply_overrides (every row:
+     uniform / log-uniform / truncated-normal / fixed / the nzsfh joint rows), clipped to the
+     emulator's range by efsps's resolve, and FitModel(..., nzsfh=cfg.nzsfh()) with the file's
+     const_phi, mass grid and SFH Student-t settings;
+  2. apply_nss_priors(model, cfg): the NSS-only 1-D kinds and the z prior choice.
 
-    model = build(phot)                    # nss_efsps.build applies them by default
-    apply_nss_priors(model)                # or by hand; idempotent
-
-`apply_nss_priors` records the changes in `model.nss_prior_overrides` (read by
+`apply_nss_priors` records the NSS-only kinds in `model.nss_prior_overrides` (read by
 jax_prior.JaxPriorTransform and so by mass_marginal.MassMarginal) and patches the numpy
 reference transform `model._prior_transform_block`, so the JAX-vs-numpy numerics tests
-check the new prior too.
+check them too.
 
-Current overrides
------------------
-fagn: "flat1_s025" (adopted for production by Wren, 2026-11-11; the same prior as
-`FastFlatGaussTail(-5, log10 3, -1, 0.25)` in the prospector branch fagn-prior). On
-x = log10 fagn over [a, b] = [log10 1e-5, log10 3] (the efsps bounds), the density is
-flat for x <= x0 = -1 and exp(-(x - x0)^2 / (2 sig^2)) above, sig = 0.25 dex, normalised
-over [a, b]. P(fagn > 0.1) = 7.26%, P(fagn > 0.32) = 0.3%.
-It replaces efsps's log-uniform fagn on [1e-5, 3]. Never use a half-Gaussian in LINEAR
-fagn: sampled in log space it favours AGN (HANDOFF.md section 6.4).
-
-Joint prior (z, mass), matched to the production dynesty fits (Wren, 2026-11-13). Production
-is params_prosp_parrot_AGNfree.py on prospector_minerva dev_curc: PhiSFH(zred 1e-3..20,
-mass 6..12.5, const_phi=True).
-  z_prior "uniform": z uniform over the model's z bounds. PhiSFH.unit_transform draws z from
-      FastUniform; it loads the n(z) table but never uses it. The emulator limits z to
-      [0.01, 15], where production allows [0.001, 20]. "nz" = efsps's number-density p(z)
-      (the table follows const_phi: pdf_of_z_l20 if True, else pdf_of_z_l20t18).
-  const_phi True: Leja+20 mass function at every z, clamped to its z = 0.2 and z = 3 forms
-      (efsps's default was False: Leja+20 blended into Tacchella+18 above z = 3).
-  mass_min 6.0: floor of the mass prior (efsps: 7.0). The mass grid keeps 0.01-dex steps.
-
-duste priors, "production" (Wren, 2026-11-13), replace efsps's uniform / log-uniform:
-  duste_qpah  TruncNormal(2, 2) on production's [0, 7] -> [0.47, 4.58] (the emulator's range)
-  duste_umin  TruncNormal(1, 10) on [0.1, 25]
-  duste_gamma TruncNormal(-2, 1) in log10 gamma on production's [-4, 0], i.e. gamma 1e-4..1
-              (efsps had 1e-3..0.15; the emulator takes gamma linearly on [0, 1])
-Science bounds are intersected with the emulator's trained range, as efsps's resolve does.
+NSS-only kinds (the file's names -> the names here)
+  log_flat_gauss_tail -> "logflat_gausstail": on x = log10(value) over [a, b] = log10 of the
+      parameter's final bounds, flat for x <= x0 and exp(-(x - x0)^2 / (2 sig^2)) above,
+      normalised over [a, b]. Production's fagn prior (Wren, 2026-11-11; named "flat1_s025" in
+      fit JSONs made before prior files; the same prior as
+      `FastFlatGaussTail(-5, log10 3, -1, 0.25)` in the prospector code): x0 = -1, sig = 0.25, P(fagn > 0.1) = 7.26%, P(fagn > 0.32) = 0.3%. Never use
+      a half-Gaussian in LINEAR fagn: sampled in log space it favours AGN (HANDOFF.md section
+      6.4).
+  log_truncnormal -> "logtruncnormal": a truncated normal in log10 of the value, args (mu, sig)
+      in log10 units (production's duste_gamma, 2026-11-13).
+Chained mass prior (logmass): "mass_function" = efsps's MassPrior, built by FitModel from the
+table's bounds and nzsfh (const_phi True for "leja20", False for "leja20_tacchella18"; grid step
+fit_config.MASS_GRID_STEP); "uniform" = the top-hat, flat in log10 M on logmass's bounds at
+every z, as a constant table (tabulated_mass_prior.TopHatMassPrior) set
+here, so the model's mass prior is already tabulated (use_tabulated_mass_prior keeps it;
+nss_jax.py refuses --mass-prior exact with it).
+Chained z prior (zred): "uniform" = z uniform over the model's z bounds (production PhiSFH
+draws z from FastUniform and never uses its n(z) table; Wren, 2026-11-13); "number_density" =
+efsps's n(z) (pdf_of_z_l20 if const_phi, else pdf_of_z_l20t18), which FitModel builds itself;
+a fixed zred (a value, or the galaxy's catalogue value resolved before building) is a fixed
+row of the table.
 """
-from dataclasses import replace
-
 import numpy as np
 from scipy.special import erf, ndtr, ndtri
-
-#: name -> (kind, args). args for "logflat_gausstail" are (x0, sig) in log10 units; the
-#: range [a, b] is log10 of the parameter's own bounds in the model.
-FAGN_PRIORS = {
-    "flat1_s025": ("logflat_gausstail", (-1.0, 0.25)),
-    "loguniform": None,                      # efsps default (no override)
-}
-DEFAULT_FAGN_PRIOR = "flat1_s025"
-
-#: duste priors: name -> {parameter: (kind, args, science bounds)}; None = efsps's rows.
-#: "logtruncnormal": truncated normal in log10 of the value, args (mu, sig) in log10 units.
-DUSTE_PRIORS = {
-    "production": {
-        "duste_qpah": ("truncnormal", (2.0, 2.0), (0.0, 7.0)),
-        "duste_umin": ("truncnormal", (1.0, 10.0), (0.1, 25.0)),
-        "duste_gamma": ("logtruncnormal", (-2.0, 1.0), (1e-4, 1.0)),
-    },
-    "efsps": None,
-}
-DEFAULT_DUSTE_PRIOR = "production"
-
-#: joint z / mass prior settings (module docstring)
-Z_PRIORS = ("uniform", "nz")
-DEFAULT_Z_PRIOR = "uniform"
-DEFAULT_CONST_PHI = True
-DEFAULT_MASS_MIN = 6.0
-MASS_GRID_DX = 0.01            # efsps: 551 points over 7-12.5
 
 
 class UniformRedshiftPrior:
@@ -171,89 +139,82 @@ def ppf_value_jax(kind, args, u, lo, hi):
     raise ValueError(f"unknown NSS prior kind {kind!r}")
 
 
-def _set_bounds(model, name, lo, hi):
-    """New bounds for a free parameter, everywhere the FitModel keeps them."""
-    model.bounds[name] = (float(lo), float(hi))
-    model.resolved.bounds[name] = (float(lo), float(hi))
-    model.rows[name] = replace(model.rows[name], bounds=(float(lo), float(hi)))
+def check_model(model, cfg):
+    """Refuse a model that was not built from this prior's table and nzsfh."""
+    want = {r.name: r for r in cfg.efsps_table()}
+    for name, r in model.rows.items():
+        w = want.get(name)
+        if w is None or (r.status, r.kind, r.bounds, tuple(r.args), r.value) \
+                != (w.status, w.kind, w.bounds, tuple(w.args), w.value):
+            raise RuntimeError(f"{name}: the model's row {r} is not the prior's {w}; build "
+                               "the model with nss_efsps.build(phot, priors=cfg)")
+    if dict(model.nzsfh) != cfg.nzsfh():
+        raise RuntimeError(f"the model's nzsfh {model.nzsfh} is not the prior's {cfg.nzsfh()}")
 
 
-def _emulator_range(model, name):
-    lim = dict(zip(model.emu.parameters, model.emu.limits))
-    return tuple(float(v) for v in lim[name]) if name in lim else (-np.inf, np.inf)
+def apply_nss_priors(model, cfg):
+    """Apply the NSS-side part of a prior (fit_config.PriorConfig) to a FitModel built from the
+    same prior's table (nss_efsps.build does both), in place; returns the model.
 
+    Must be called before use_tabulated_mass_prior and before JaxPriorTransform / JaxLogLike /
+    MassMarginal are built from the model. Calling it twice with the same prior is a no-op;
+    another prior after the first is refused (the patched numpy transform would be stale).
 
-def apply_nss_priors(model, fagn_prior=DEFAULT_FAGN_PRIOR, z_prior=DEFAULT_Z_PRIOR,
-                     const_phi=DEFAULT_CONST_PHI, mass_min=DEFAULT_MASS_MIN,
-                     duste_prior=DEFAULT_DUSTE_PRIOR):
-    """Apply the NSS-side prior changes to a freshly built FitModel, in place; returns it.
-
-    Must be called before use_tabulated_mass_prior and before JaxPriorTransform /
-    JaxLogLike / MassMarginal are built from the model. Calling it twice with the same
-    settings is a no-op; changing them after the first call is refused (the patched numpy
-    transform would be stale).
-
-    model.nss_prior_overrides: {name: (kind, args)} for every parameter whose prior differs
-    from the efsps config table; the 1-D kinds are read by jax_prior.JaxPriorTransform (zred
-    and logmass entries are provenance only: their transforms come from model.zprior and
-    model.mprior). model.nss_prior_names: the settings by name."""
+    model.nss_prior_overrides: {name: (kind, args)} for every free parameter with an NSS-only
+    prior (read by jax_prior.JaxPriorTransform), plus zred and logmass entries that are
+    provenance only (their transforms come from model.zprior and model.mprior).
+    model.nss_prior_config, model.nss_prior_sha256: the prior."""
     from efsps_photfit import priors as P
-    if fagn_prior not in FAGN_PRIORS:
-        raise ValueError(f"fagn_prior must be one of {sorted(FAGN_PRIORS)}")
-    if duste_prior not in DUSTE_PRIORS:
-        raise ValueError(f"duste_prior must be one of {sorted(DUSTE_PRIORS)}")
-    if z_prior not in Z_PRIORS:
-        raise ValueError(f"z_prior must be one of {Z_PRIORS}")
-    names = {"fagn": fagn_prior, "duste": duste_prior, "z": z_prior,
-             "const_phi": bool(const_phi), "mass_min": float(mass_min)}
-    prev = getattr(model, "nss_prior_names", None)
+    prev = getattr(model, "nss_prior_sha256", None)
     if prev is not None:
-        if prev != names:
-            raise RuntimeError("NSS prior overrides already applied with different settings")
+        if prev != cfg.sha256:
+            raise RuntimeError("NSS prior overrides already applied from a different prior")
         return model
     if hasattr(model.mprior, "cum_table"):
         raise RuntimeError("apply_nss_priors must come before use_tabulated_mass_prior")
+    check_model(model, cfg)
+    tophat = cfg.mass_kind == "uniform"
+    cp = cfg.const_phi
 
-    # 1-D priors: (kind, args), plus new bounds where the science bounds change
-    over, new_bounds = {}, {}
-    if FAGN_PRIORS[fagn_prior] is not None and "fagn" in model.col:
-        kind, args = FAGN_PRIORS[fagn_prior]
-        lo, _hi = model.bounds["fagn"]
-        if model.rows["fagn"].kind != "loguniform" or lo <= 0:
-            raise ValueError(f"fagn: override {kind} expects a positive log-uniform row")
-        over["fagn"] = (kind, args)
-    for name, (kind, args, (slo, shi)) in (DUSTE_PRIORS[duste_prior] or {}).items():
+    # 1-D NSS-only priors on the model's final (emulator-clipped) bounds
+    over = {}
+    for name, (kind, args) in cfg.nss_kinds().items():
         if name not in model.col:
             continue
-        elo, ehi = _emulator_range(model, name)
-        lo, hi = max(slo, elo), min(shi, ehi)
-        if kind.startswith("log") and lo <= 0:
-            raise ValueError(f"{name}: {kind} needs a positive lower bound")
+        lo, hi = model.bounds[name]
+        if model.rows[name].kind != "loguniform" or lo <= 0:
+            raise ValueError(f"{name}: NSS prior {kind} expects its positive log-uniform "
+                             "placeholder row")
         over[name] = (kind, tuple(float(a) for a in args))
-        new_bounds[name] = (lo, hi)
-    for name, (lo, hi) in new_bounds.items():
-        _set_bounds(model, name, lo, hi)
 
-    # joint prior: mass floor and mass function, then the z prior
-    m_lo, m_hi = float(mass_min), float(model.bounds["logmass"][1])
-    n_grid = int(round((m_hi - m_lo) / MASS_GRID_DX)) + 1
-    model.nzsfh["const_phi"] = bool(const_phi)
-    model.nzsfh["mass_grid_points"] = n_grid
-    _set_bounds(model, "logmass", m_lo, m_hi)
-    model.mprior = P.MassPrior(m_lo, m_hi, const_phi=bool(const_phi), n_grid=n_grid)
-    over["logmass"] = ("mass_function_" + ("leja20" if const_phi else "leja20_tacchella18"),
-                       (m_lo, m_hi))
+    # chained mass prior: efsps's MassPrior from the table and nzsfh, or the top-hat table
+    m_lo, m_hi = (float(v) for v in model.bounds["logmass"])
+    mp = model.mprior
+    if (mp.lo, mp.hi, mp.grid.size, mp.const_phi) != (m_lo, m_hi, cfg.mass_grid_points, cp):
+        raise RuntimeError("the model's mass prior does not match the prior")
+    if tophat:
+        from tabulated_mass_prior import TopHatMassPrior
+        model.mprior = TopHatMassPrior(m_lo, m_hi, cfg.mass_grid_points)
+        over["logmass"] = ("tophat", (m_lo, m_hi))
+    else:
+        over["logmass"] = ("mass_function_" + ("leja20" if cp else "leja20_tacchella18"),
+                           (m_lo, m_hi))
+    # chained z prior
     if "zred" in model.col:
         zlo, zhi = model.bounds["zred"]
-        if z_prior == "uniform":
+        if cfg.z_kind == "uniform":
             model.zprior = UniformRedshiftPrior(zlo, zhi)
+        elif cfg.z_kind == "number_density":
+            if tophat or not isinstance(model.zprior, P.RedshiftPrior):
+                raise RuntimeError("number_density needs efsps's RedshiftPrior and the mass function")
         else:
-            model.zprior = P.RedshiftPrior(zlo, zhi, const_phi=bool(const_phi))
-        over["zred"] = (z_prior if z_prior == "uniform" else
-                        "nz_" + ("l20" if const_phi else "l20t18"), (zlo, zhi))
+            raise RuntimeError(f"zred is free but its prior is {cfg.z_kind!r}")
+        over["zred"] = (cfg.z_kind if cfg.z_kind == "uniform" else
+                        "number_density_" + ("l20" if cp else "l20t18"), (zlo, zhi))
 
     model.nss_prior_overrides = over
-    model.nss_prior_names = names
+    model.nss_prior_config = cfg
+    model.nss_prior_sha256 = cfg.sha256
     one_d = {k: v for k, v in over.items() if k not in ("zred", "logmass")}
     if one_d:
         orig = model._prior_transform_block

@@ -11,8 +11,12 @@ script on that list to catch up (any node, preemptable or not).
 
 Model: E-FSPS SpecModel with the stellar library the w256 photometric emulator was trained on
 (c3k_hr-mist-afe, E-FSPS commit cc1b132), configured like the emulator's inputs: every
-emulator input free, efsps-photfit's fixed values for the rest (afe 0, gas_logno 0,
-gas_logco 0, eline_sigma 100 km/s), Kriek & Conroy dust (dust_type 4), dust emission,
+emulator input free except those the FIT's prior fixes, at the fit's values (read from the
+prior stored with the fit, fit_config.config_for_fit; production: afe 0, gas_logno 0,
+gas_logco 0, eline_sigma 100 km/s). One process serves galaxies with the same fixed values
+(normally all of a run); a galaxy whose prior fixes other values is refused (FAILED) and needs
+its own process. Fits made before prior files (2026-11-23) store no prior and need --priors
+FILE. Kriek & Conroy dust (dust_type 4), dust emission,
 nebular emission, AGN torus (fagn normalisation), IGM. Luminosity distances: COSMO (WMAP9,
 E-FSPS's default when the training set was made; it matches the emulator better than
 Planck18, but still leaves ~0.02-0.04 mag; the exact training settings are to be confirmed by
@@ -96,8 +100,21 @@ def make_slim(src, dst):
 
 
 # ------------------------------------------------------------------ the model
+def fit_fixed(path, priors=None):
+    """The fixed emulator inputs of the fit behind a _post.h5, from the prior stored with it
+    (fit/summary_json); a file without one needs priors (a path) explicitly."""
+    import h5py
+    import fit_config
+    with h5py.File(path, "r") as f:
+        summary = json.loads(f["fit"].attrs["summary_json"])
+    cfg = fit_config.config_for_fit(summary, priors, what=path)
+    return {k: float(v) for k, v in cfg.fixed_emulator_values().items()}
+
+
 class Spectra:
-    def __init__(self, libdir, batch=50, cosmo=COSMO, fast_lines=True):
+    def __init__(self, libdir, fixed, batch=50, cosmo=COSMO, fast_lines=True):
+        """fixed: {emulator input: value} the fits hold fixed (fit_fixed); every other
+        emulator input is free in SpecModel and read from each galaxy's draws."""
         sys.path.insert(0, EFSPS_SRC)
         import jax
         import jax.numpy as jnp
@@ -110,8 +127,11 @@ class Spectra:
         self.jax, self.jnp, self.Photometry = jax, jnp, Photometry
         self.libdir, self.batch, self.cosmo = os.path.abspath(libdir), int(batch), cosmo
         self.emu = PhotEmulator(EMULATOR, expected_md5=list(C.KNOWN_EMULATOR_MD5))
-        self.fixed = {r.name: float(r.value) for r in C.PARAMETER_TABLE
-                      if r.status == "fixed" and r.name in self.emu.parameters}
+        unknown = sorted(set(fixed) - set(self.emu.parameters))
+        if unknown or "zred" in fixed:
+            raise ValueError(f"fixed values {sorted(fixed)}: {unknown or ['zred']} cannot be fixed "
+                             "in SpecModel here")
+        self.fixed = {n: float(fixed[n]) for n in self.emu.parameters if n in fixed}
         lim = dict(zip(self.emu.parameters, np.asarray(self.emu.limits)))
         self.free = [n for n in self.emu.parameters if n not in self.fixed]
         ratios = [n for n in self.free if n.startswith("logsfr_ratios_")]
@@ -244,13 +264,18 @@ def _rest_products(m):
             "rest_NUVrJ_colors": np.stack([nuv - r0, r0 - J], axis=1)}
 
 
-def process(sp, path, redo=False):
+def process(sp, path, redo=False, priors=None):
     import h5py
     for stale in glob.glob(path + ".spectra_tmp.*"):          # left by a killed earlier run
         os.remove(stale)
     with h5py.File(path, "r") as f:
         if str(f.attrs.get("spectra", "")).startswith(DONE) and not redo:
             return "skipped"
+    fx = fit_fixed(path, priors)
+    if fx != sp.fixed:
+        raise ValueError(f"the fit's prior fixes {fx}, this process's SpecModel {sp.fixed}: "
+                         "run spectra_nss.py separately for these galaxies")
+    with h5py.File(path, "r") as f:
         percents = f.attrs["percents"][()]
         dg = f["draws"]
         names = [n for n in sp.free if n in dg]
@@ -338,6 +363,10 @@ def main():
                    help="append each galaxy's path to this file as it is STARTED (the job script "
                         "charges a failure only to galaxies a failed process had started)")
     p.add_argument("--no-fast-lines", action="store_true")
+    p.add_argument("--priors", default=None, metavar="FILE",
+                   help="prior file for _post.h5 files whose fit stores no prior (made before "
+                        "2026-11-23); default: each fit's stored prior. Given with a stored prior, "
+                        "it must match it")
     p.add_argument("--make-slim", nargs=2, metavar=("FULL_LIB", "SLIM_LIB"))
     args = p.parse_args()
     if args.make_slim:
@@ -371,7 +400,25 @@ def main():
     if not args.libdir:
         raise SystemExit("give --libdir or set EFSPS_LIB")
     t0 = time.time()
-    sp = Spectra(args.libdir, batch=args.batch, cosmo=args.cosmo, fast_lines=not args.no_fast_lines)
+    # SpecModel's fixed values come from the fits' own prior (the first file whose prior can be
+    # read; process() refuses any galaxy whose prior fixes other values)
+    fixed0, why = None, ""
+    for f in files:
+        try:
+            fixed0 = fit_fixed(f, args.priors)
+            break
+        except Exception as e:
+            why = repr(e)
+    if fixed0 is None:
+        for path in files:
+            if args.progress:
+                with open(args.progress, "a") as fh:
+                    fh.write(path + "\n")
+            print(f"  {os.path.basename(path)}: FAILED no usable stored prior: {why}", flush=True)
+        print(f"spectra_nss: 0 done, {len(files)} failed (no prior to configure SpecModel)", flush=True)
+        return
+    sp = Spectra(args.libdir, fixed=fixed0, batch=args.batch, cosmo=args.cosmo,
+                 fast_lines=not args.no_fast_lines)
     print(f"spectra_nss: SpecModel ready in {time.time() - t0:.1f} s ({sp.config['library']}, "
           f"cosmo {sp.cosmo}); {len(files)} files", flush=True)
     n_ok = n_skip = n_fail = 0
@@ -383,7 +430,7 @@ def main():
                 fh.flush()
                 os.fsync(fh.fileno())
         try:
-            r = process(sp, path, redo=args.redo)
+            r = process(sp, path, redo=args.redo, priors=args.priors)
             n_skip += r == "skipped"
             n_ok += r != "skipped"
             print(f"  {os.path.basename(path)}: {r} [{time.time() - t:.1f} s]", flush=True)

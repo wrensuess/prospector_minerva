@@ -76,10 +76,24 @@ OLD_QUANT = OrderedDict([          # quant/chains name -> per-galaxy percentiles
     ("log_fagn", "log_fagn"), ("log_agn_tau", "log_agn_tau"), ("gas_logz", "gas_logz"),
     ("duste_qpah", "duste_qpah"), ("duste_umin", "duste_umin"),
     ("log_duste_gamma", "log_duste_gamma")])
-NEW_PARAMS = ([f"logsfr_ratios_{i}" for i in range(1, 10)] +
-              ["gas_logu", "gas_logn", "delta_ionspec_logLratio2", "delta_ionspec_logLratio3",
-               "delta_gas_logqion"])
-CHAIN_COLS = [("logzsol" if k == "met" else k) for k in OLD_QUANT] + NEW_PARAMS + ["loglike"]
+#: free parameters the OLD_QUANT entries already cover (by their per-galaxy name); every other
+#: free parameter of the fits gets its own quant dataset, chains column and FITS columns, under its
+#: efsps name, in the fits' order (production: logsfr_ratios_1-9, gas_logu, gas_logn, delta_*)
+COVERED = {"zred", "logmass", "logzsol", "dust2", "dust_index", "dust1_fraction", "fagn", "agn_tau",
+           "gas_logz", "duste_qpah", "duste_umin", "duste_gamma"}
+LOG_OF = {"fagn": "log_fagn", "agn_tau": "log_agn_tau", "duste_gamma": "log_duste_gamma"}
+#: OLD_QUANT entries that exist only when their parameter is free
+QUANT_PARAM = {"dust2": "dust2", "dust_index": "dust_index", "dust1_fraction": "dust1_fraction",
+               "log_fagn": "fagn", "log_agn_tau": "agn_tau", "gas_logz": "gas_logz",
+               "duste_qpah": "duste_qpah", "duste_umin": "duste_umin", "log_duste_gamma": "duste_gamma"}
+
+
+def layout_of(free):
+    """(quant names, chain columns) for fits with these free parameters (bestfit names)."""
+    quant = [k for k in OLD_QUANT if k not in QUANT_PARAM or QUANT_PARAM[k] in free]
+    extra = [n for n in free if n not in COVERED]
+    chain = [("logzsol" if k == "met" else k) for k in quant] + extra + ["loglike"]
+    return quant + extra, chain
 REST_BASE = ["rest_UVJugi", "rest_UVJugi_colors", "rest_gz", "rest_gz_colors",
              "rest_NUVrJ", "rest_NUVrJ_colors"]
 REST_KEYS = REST_BASE + [k + "_map" for k in REST_BASE]     # spectra_nss.py; old names and shapes
@@ -89,7 +103,8 @@ FIT_STATUS = ["ok", "timed_out", "capped", "nonfinite", "bad_input", "post_unusa
 #: provenance entries collected over the run -> FITS header keywords
 PROV_KEYS = OrderedDict([("nss_commit", "NSS_GIT"), ("nss_dirty", "NSS_DIRT"),
                          ("nss_source", "NSS_SRC"), ("efsps_commit", "EFSPS_GT"),
-                         ("emulator_md5", "EMU_MD5"), ("v_python", "V_PYTHON"),
+                         ("emulator_md5", "EMU_MD5"), ("prior_sha256", "PRIOR_SH"),
+                         ("prior_file", "PRIORFIL"), ("v_python", "V_PYTHON"),
                          ("v_jax", "V_JAX"), ("v_jaxlib", "V_JAXLIB"), ("v_blackjax", "V_BLACKJ"),
                          ("v_numpy", "V_NUMPY"), ("v_scipy", "V_SCIPY"), ("v_h5py", "V_H5PY"),
                          ("v_astropy", "V_ASTROP")])
@@ -120,7 +135,13 @@ def prov_brief(summary, prov):
            "nss_source": p.get("nss_source") or ("git" if pc.get("git") else "unknown"),
            "efsps_commit": p.get("efsps_commit") or "unknown",
            "emulator_md5": p.get("emulator_md5") or (summary.get("emulator") or {}).get("md5")
-           or "unknown"}
+           or "unknown",
+           # the fit's prior FILE (nss_jax.py --priors; fit_config.py): its hash, not that of
+           # the per-galaxy prior used (a catalogue redshift differs per galaxy); fits made
+           # before 2026-11-23 store none
+           "prior_sha256": ((summary.get("prior") or {}).get("file_sha256")
+                            or (summary.get("prior") or {}).get("sha256") or "unknown"),
+           "prior_file": os.path.basename((summary.get("prior") or {}).get("file") or "") or "unknown"}
     for k, v in (p.get("versions") or {}).items():
         out[f"v_{k}"] = v
     return {k: str(v) for k, v in out.items()}
@@ -178,8 +199,16 @@ def read_one(path):
             out = {"path": path, "id": int(a["id"]), "logZ": float(a["logZ"]),
                    "logZ_err": float(a["logZ_err"]), "ess": float(a["ess"]),
                    "spectra": str(a["spectra"])}
-            out["quant"] = {k: _pick(pg, s) for k, s in OLD_QUANT.items()}
-            out["quant"].update({k: pg[k][()] for k in NEW_PARAMS})
+            free = json.loads(f["bestfit"].attrs["names"])
+            qnames, chain_cols = layout_of(free)
+            out["quant"] = {k: (_pick(pg, OLD_QUANT[k]) if k in OLD_QUANT else pg[k][()])
+                            for k in qnames}
+            out["chain_cols"] = chain_cols
+            summ = json.loads(f["fit"].attrs["summary_json"])
+            # fixed parameters (zred aside: a fixed-z run fixes it per galaxy) from the stored prior
+            rec = summ.get("prior")
+            out["fixed"] = None if rec is None else \
+                {k: v for k, v in (rec.get("fixed") or {}).items() if k != "zred"}   # None: no stored prior
             out["rest"] = {k: pg[k][()] for k in REST_KEYS if k in pg}
             out["has_spectra"] = "spectra/bestfit" in f
             out["spec_best"] = f["spectra/bestfit"][()] if out["has_spectra"] else None
@@ -189,7 +218,7 @@ def read_one(path):
             out["mformed_cum"] = pg["mformed_cum"][()].T
             out["mformed_cum_frac"] = pg["mformed_cum_frac"][()].T
             cols = [dg[OLD_QUANT[c][0]][:, OLD_QUANT[c][1]] if isinstance(OLD_QUANT.get(c), tuple)
-                    else dg[c][()] for c in CHAIN_COLS]
+                    else dg[c][()] for c in chain_cols]
             out["chains"] = np.stack(cols, axis=1).astype(np.float32)
             b = f["bestfit"]
             out.update(zred_ml=float(b.attrs["zred"]), chi2=float(b.attrs["chi2"]),
@@ -207,6 +236,12 @@ def read_one(path):
         return out
     except Exception as e:                                     # recorded, never silent
         return {"path": path, "error": f"{type(e).__name__}: {e}"}
+
+
+def layout_key(r):
+    """What every collected fit must share: bands, draw count and columns (and the fixed values,
+    checked separately: fits made before prior files do not record them)."""
+    return (tuple(r["bands"]), r["chains"].shape, tuple(r["chain_cols"]))
 
 
 def main():
@@ -265,11 +300,15 @@ def main():
               if "error" not in r and not r.get("no_data")]
     if not sample:
         raise SystemExit("none of the first 50 _post.h5 files is a readable status-ok fit")
-    keys = [(tuple(r["bands"]), r["chains"].shape) for r in sample]
+    keys = [layout_key(r) for r in sample]
     best = max(set(keys), key=keys.count)
     ref = sample[keys.index(best)]
     K, ncol = ref["chains"].shape
     nb, npc = ref["modmag_perc"].shape
+    ref_key = layout_key(ref)
+    QUANT = list(ref["quant"])                     # quant datasets of this run, by name
+    CHAIN_COLS = list(ref["chain_cols"])
+    FIXED = next((r["fixed"] for r in sample if r["fixed"] is not None), None)
     # spectra (spectra_nss.py) may be missing from some files: shapes from the first file that
     # has them, found cheaply from the file attribute
     spec_ref = next((r for r in sample if r["has_spectra"]), None)
@@ -295,9 +334,10 @@ def main():
         h.attrs["percents"] = ref["percents"]
         h.attrs["source_dir"] = os.path.abspath(args.indir)
         h.attrs["created"] = str(date.today())
+        h.attrs["fixed_parameters"] = json.dumps(FIXED)       # from the fits' stored prior (null: none stored)
     dq = {k: fq.create_dataset(k, shape=(n, npc), dtype=np.float32, fillvalue=np.nan,
                                chunks=(min(n, 4096), npc), **kw)
-          for k in list(OLD_QUANT) + NEW_PARAMS}
+          for k in QUANT}
     for k in has_rest:
         dq[k] = fq.create_dataset(k, shape=(n,) + spec_ref["rest"][k].shape, dtype=np.float32,
                                   fillvalue=np.nan, **kw)
@@ -386,10 +426,13 @@ def main():
     it = pool.imap(read_entry, entries, chunksize=32) if pool else map(read_entry, entries)
     for i, r in enumerate(it):
         if "error" not in r and not r.get("no_data"):
-            if r["bands"] != ref["bands"] or r["chains"].shape != (K, ncol):
+            if FIXED is None and r["fixed"] is not None:
+                FIXED = r["fixed"]                    # (only reached when no sampled fit had one)
+            if layout_key(r) != ref_key or (r["fixed"] is not None and r["fixed"] != FIXED):
                 r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"],
-                         prov=r["prov"], error="bands or draw count differ from the common layout "
-                         f"({len(r['bands'])} bands, {r['chains'].shape} vs {nb}, {(K, ncol)})")
+                         prov=r["prov"], error="bands, draw count, free parameters or fixed values "
+                         f"differ from the common layout ({len(r['bands'])} bands, {r['chains'].shape}, "
+                         f"fixed {r['fixed']} vs {nb}, {(K, ncol)}, fixed {FIXED})")
         status[i] = FIT_STATUS.index(r["status"])
         timed[i] = int(r["timed_out"])
         provs.append(r["prov"])
@@ -421,7 +464,7 @@ def main():
             v = pb.get(k, "unknown")
             c[v] = c.get(v, 0) + 1
         prov_counts[k] = dict(sorted(c.items(), key=lambda kv: -kv[1]))
-    for k in ("nss_commit", "emulator_md5"):
+    for k in ("nss_commit", "emulator_md5", "prior_sha256"):
         if len(prov_counts[k]) > 1:
             print(f"WARNING: the fits disagree on {k}: {prov_counts[k]}", flush=True)
     for h in (fq, fs, fc, fp):
@@ -429,7 +472,7 @@ def main():
         h.attrs["provenance"] = json.dumps(prov_counts)
     zml = fq["zred_ml"][:]
     lz, lze = fq["logZ"][:], fq["logZ_err"][:]
-    quant = {k: fq[k][:] for k in OLD_QUANT}
+    quant = {k: fq[k][:] for k in QUANT}
     rest = {k: fq[k][:] for k in has_rest}
     chi2, nbands = fp["chi2"][:], fp["nbands"][:]
 
@@ -474,6 +517,14 @@ def main():
              ("sfr10", "sfr10", u.solMass / u.yr), ("sfr30", "sfr30", u.solMass / u.yr),
              ("sfr100", "sfr100", u.solMass / u.yr), ("ssfr10", "ssfr10", 1 / u.yr),
              ("ssfr30", "ssfr30", 1 / u.yr), ("ssfr100", "ssfr100", 1 / u.yr)]
+    # every free parameter has columns: the old names where they exist (dropped if the run
+    # fixes the parameter), then each other free parameter under its quant name
+    names = [nm for nm in names if nm[0] in quant]
+    names += [(k, k, None) for k in QUANT if k not in OLD_QUANT]
+    names += [(LOG_OF[p_], LOG_OF[p_], None) for p_ in ("agn_tau", "duste_gamma")
+              if LOG_OF[p_] in quant and LOG_OF[p_] not in [nm[0] for nm in names]]
+    names += [(k, k, None) for k in ("gas_logz", "duste_qpah", "duste_umin")
+              if k in quant and k not in [nm[0] for nm in names]]
     for key, short, unit in names:
         for suf, ii in (("16", i16), ("50", i50), ("84", i84)):
             col(f"{short}_{suf}", quant[key][:, ii], unit)
@@ -512,6 +563,9 @@ def main():
         if len(vals) > 1:
             comments += [f"{k}: {v} ({c} fits)"[:72] for v, c in prov_counts[k].items()]
     meta["N_SPEC"] = int(ok.sum()) - len(no_spec)          # galaxies with spectra / rest colours
+    if FIXED is not None:                                  # fixed parameters: COMMENT cards
+        meta["NFIXED"] = len(FIXED)
+        comments += [f"fixed parameter {k} = {v:g}" for k, v in sorted(FIXED.items())]
     comments.append("fit_status counts: " + ", ".join(f"{k} {v}" for k, v in n_status.items()))
     meta["comments"] = comments                          # FITS COMMENT cards
     cat.meta = meta

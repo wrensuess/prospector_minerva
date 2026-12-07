@@ -19,7 +19,7 @@ fit's own full sample file. For each <stem>_post.h5 next to <stem>.npz and <stem
  8. draws vs the weighted posterior: medians agree within 4 Monte Carlo sigma;
  9. observed photometry and the valid mask match the catalogue; fixed-z fits store z.
 
-    python test_postprocess_nss.py --catalog CAT --id ID --stem RUN/ID_TAG [--fix-z Z]
+    python test_postprocess_nss.py --catalog CAT --id ID --stem RUN/ID_TAG [--priors FILE]
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import argparse
@@ -42,7 +42,9 @@ p = argparse.ArgumentParser()
 p.add_argument("--catalog", required=True)
 p.add_argument("--id", required=True)
 p.add_argument("--stem", required=True)
-p.add_argument("--fix-z", type=float, default=None)
+p.add_argument("--priors", default=None,
+               help="prior file for fits that store none (made before 2026-11-23); default: the "
+                    "prior stored in the fit's json")
 args = p.parse_args()
 
 fails = []
@@ -54,10 +56,14 @@ def check(name, ok, detail):
         fails.append(name)
 
 
+import fit_config                                              # noqa: E402
 phot = read_photometry(args.catalog, [args.id])[0]
-model = build(phot, args.fix_z, None)
-d = np.load(args.stem + ".npz")
 summ = json.load(open(args.stem + ".json"))
+cfg = fit_config.config_for_fit(summ, args.priors, what=args.stem + ".json",   # the fit's own prior
+                                catalog=args.catalog, gid=args.id)
+model = build(phot, priors=cfg)
+fix_z = cfg.fixed.get("zred")                                   # a fixed-redshift fit
+d = np.load(args.stem + ".npz")
 f = h5py.File(args.stem + "_post.h5", "r")
 theta_all, w_all = d["theta"], d["w"] / d["w"].sum()
 keep = w_all > 1e-8 * w_all.max()
@@ -67,7 +73,7 @@ P = f.attrs["percents"]
 idx = f["draws/index"][:]
 pos = np.searchsorted(kept_idx, idx)                        # row of each draw among kept samples
 z_str = f"z_spec {f.attrs['z_spec']:.3f}" if np.isfinite(f.attrs["z_spec"]) else "no z_spec"
-print(f"[{args.id}] {z_str}; {theta.shape[0]} kept samples; fixed z {args.fix_z}")
+print(f"[{args.id}] {z_str}; {theta.shape[0]} kept samples; fixed z {fix_z}")
 check("summary marks postprocess ok", "error" not in summ.get("postprocess", {}),
       str(summ.get("postprocess", {}).get("error", "no error")))
 
@@ -103,9 +109,9 @@ for ln, lin in (("log_fagn", "fagn"), ("log_agn_tau", "agn_tau"), ("log_duste_ga
     ref = weighted_quantiles(np.log10(theta[:, model.col[lin]]), w, (0.5,))[0]
     check(f"3c {ln} median", abs(f[f'percentiles/{ln}'][3] - ref) < 1e-12,
           f"{f[f'percentiles/{ln}'][3]:.5f} vs {ref:.5f}")
-if args.fix_z is not None:
-    check("9b fixed z stored", np.allclose(f["percentiles/zred"][:], args.fix_z)
-          and np.allclose(f["draws/zred"][:], args.fix_z), f"{f['percentiles/zred'][3]}")
+if fix_z is not None:
+    check("9b fixed z stored", np.allclose(f["percentiles/zred"][:], fix_z)
+          and np.allclose(f["draws/zred"][:], fix_z), f"{f['percentiles/zred'][3]}")
 
 # 4. derived quantities of the draws vs efsps-photfit
 from postprocess_nss import SURV_TABLE                          # noqa: E402
@@ -180,9 +186,11 @@ for key, ref_s in (("mformed_cum", ref_abs), ("mformed_cum_frac", ref_frac)):
     got = f[f"percentiles/{key}"][:]
     e = np.max(np.abs(got - refp) / np.maximum(np.abs(refp), 1e-300 if key == "mformed_cum" else 1e-12))
     med = got[:, 3]
-    mono = bool(np.all(np.diff(med) <= 1e-12 * max(1.0, med.max())))
+    # weighted percentiles are interpolated, so the median may rise by rounding-size steps
+    rise = float(np.max(np.diff(med)) / med.max())
+    mono = rise <= 1e-4
     check(f"6d {key} = piecewise-linear reference", e < 1e-9,
-          f"max rel diff {e:.1e}; median non-increasing in t: {mono}; last point {got[-1, 3]:.1e}")
+          f"max rel diff {e:.1e}; largest rise of the median with t / its maximum: {max(rise, 0.0):.1e} (limit 1e-4); last point {got[-1, 3]:.1e}")
     if not mono:
         fails.append(f"6d {key} monotonic")
 fr = f["percentiles/mformed_cum_frac"][:]

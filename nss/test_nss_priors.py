@@ -1,4 +1,4 @@
-"""Tests for nss_priors.py (the flat1_s025 fagn prior).
+"""Tests for nss_priors.py (the flat1_s025 fagn prior), driven by the prior files.
 
 1. ppf against a numerical inversion of the CDF of logpdf (dense trapezoid grid).
 2. ppf against an independent closed form (ndtri instead of erfinv).
@@ -7,6 +7,8 @@
 5. On a built model: the numpy transform, JaxPriorTransform and MassMarginal.theta all
    give fagn from the new prior, the other 25 parameters unchanged from efsps's
    log-uniform model, and "loguniform" still reproduces efsps exactly.
+6. production.toml's z / mass / duste priors; efsps_original.toml gives efsps's own transform
+   bitwise.
 
 Run from nss/:  python test_nss_priors.py   (ends "RESULT: PASS" or "RESULT: FAIL")
 """
@@ -23,8 +25,10 @@ import jax.numpy as jnp
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import nss_priors as NP
+import fit_config
 
 FAILS = []
+PROD = fit_config.load(os.path.join(HERE, "priors", "production.toml"))
 
 
 def check(ok, what):
@@ -34,7 +38,8 @@ def check(ok, what):
 
 
 A, B = np.log10(1e-5), np.log10(3.0)
-X0, SIG = NP.FAGN_PRIORS["flat1_s025"][1]
+assert PROD.params["fagn"].prior == "log_flat_gauss_tail"
+X0, SIG = PROD.params["fagn"].arg_values()                  # production: flat1_s025 (-1, 0.25)
 
 # ---- 1. numerical CDF inversion
 x = np.linspace(A, B, 2_000_001)
@@ -92,8 +97,11 @@ from tabulated_mass_prior import use_tabulated_mass_prior
 from mass_marginal import MassMarginal
 
 phot = read_photometry(os.path.join(HERE, "uncover_test.csv"), ["58858"])[0]
-m_new = use_tabulated_mass_prior(build(phot))
-m_old = use_tabulated_mass_prior(build(phot, fagn_prior="loguniform"))
+# production, and production with fagn back to efsps's log-uniform (an edited copy of the file)
+c_lu = PROD.content["agn"] | {"fagn": {"prior": "log_uniform", "bounds": [1e-5, 3.0]}}
+CFG_LU = fit_config.from_content(dict(PROD.content, agn=c_lu))
+m_new = use_tabulated_mass_prior(build(phot, priors=PROD))
+m_old = use_tabulated_mass_prior(build(phot, priors=CFG_LU))
 c = m_new.col["fagn"]
 uu = np.random.default_rng(2).random((20000, m_new.n_dim))
 th_new, th_old = m_new.prior_transform(uu), m_old.prior_transform(uu)
@@ -112,7 +120,7 @@ for lab, mod, th in [("new", m_new, th_new), ("loguniform", m_old, th_old)]:
     df = np.abs(tj[:, c] - th[:, c]) / th[:, c]
     print(f"   JAX transform ({lab}): max rel |d fagn| {df.max():.2e} "
           f"[{check(df.max() < 1e-12, 'jax fagn ' + lab)}]")
-mm = MassMarginal(m_new)
+mm = MassMarginal(m_new)                     # its A_V cap (the model's) acts in the likelihood only
 x, lm = mm.x_from_u(uu[:2000])
 tm = np.asarray(jax.jit(jax.vmap(mm.theta))(jnp.asarray(x), jnp.asarray(lm)))
 df = np.abs(tm[:, c] - th_new[:2000, c]) / th_new[:2000, c]
@@ -121,7 +129,7 @@ print(f"   MassMarginal.theta: max rel |d fagn| {df.max():.2e} [{check(df.max() 
 # ---- 6. production joint prior (uniform z, Leja+20 only, floor 10^6) and duste priors
 from scipy.stats import truncnorm
 from efsps_photfit.model import FitModel
-print("\n6. production z / mass / duste priors (defaults since 2026-11-13)")
+print("\n6. production.toml's z / mass / duste priors (production since 2026-11-13)")
 b = m_new.bounds
 want = {"zred": (0.01, 15.0), "logmass": (6.0, 12.5), "duste_qpah": (0.47, 4.58),
         "duste_umin": (0.1, 25.0), "duste_gamma": (1e-4, 1.0)}
@@ -162,9 +170,8 @@ for k in ref:
     cc = m_new.col[k]
     d = np.max(np.abs(tm6[:, cc] - th_new[:2000, cc]) / th_new[:2000, cc])
     print(f"   MassMarginal.theta {k}: max rel |d| {d:.1e} [{check(d < 1e-12, 'marginal ' + k)}]")
-# every setting back to efsps: the efsps transform, bitwise
-m_ef = build(phot, fagn_prior="loguniform", z_prior="nz", const_phi=False, mass_min=7.0,
-             duste_prior="efsps")
+# every setting back to efsps (efsps_original.toml): the efsps transform, bitwise
+m_ef = build(phot, priors=os.path.join(HERE, "priors", "efsps_original.toml"))
 m_raw = FitModel(m_ef.emu, phot.bands, phot.flux, phot.err, phot.mu)
 ok = np.array_equal(m_ef.prior_transform(uu), m_raw.prior_transform(uu))
 print(f"   efsps settings reproduce efsps's own transform bitwise [{check(ok, 'efsps reproduced')}]")

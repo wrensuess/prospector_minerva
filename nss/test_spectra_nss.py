@@ -39,6 +39,8 @@ p.add_argument("--dir", required=True)
 p.add_argument("--sedpy-python", default="/opt/anaconda3/envs/prosp/bin/python")
 p.add_argument("--max-offset", type=float, default=0.1)
 p.add_argument("--skip-restart", action="store_true")
+p.add_argument("--priors", default=None,
+               help="prior file for _post.h5 files made before prior files (no stored prior)")
 args = p.parse_args()
 fails = []
 
@@ -50,7 +52,12 @@ def check(name, ok, detail):
 
 
 files = sorted(glob.glob(os.path.join(args.dir, "*_post.h5")))
-ref = SN.Spectra(args.libdir, fast_lines=False)                 # E-FSPS exactly as it is
+# E-FSPS exactly as it is, with the fixed values of the fits' own prior
+ref = SN.Spectra(args.libdir, SN.fit_fixed(files[0], args.priors), fast_lines=False)
+for path in files:
+    fx = SN.fit_fixed(path, args.priors)
+    check(f"0 {os.path.basename(path)}: SpecModel's fixed values = the fit's prior's", fx == ref.fixed,
+          f"{fx}")
 SED = """
 import sys, json, numpy as np
 from sedpy import observate
@@ -120,7 +127,8 @@ if not args.skip_restart:
         src = files[0]
         cp = os.path.join(td, os.path.basename(src))
         shutil.copy2(src, cp)
-        cmd = [sys.executable, "-u", os.path.join(HERE, "spectra_nss.py"), "--libdir", args.libdir, "--files", cp]
+        cmd = [sys.executable, "-u", os.path.join(HERE, "spectra_nss.py"), "--libdir", args.libdir, "--files", cp] \
+            + (["--priors", args.priors] if args.priors else [])
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         check("5a second run skips a finished file", "nothing to do" in r.stdout or " 1 already" in r.stdout,
               r.stdout.strip().splitlines()[-1])

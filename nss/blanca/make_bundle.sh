@@ -19,7 +19,7 @@ fi
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/nss_test/results"
-( cd "$NSS" && cp *.py uncover_test.csv restframe_filters_*.npz surviving_fraction_*.npz "$STAGE/nss_test/" && cp -R blanca "$STAGE/nss_test/" \
+( cd "$NSS" && cp *.py uncover_test.csv restframe_filters_*.npz surviving_fraction_*.npz "$STAGE/nss_test/" && cp -R blanca priors "$STAGE/nss_test/" \
   && cp results/58858_free_L1000.npz results/58858_free_L1000.json \
         results/58858_jax_free_L1000.npz results/58858_jax_free_L1000.json "$STAGE/nss_test/results/" )
 shopt -s nullglob

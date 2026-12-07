@@ -21,6 +21,7 @@ Per galaxy, setting and parameter, over the seeds that found the main redshift s
   R      logZ std over seeds / mean quoted error.
 
   EFSPS_PARENT=... python analyze_convergence.py <results root> [--catalog minerva_uds_test9.fits]
+      [--priors FILE]   (rho uses the prior stored with the fits; older fits need --priors)
 """
 import argparse
 import glob
@@ -53,15 +54,16 @@ def load(root):
     return groups
 
 
-def prior_halfwidths(catalog, gal, z, n=20000, seed=1):
-    """Prior p16-p84 half-width per parameter, at the galaxy's redshift (zred: free-z prior)."""
+def prior_halfwidths(catalog, gal, z, cfg, n=20000, seed=1):
+    """Prior p16-p84 half-width per parameter, at the galaxy's redshift (zred: free-z prior),
+    under cfg (fit_config.PriorConfig: the prior the fits were made with)."""
     from nss_efsps import build
     from photometry import read_photometry
     phot = read_photometry(catalog, [gal])[0]
     rng = np.random.default_rng(seed)
     out = {}
     for fz in (None, z):
-        m = build(phot, fz, None)
+        m = build(phot, fz, None, priors=cfg)
         th = m.prior_transform(rng.uniform(size=(n, m.n_dim)))
         p16, p84 = np.percentile(th, [16, 84], axis=0)
         for i, name in enumerate(m.free):
@@ -95,6 +97,9 @@ def main():
     ap.add_argument("--catalog", default=os.path.join(os.path.dirname(__file__),
                                                       "minerva_uds_test9.fits"))
     ap.add_argument("--no-prior", action="store_true", help="skip the prior widths (rho)")
+    ap.add_argument("--priors", default=None, metavar="FILE",
+                    help="prior file for fits that store none (made before 2026-11-23); default: "
+                         "the prior stored in each galaxy's fit JSONs")
     a = ap.parse_args()
 
     groups = load(a.root)
@@ -119,8 +124,14 @@ def main():
 
     rho = {}
     if not a.no_prior:
+        import fit_config
         for g in gals:
-            ph = prior_halfwidths(a.catalog, g, zref[g])
+            run0 = next(r for (gg, *_), v in groups.items() if gg == g for r in v)
+            try:
+                cfg = fit_config.config_for_fit(run0, a.priors, what=f"galaxy {g}'s fits")
+            except fit_config.PriorConfigError as e:
+                raise SystemExit(f"REFUSED: {e} (or use --no-prior)")
+            ph = prior_halfwidths(a.catalog, g, zref[g], cfg)
             ref = st[(g, kref, 1000, "std")] if (g, kref, 1000, "std") in st else st[
                 next(key for key in st if key[0] == g)]
             rho[g] = np.array([ref["hw"][i] / ph[n] for i, n in enumerate(names)])

@@ -48,16 +48,16 @@ import os, sys, json
 tl, res = sys.argv[1:3]
 exp, done, nopost, missing, pp_err = 0, 0, [], [], []
 for line in open(tl):
-    cat, i, dust, seed = line.split()
+    cat, i, prior, seed = line.split()
     exp += 1
-    stem = os.path.join(res, dust, f"{i}_{dust}_seed{seed}")
+    stem = os.path.join(res, prior, f"{i}_{prior}_seed{seed}")
     if not os.path.exists(stem + ".json"):
-        missing.append(f"{cat} {i} {dust} {seed}")
+        missing.append(f"{cat} {i} {prior} {seed}")
         continue
     done += 1
     post = stem + "_post.h5"                       # nss_jax.py: <out>/<id>_<tag>_post.h5
     if not os.path.exists(post):
-        nopost.append(f"{cat} {i} {dust} {seed}")
+        nopost.append(f"{cat} {i} {prior} {seed}")
     try:
         s = json.load(open(stem + ".json"))
         if isinstance(s.get("postprocess"), dict) and "error" in s["postprocess"]:

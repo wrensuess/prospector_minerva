@@ -13,7 +13,7 @@
 4. cost: time per likelihood row, against the standard 26-d likelihood.
 
   EFSPS_PARENT=... python test_mass_marginal.py --catalog minerva_uds_test9.fits --id 1197855 \
-      [--live <diag_*.npz from diagnose_nss.py>]
+      [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE]
 """
 import argparse
 import os
@@ -85,15 +85,17 @@ def main():
     ap.add_argument("--id", default="1197855")
     ap.add_argument("--live", default=None, help="diag npz: late live points to test at")
     ap.add_argument("--n-acc", type=int, default=100)
+    ap.add_argument("--priors", default=None, help="prior file (default priors/production.toml)")
     a = ap.parse_args()
     from nss_efsps import build
     from photometry import read_photometry
     from tabulated_mass_prior import use_tabulated_mass_prior
     from mass_marginal import MassMarginal
     from jax_prior import truncnorm_ppf, truncated_t2_ppf
-    model = build(read_photometry(a.catalog, [a.id])[0])
+    model = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
+    print(model.nss_prior_config.summary_line())
     use_tabulated_mass_prior(model)
-    mm = MassMarginal(model)
+    mm = MassMarginal(model, dust_cap="none")       # the brute force has no A_V cap
     pt = mm.pt
     res = []
     print(f"[{a.id}] mass integrated out: {mm.n_dim} sampled parameters; coarse grid "
@@ -259,10 +261,10 @@ def main():
         for _ in range(200):
             k_mid = np.sqrt(k_lo * k_hi)
             k_lo, k_hi = (k_mid, k_hi) if snr_k(k_mid) > target else (k_lo, k_mid)
-        mod_f = build(read_photometry(a.catalog, [a.id])[0])
+        mod_f = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
         use_tabulated_mass_prior(mod_f)
         mod_f._var_obs = (k_hi * ev) ** 2 + (floor * fv) ** 2
-        mmf = MassMarginal(mod_f)
+        mmf = MassMarginal(mod_f, dust_cap="none")
         llf = np.asarray(mmf.batch_loglike(jnp.asarray(xt)))
         w = np.exp(np.where(np.isfinite(llf), llf - np.nanmax(llf), -np.inf))
         w /= w.sum()

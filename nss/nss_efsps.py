@@ -1,20 +1,13 @@
-"""Prototype: fit one galaxy with the efsps-photfit model, sampled by blackjax nested
-slice sampling (NSS; Yallup, Kroupa & Handley 2026, arXiv:2601.23252).
+"""The model builder of the NSS fits (build: a FitModel from a prior file) and their summary
+(summarise), used by nss_jax.py and the analysis scripts.
 
-The efsps numpy code is used UNCHANGED through jax.pure_callback. blackjax samples the
-unit cube u with a uniform prior and log-likelihood
-
+Fits are run with nss_jax.py. This file's own runner (run_nss; its command line is retired) was
+the first prototype: blackjax nested slice sampling (NSS; Yallup, Kroupa & Handley 2026,
+arXiv:2601.23252) over the unit cube u with log-likelihood
     L(u) = FitModel.loglike(FitModel.prior_transform(u)),
-
-so the Prospector-beta prior is exactly efsps's. Every batched call into numpy is
-counted, so the run reports the true number of model evaluations (including the extra
-rows that vmapped slice loops evaluate while waiting for the slowest chain).
-
-Outputs in --out: <id>_<tag>.npz (dead points, weights, logZ draws) and
-<id>_<tag>.json (summary).
+the efsps numpy code called UNCHANGED through jax.pure_callback, every batched call counted.
+It cannot apply the prior file's A_V cap (av_cap) and refuses a prior with the cap on.
 """
-import argparse
-import json
 import os
 import sys
 import time
@@ -36,8 +29,8 @@ from efsps_photfit.emulator import PhotEmulator, EmulatorRefusal
 from efsps_photfit.fit import weighted_quantiles
 from efsps_photfit.model import FitModel, table_for_run
 
-EMULATOR = os.path.join(os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"),
-                        "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fit_config import EMULATOR                                     # noqa: E402
 
 
 class CallbackLikelihood:
@@ -77,21 +70,35 @@ class CallbackLikelihood:
         return out.reshape(shape)
 
 
-def build(phot, fix_z=None, z_window=None, fagn_prior=None, **prior_kw):
-    """FitModel for one galaxy, with the NSS-side prior overrides (nss_priors.py) applied.
-    fagn_prior: None = nss_priors.DEFAULT_FAGN_PRIOR ("flat1_s025", production since
-    2026-11-11); "loguniform" = efsps's original log-uniform on [1e-5, 3].
-    prior_kw: z_prior, const_phi, mass_min, duste_prior (nss_priors.apply_nss_priors; the
-    defaults match the production dynesty fits since 2026-11-13)."""
-    from nss_priors import apply_nss_priors, DEFAULT_FAGN_PRIOR
+def build(phot, fix_z=None, z_window=None, priors=None):
+    """FitModel for one galaxy with the prior of a prior file (fit_config.py).
+
+    priors: a path, a fit_config.PriorConfig, or None for priors/production.toml. Its zred must
+    be resolved (a catalogue redshift: PriorConfig.resolve_redshift, as nss_jax.py does).
+    fix_z / z_window: a programmatic redshift override for analysis scripts, applied to the
+    config before building (PriorConfig.with_redshift), so model.nss_prior_config, and any
+    prior stored from it, shows what was used. The efsps table comes from the prior through
+    efsps's own config.apply_overrides, the NSS-only kinds and the chained z / mass priors
+    through nss_priors.apply_nss_priors. The prior is checked against this emulator's inputs
+    and trained ranges first."""
+    import fit_config
+    from nss_priors import apply_nss_priors
     emu = PhotEmulator(EMULATOR, bands=phot.bands, expected_md5=list(C.KNOWN_EMULATOR_MD5))
-    table = table_for_run(C.PARAMETER_TABLE, fix_z, z_window)
-    model = FitModel(emu, phot.bands, phot.flux, phot.err, phot.mu, table=table)
-    return apply_nss_priors(model, fagn_prior or DEFAULT_FAGN_PRIOR, **prior_kw)
+    cfg = fit_config.as_config(priors, limits=fit_config.limits_of(emu))
+    if fit_config.limits_of(emu) != cfg.limits:
+        raise fit_config.PriorConfigError("the prior config was checked against another "
+                                          "emulator's inputs or ranges")
+    cfg = cfg.with_redshift(fixed=fix_z, window=z_window)
+    model = FitModel(emu, phot.bands, phot.flux, phot.err, phot.mu, table=cfg.efsps_table(),
+                     nzsfh=cfg.nzsfh())
+    return apply_nss_priors(model, cfg)
 
 
 def run_nss(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
             max_seconds=np.inf, log_every=50):
+    if model.nss_prior_config.dust_cap() is not None:
+        raise ValueError(f"{model.nss_prior_config.label()} sets av_cap (the A_V cap), which this "
+                         "numpy-callback runner cannot apply: use nss_jax.py")
     cb = CallbackLikelihood(model)
     d = model.n_dim
 
@@ -150,7 +157,6 @@ def _summary_head(model, res, phot, args, tag):
         "z_catalog": phot.z_catalog, "mu": phot.mu,
         "settings": {"n_live": args.n_live, "num_delete": args.num_delete,
                      "num_inner_steps": args.num_inner_steps, "seed": args.seed,
-                     "fix_z": args.fix_z, "z_window": args.z_window,
                      "termination": args.termination},
         "logZ": logz, "logZ_err": logz_err,
         "max_logL": float(res["logl"].max()),
@@ -195,48 +201,9 @@ def summarise(model, res, phot, args, tag):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--catalog", required=True)
-    p.add_argument("--id", required=True)
-    p.add_argument("--out", default="results")
-    p.add_argument("--tag", default="nss")
-    p.add_argument("--n-live", type=int, default=500)
-    p.add_argument("--num-delete", type=int, default=50)
-    p.add_argument("--num-inner-steps", type=int, default=None,
-                   help="slice steps per new point (default 2 x n_dim, blackjax's guidance)")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--termination", type=float, default=-3.0,
-                   help="stop when log(Z_live) - log(Z) < this")
-    p.add_argument("--fix-z", type=float, default=None)
-    p.add_argument("--z-window", type=float, nargs=2, default=None)
-    p.add_argument("--max-seconds", type=float, default=np.inf)
-    args = p.parse_args()
-
-    phot = read_catalog(args.catalog, ids=[args.id])[0]
-    model = build(phot, args.fix_z, args.z_window)
-    if args.num_inner_steps is None:
-        args.num_inner_steps = 2 * model.n_dim
-    print(f"[{phot.id}] {model.n_dim} free params, {int(model.valid.sum())} bands, mu={phot.mu:.3f}, "
-          f"n_live={args.n_live}, num_delete={args.num_delete}, "
-          f"num_inner_steps={args.num_inner_steps}, z_window={args.z_window}, fix_z={args.fix_z}",
-          flush=True)
-    res = run_nss(model, args.n_live, args.num_delete, args.num_inner_steps, args.seed,
-                  args.termination, args.max_seconds)
-    summary, theta = summarise(model, res, phot, args, args.tag)
-    os.makedirs(args.out, exist_ok=True)
-    stem = os.path.join(args.out, f"{phot.id}_{args.tag}")
-    np.savez_compressed(stem + ".npz", u=res["u"], theta=theta, logl=res["logl"], w=res["w"],
-                        logz_draws=res["logz_draws"], names=np.array(model.free))
-    with open(stem + ".json", "w") as fh:
-        json.dump(summary, fh, indent=1)
-    s = summary
-    print(f"[{phot.id}] done: logZ {s['logZ']:.2f} +- {s['logZ_err']:.2f}, max logL "
-          f"{s['max_logL']:.2f} (chi2 {s['chi2_at_max']:.1f}), ESS {s['ess']:.0f}, "
-          f"{s['model_rows_evaluated']} model rows in {s['callback_calls']} calls, "
-          f"wall {s['wall_s']:.0f} s ({s['seconds_in_numpy_model']:.0f} s in numpy model)")
-    if "z_weight_by_bin" in s:
-        print(f"[{phot.id}] z weight by bin: {s['z_weight_by_bin']}; z at max logL "
-              f"{s['z_at_max_logL']:.3f}")
+    raise SystemExit("nss_efsps.py no longer runs fits: its numpy-callback sampler cannot apply the "
+                     "prior file's A_V cap (av_cap) and does not store the prior with the fit. Use "
+                     "nss_jax.py (--catalog, --id, --priors FILE, ...).")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Where each fit of a task list stands, and what still has to run: the restart logic of the
 Blanca task-list jobs (blanca/tasklist_layout.sbatch), also usable by hand to check a run.
 
-Each task-list line (CATALOG ID DUST SEED) is one fit, stem <RESULTS_ROOT>/<RUN>/<DUST>/<ID>_<DUST>_seed<SEED>
+Each task-list line (CATALOG ID PRIOR SEED; PRIOR names priors/<PRIOR>.toml) is one fit, stem <RESULTS_ROOT>/<RUN>/<PRIOR>/<ID>_<PRIOR>_seed<SEED>
 (RESULTS_ROOT: --results-root, default <root>/results). Its state, from the files alone (nothing
 is trusted that a killed process could have left half written):
 
@@ -319,7 +319,7 @@ def npz_ok(path):
 # ------------------------------------------------------------------------- the run
 def read_tasklist(path, first=None, last=None):
     """Non-blank lines first..last (1-based, inclusive, counted over non-blank lines), each
-    checked: CATALOG ID DUST SEED. Raises TaskListError naming the file line."""
+    checked: CATALOG ID PRIOR SEED. Raises TaskListError naming the file line."""
     rows = []
     with open(path) as fh:
         for lineno, l in enumerate(fh, 1):
@@ -330,10 +330,10 @@ def read_tasklist(path, first=None, last=None):
     rows = rows[a:b]
     for lineno, f in rows:
         if len(f) != 4:
-            raise TaskListError(f"{path} line {lineno}: expected 4 fields (CATALOG ID DUST SEED), "
+            raise TaskListError(f"{path} line {lineno}: expected 4 fields (CATALOG ID PRIOR SEED), "
                                 f"got {len(f)}: {' '.join(f)!r}")
         if not re.fullmatch(r"-?\d+", f[3]) or "/" in f[1] or "/" in f[2]:
-            raise TaskListError(f"{path} line {lineno}: SEED must be an integer and ID, DUST "
+            raise TaskListError(f"{path} line {lineno}: SEED must be an integer and ID, PRIOR "
                                 f"plain names: {' '.join(f)!r}")
     return [f for _, f in rows]
 
@@ -356,8 +356,8 @@ class Run:
         self._fails = None
 
     def stem(self, line):
-        cat, i, dust, seed = line
-        return os.path.join(self.res, dust, f"{i}_{dust}_seed{seed}")
+        cat, i, prior, seed = line
+        return os.path.join(self.res, prior, f"{i}_{prior}_seed{seed}")
 
     # one listing per directory ---------------------------------------------------------------
     def listing(self, d):

@@ -39,11 +39,13 @@ L(m, x) q(m; x) for each posterior sample (sample_logmass).
     mm.theta(x, logmass)                  # -> 26-d theta
     mm.sample_logmass(key, x)             # one posterior draw of logmass given x
 
-Optional dust prior (dust_prior.py, MassMarginal(model, dust_prior="mass_sfr")): the soft-ceiling
-factor w(dust2; m, SFR_100(m)) multiplies L q inside the mass integral (it depends on m through
-the ceiling and through SFR_100 = 10^m x f(ratios, z)). It is part of the likelihood, so the
-prior draws and log g are unchanged; logZ includes the global constant ln C = ln E_pi[w].
-dust_prior=None (default) leaves every computation exactly as before.
+The A_V cap (dust_prior.py) comes with the model: by default MassMarginal(model) applies the cap
+of the prior the model was built from (model.nss_prior_config.dust_cap(), the prior file's
+av_cap), so every caller fits the same prior. dust_cap="none" turns it off explicitly (tests
+only); a dict (dust2 units, dust_prior.CAP_KEYS) replaces it. The soft-ceiling factor
+w(dust2; m) multiplies L q inside the mass integral (it depends on m through the cap). It is
+part of the likelihood, so the prior draws and log g are unchanged; logZ includes the global
+constant ln C = ln E_pi[w]. Without a cap every computation is exactly as before.
 """
 import jax
 import jax.numpy as jnp
@@ -65,8 +67,25 @@ EDGE_NATS = 12.0        # peak beyond a prior bound: the fine grid spans this dr
 N_S_TABLE = 20001       # expected-ratio table in the shifted age s (~1.4 dex: ~7e-5 dex steps)
 
 
+def model_dust_cap(model, dust_cap=None):
+    """The A_V cap to apply (dust2 units) or None: dust_cap None -> the cap of the prior the
+    model was built from (model.nss_prior_config.dust_cap()); "none" -> no cap; a dict -> it."""
+    if dust_cap is None:
+        cfg = getattr(model, "nss_prior_config", None)
+        if cfg is None:
+            raise ValueError("the model carries no prior config (build it with nss_efsps.build), "
+                             "so its A_V cap (av_cap) is unknown; pass dust_cap explicitly, or "
+                             "dust_cap=\"none\" for no cap")
+        return cfg.dust_cap()
+    if isinstance(dust_cap, str):
+        if dust_cap != "none":
+            raise ValueError(f"dust_cap: a cap dict, None (the model's) or \"none\", not {dust_cap!r}")
+        return None
+    return dust_cap
+
+
 class MassMarginal:
-    def __init__(self, model, n_coarse=None, n_fine=N_FINE, dust_prior=None, dust_cfg=None):
+    def __init__(self, model, n_coarse=None, n_fine=N_FINE, dust_cap=None):
         self.ll = JaxLogLike(model)
         pt = self.pt = self.ll.pt
         if not pt._m_tab:
@@ -114,17 +133,16 @@ class MassMarginal:
         self._log_t2_norm = float(np.log(self.ts ** 2)
                                   - np.log(self.hw / np.sqrt(2 * self.ts ** 2 + self.hw ** 2)))
         self._build_ratio_table()
-        # optional soft-ceiling dust prior (dust_prior.py)
-        self.dust_prior = dust_prior
-        if dust_prior is not None:
+        # the A_V cap (dust_prior.py): the model's prior file's, unless given; its numbers come
+        # whole from the prior file
+        dust_cap = model_dust_cap(model, dust_cap)
+        self.dust_cap = None
+        if dust_cap is not None:
             import dust_prior as DPR
-            if dust_prior not in DPR.KINDS:
-                raise ValueError(f"dust_prior must be one of {DPR.KINDS} or None")
             if "dust2" not in col:
-                raise ValueError("the dust prior needs a free dust2")
-            self.dust_cfg = dict(DPR.CEILING, **(dust_cfg or {}))
+                raise ValueError("the A_V cap needs a free dust2")
+            self.dust_cap = DPR.check_cap(dust_cap)
             self.c_dust2 = col["dust2"]
-            self.c_r_all = np.array([col[n] for n in model.ratio_names])   # all 9, in order
             self._dpr = DPR
         self.batch_loglike = jax.jit(jax.vmap(self.loglike))
         self.batch_logprior = jax.jit(jax.vmap(self.logprior))
@@ -346,9 +364,9 @@ class MassMarginal:
         tot = l_f + self._log_q_given(xc, z, mf, exp_f)
         # the rest of the range, on the coarse grid (q is already there from the prior part)
         tc = lq_c + self._logl0 + self._A_c * S_fy - 0.5 * self._A_c ** 2 * S_ff
-        if self.dust_prior is not None:
-            tot = tot + self.dust_lnw(th, z, mf)
-            tc = tc + self.dust_lnw(th, z, self.mc)
+        if self.dust_cap is not None:
+            tot = tot + self.dust_lnw(th, mf)
+            tc = tc + self.dust_lnw(th, self.mc)
         rest = ((jnp.minimum(self.mc, a), jnp.where(self.mc < a, tc, tot[0])),
                 (jnp.maximum(self.mc, b), jnp.where(self.mc > b, tc, tot[-1])))
         return mf, wf, tot, rest
@@ -373,12 +391,10 @@ class MassMarginal:
             trap = jnp.where(fin, hi + jnp.log(frac), trap)
         return m[:-1], h, jnp.where(pos, lh + trap, -jnp.inf)
 
-    def dust_lnw(self, th, z, m):
-        """ln w of the soft-ceiling dust prior on a vector of masses m, at theta th (any
-        logmass; the SFH ratios, dust2 and z are mass-independent given x)."""
-        D = self._dpr
-        lsf = D.log10_sfr100_per_mass_jax(self.pt.age(z), th[self.c_r_all])
-        return D.lnw_jax(th[self.c_dust2], self.dust_prior, m, m + lsf, self.dust_cfg)
+    def dust_lnw(self, th, m):
+        """ln w of the A_V cap on a vector of masses m, at theta th (any logmass; dust2 is
+        mass-independent given x)."""
+        return self._dpr.lnw_jax(th[self.c_dust2], m, self.dust_cap)
 
     def logprior_and_loglike(self, x):
         inside = jnp.all((x >= 0.0) & (x <= 1.0))

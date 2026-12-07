@@ -8,11 +8,12 @@ Same u in, compare theta out. Every comparison is reported by redshift bin.
   3. z windows (the windows of the windowed NSS run, plus narrow ones on the switches)
   4. unit-cube edges: u in {0, 1e-300, 1e-15, 1e-9, 0.5, 1-1e-9, 1-1e-16, 1}; where theta
      differs, judged in probability (see tail_check)
-  4b. efsps's own joint prior (n(z), const_phi=False, floor 10^7), the pre-2026-11-13 default
+  4b. efsps's own joint prior (priors/efsps_original.toml: n(z), const_phi=False, floor 10^7)
   5. internals in isolation: z_eff and expected ratios vs sfh.ExpectedRatios
   6. single-row call (un-jitted) == jitted vmap; timing
 
-Run:  ~/anaconda3/envs/yaargh/bin/python test_jax_prior.py [--n 200000]
+Run:  ~/anaconda3/envs/yaargh/bin/python test_jax_prior.py [--n 200000] [--priors FILE]
+(--priors: the prior file under test, default priors/production.toml)
 """
 import argparse
 import os
@@ -38,7 +39,8 @@ from efsps_photfit.emulator import PhotEmulator, EmulatorRefusal
 from efsps_photfit.model import FitModel, table_for_run
 from jax_prior import JaxPriorTransform
 from tabulated_mass_prior import use_tabulated_mass_prior
-from nss_priors import apply_nss_priors, DEFAULT_FAGN_PRIOR, FAGN_PRIORS
+import fit_config
+from nss_priors import apply_nss_priors
 
 EMULATOR = os.path.join(PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 Z_EDGES = [0.01, 0.04, 0.15, 0.5, 1.0, 2.0, 2.9, 3.1, 3.9, 4.1, 6.0, 8.0, 10.0, 12.0, 15.0001]
@@ -47,7 +49,7 @@ TOL_LOGL = 1e-6       # max |delta log L|
 
 FAILS = []
 MASS_PRIOR = "exact"   # or "tabulated" (tabulated_mass_prior.py); set by --mass-prior
-FAGN_PRIOR = DEFAULT_FAGN_PRIOR   # nss_priors.py; set by --fagn-prior
+PRIORS = fit_config.DEFAULT_PRIORS   # the prior file under test; set by --priors
 
 
 def check(ok, what):
@@ -61,9 +63,18 @@ def build(phot, fix_z=None, z_window=None, emu_cache={}):
     if key not in emu_cache:
         emu_cache[key] = PhotEmulator(EMULATOR, bands=phot.bands,
                                       expected_md5=list(C.KNOWN_EMULATOR_MD5))
-    table = table_for_run(C.PARAMETER_TABLE, fix_z, z_window)
-    m = FitModel(emu_cache[key], phot.bands, phot.flux, phot.err, phot.mu, table=table)
-    apply_nss_priors(m, FAGN_PRIOR)
+    return _tab(_model(emu_cache[key], phot, fit_config.as_config(PRIORS), fix_z, z_window))
+
+
+def _model(emu, phot, cfg, fix_z=None, z_window=None):
+    """nss_efsps.build's steps with a cached emulator: the prior with the run's z override."""
+    cfg = cfg.with_redshift(fixed=fix_z, window=z_window)
+    m = FitModel(emu, phot.bands, phot.flux, phot.err, phot.mu, table=cfg.efsps_table(),
+                 nzsfh=cfg.nzsfh())
+    return apply_nss_priors(m, cfg)
+
+
+def _tab(m):
     return use_tabulated_mass_prior(m) if MASS_PRIOR == "tabulated" else m
 
 
@@ -215,12 +226,13 @@ def main():
     ap.add_argument("--mass-prior", choices=["exact", "tabulated"], default="exact")
     ap.add_argument("--catalog", default=os.path.join(HERE, "uncover_test.csv"))
     ap.add_argument("--id", default="58858")
-    ap.add_argument("--fagn-prior", choices=sorted(FAGN_PRIORS), default=DEFAULT_FAGN_PRIOR)
+    ap.add_argument("--priors", default=fit_config.DEFAULT_PRIORS,
+                    help="prior file under test (default priors/production.toml)")
     args = ap.parse_args()
-    global MASS_PRIOR, FAGN_PRIOR
+    global MASS_PRIOR, PRIORS
     MASS_PRIOR = args.mass_prior
-    FAGN_PRIOR = args.fagn_prior
-    print(f"fagn prior: {FAGN_PRIOR}")
+    PRIORS = fit_config.load(args.priors)
+    print(PRIORS.summary_line())
     rng = np.random.default_rng(args.seed)
 
     phot = read_photometry(args.catalog, [args.id])[0]
@@ -315,14 +327,11 @@ def main():
             print(f"      worst: {me.free[j]} at u={ue[i, j]!r} (z u={ue[i, 0]!r}): "
                   f"numpy {a[i, j]!r} jax {b[i, j]!r}")
 
-    # ---- 4b. the other joint prior: efsps's (n(z) l20t18, const_phi=False, floor 10^7,
-    # efsps duste rows); the default since 2026-11-13 is production's (uniform z,
-    # const_phi=True, floor 10^6, production duste priors) -----------------------------
-    mc = FitModel(model.emu, phot.bands, phot.flux, phot.err, phot.mu)
-    apply_nss_priors(mc, FAGN_PRIOR, z_prior="nz", const_phi=False, mass_min=7.0,
-                     duste_prior="efsps")
-    if MASS_PRIOR == "tabulated":
-        use_tabulated_mass_prior(mc)
+    # ---- 4b. the other joint prior: efsps's (efsps_original.toml: n(z) l20t18,
+    # const_phi=False, floor 10^7, efsps duste rows); production.toml has uniform z,
+    # const_phi=True, floor 10^6, production duste priors --------------------------------
+    mc = _tab(_model(model.emu, phot, fit_config.load(os.path.join(HERE, "priors",
+                                                                    "efsps_original.toml"))))
     uc = rng.random((args.n_fixed * 5, mc.n_dim))
     a, b = compare(mc, JaxPriorTransform(mc), uc)
     report_by_z(mc, uc, a[:, 0], a, b, f"4b. efsps joint prior (n(z), const_phi=False, "

@@ -71,8 +71,12 @@ def main():
     ap.add_argument("--mass-prior", choices=["exact", "tabulated"], default="exact")
     ap.add_argument("--catalog", default=os.path.join(HERE, "uncover_test.csv"))
     ap.add_argument("--id", default="58858")
+    ap.add_argument("--priors", default=None, help="prior file (default priors/production.toml)")
     args = ap.parse_args()
     TJP.MASS_PRIOR = args.mass_prior
+    if args.priors:
+        TJP.PRIORS = TJP.fit_config.load(args.priors)
+    print(TJP.fit_config.as_config(TJP.PRIORS).summary_line())
     rng = np.random.default_rng(2)
     phot = read_photometry(args.catalog, [args.id])[0]
     model = build(phot)

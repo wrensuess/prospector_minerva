@@ -285,6 +285,10 @@ def main():
         loglike, d, tag, names = JaxLogLike(model), model.n_dim, a.id, list(model.free)
         zi = model.col["zred"]
         extra = dict(u_to_z=np.array(u_to_z_table(model, zi)), zi=zi)
+        if a.mass_coord != "marginal" and model.nss_prior_config.dust_cap() is not None:
+            raise SystemExit(f"REFUSED: {model.nss_prior_config.label()} sets av_cap (the A_V "
+                             "cap), which lives in the mass integral: it needs --mass-coord "
+                             f"marginal, not {a.mass_coord}")
     kw = {}
     if a.mass_coord == "linear":
         from linear_mass import LinearMass

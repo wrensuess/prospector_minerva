@@ -58,8 +58,8 @@ Writes (PRIVATE; MINERVA data never goes in this repo):
   <OUT>/minerva_{uds,cosmos,egs}_benchmark.fits   catalogue rows (sorted by id), all columns,
         byte-for-byte the catalogue's values, z_spec included (Wren 2026-11-22: the MINERVA
         catalogues and copies of them are never changed; the truth lives only in the csv)
-  <OUT>/benchmark_tasks.txt                       CATALOG ID DUST SEED (blanca/
-        tasklist_layout.sbatch), DUST = mass, SEED = 0
+  <OUT>/benchmark_tasks.txt                       CATALOG ID PRIOR SEED (blanca/
+        tasklist_layout.sbatch), PRIOR = production (priors/production.toml), SEED = 0
   <OUT>/benchmark_tasks_miri.txt                  the same lines for galaxies with n_miri > 0
         (the MIRI run, EXTRA="--no-full-npz --include-miri")
 
@@ -277,7 +277,7 @@ def main():
         fn = f"minerva_{field.lower()}_benchmark.fits"
         write_subset(hdul, rows, os.path.join(a.out, fn))
         df["catalog_file"] = fn
-        tasks += [f"{fn} {i} mass 0" for i in df.id]
+        tasks += [f"{fn} {i} production 0" for i in df.id]
         allrows.append(df)
         print(f"[{field}] {len(df)} rows -> {fn}; clean {df.clean.sum()}", file=sys.stderr)
     out = pd.concat(allrows, ignore_index=True)

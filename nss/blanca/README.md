@@ -82,9 +82,9 @@ First, in each new login shell (and after `acompile`): `module load slurm/blanca
 gives an Lmod error.
 
 11. **Production-style runs: `tasklist_layout.sbatch`**, a job array over a task list
-    (`CATALOG ID DUST SEED` per line), 20 fits at a time per node, then spectra; each element
+    (`CATALOG ID PRIOR SEED` per line; PRIOR names the prior file `priors/<PRIOR>.toml`), 20 fits at a time per node, then spectra; each element
     retries and requeues until its fits are done (see "Restarts and retries"). Settings and
-    defaults are at the top of the script. Results go to `RESULTS_ROOT/<RUN>/`; the default
+    defaults are at the top of the script. Results go to `RESULTS_ROOT/<RUN>/<PRIOR>/`; the default
     `RESULTS_ROOT` is `nss_test/results` (so older runs are found where they are), but
     production runs must set it to scratch, since `/projects` has ~27 GB free. Task-list and
     catalogue paths stay relative to `nss_test/`. E.g. 1052 fits, 100 per element:
@@ -109,7 +109,7 @@ gives an Lmod error.
 
 Check jobs with `squeue -u $USER -o "%.12i %.20j %.9T %.10M %R"`. Slurm's `.out`/`.err` files
 land in the submit directory (`nss_test/blanca/`); the fits' logs and outputs are under
-`RESULTS_ROOT/<RUN>/` (default `nss_test/results/<RUN>/`).
+`RESULTS_ROOT/<RUN>/<PRIOR>/` (default `nss_test/results/<RUN>/<PRIOR>/`).
 
 ## Bring results back to the Mac
 
@@ -195,7 +195,7 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
 - A real failure is counted in `RESULTS_ROOT/<RUN>/.state/<stem>.json`; after `MAX_FAILS` (3)
   the fit is given up, listed at the end of the `.out`, and the element exits 3. Fix the cause,
   delete that `.state` file and resubmit the element.
-- A task-list line without exactly `CATALOG ID DUST SEED` stops the element with exit 9 and
+- A task-list line without exactly `CATALOG ID PRIOR SEED`, or a PRIOR without its `priors/<PRIOR>.toml`, stops the element with exit 9 and
   the line number in the `.out`.
 - The `.out` is appended across restarts (`--open-mode=append`); each run starts with
   `===== <date> on <node>, job <id>_<i> (id <jobid>), restart <n>` and an element that ends

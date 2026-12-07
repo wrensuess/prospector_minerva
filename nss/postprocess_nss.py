@@ -73,6 +73,8 @@ Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
 
 Standalone, from a fit's full sample file (<id>_<tag>.npz, nss_jax.py without --no-full-npz):
     python postprocess_nss.py --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
+The model is rebuilt with the prior stored in the fit's json (fit_config.config_for_fit); a
+fit made before prior files (2026-11-23) stores none and needs --priors FILE.
 """
 import argparse
 import json
@@ -404,7 +406,12 @@ def main():
     p.add_argument("--json", default=None, help="the fit's summary <id>_<tag>.json "
                    "(default: next to the npz)")
     p.add_argument("--out", default=None, help="output file (default <npz stem>_post.h5)")
-    p.add_argument("--fix-z", type=float, default=None)
+    p.add_argument("--priors", default=None, metavar="FILE",
+                   help="prior file to rebuild the model with. Default: the prior stored in the "
+                        "fit's json (\"prior\", with the redshift it used); needed only for fits "
+                        "made before prior files (2026-11-23), which store none (their own "
+                        "settings.fix_z / z_window are applied); given with a stored prior, it must "
+                        "match it or the file it came from")
     p.add_argument("--include-miri", action="store_true",
                    help="fit's photometry had MIRI; default: as recorded in the fit's json "
                         "(photometry.include_miri), so reruns use the fit's own band set")
@@ -417,15 +424,20 @@ def main():
     if summary.get("status", "ok") != "ok":            # nss_jax.py STATUSES; old files have none
         raise SystemExit(f"{js}: fit status {summary['status']}; only status ok fits are "
                          "postprocessed (the posterior of the others is incomplete)")
-    if args.fix_z is None:
-        args.fix_z = (summary.get("settings") or {}).get("fix_z")
     include_miri = args.include_miri or bool((summary.get("photometry") or {}).get("include_miri"))
     phot = read_photometry(args.catalog, [args.id], include_miri=include_miri)[0]
     used = summary.get("bands_used")
     if used is not None and [b for b, ok in zip(phot.bands, phot.valid) if ok] != list(used):
         raise SystemExit(f"{args.catalog} {args.id}: bands {phot.bands} differ from the fit's "
                          f"bands_used {used}")
-    model = build(phot, args.fix_z, None)
+    import fit_config
+    try:                                   # the fit's own prior, never a default
+        cfg = fit_config.config_for_fit(summary, args.priors, what=js, catalog=args.catalog,
+                                        gid=args.id)
+    except fit_config.PriorConfigError as e:
+        raise SystemExit(f"REFUSED: {e}")
+    print(f"[{phot.id}] rebuilding the model with the fit's {cfg.summary_line()}", flush=True)
+    model = build(phot, priors=cfg)
     d = np.load(args.npz, allow_pickle=False)
     if list(d["names"]) != list(model.free):
         raise SystemExit(f"{args.npz}: parameters {list(d['names'])} differ from the model's "

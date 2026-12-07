@@ -124,8 +124,46 @@ class TabulatedMassPrior:
         return np.clip(x[i] + np.clip(tt, 0.0, h[i]), x[0], x[-1])
 
 
+class TopHatMassPrior(TabulatedMassPrior):
+    """The top-hat mass prior (prior file: logmass = { prior = "uniform", bounds = [lo, hi] }):
+    p(logM | z) flat in log10 M on [lo, hi] at every z.
+
+    A TabulatedMassPrior whose rows are all the same constant, so every consumer of the table
+    (TabulatedMassPrior.ppf, jax_prior.JaxPriorTransform's tabulated path, MassMarginal's log q,
+    linear_mass) works unchanged: it is laid out as the const_phi=True table with two z nodes
+    (z 0.2 and 3), whose two identical rows are mixed with weights 1 - t and t (t from the
+    clamped z). The density is exactly piecewise linear (constant), so the table is exact: no
+    mass function, no z interpolation error. In every cell p0 = p1, the quadratic step reduces
+    to rem / p0 and the inverse CDF is lo + u (hi - lo) up to rounding."""
+    kind = "tophat"
+
+    def __init__(self, lo, hi, n_grid):
+        self.lo, self.hi, self.const_phi = float(lo), float(hi), True
+        if not self.lo < self.hi:
+            raise ValueError(f"empty mass range [{lo}, {hi}]")
+        self.grid = np.linspace(self.lo, self.hi, int(n_grid))
+        self.h = np.diff(self.grid)
+        self.dz_low = None
+        self.z_nodes = np.array([Z_LOW_CLAMP, Z_LEJA_MAX])
+        self.n_nodes = 2
+        self.pdf_table = np.ones((2, self.grid.size))               # unnormalised, as the others
+        self.cum_table = self._cum(self.pdf_table)
+
+    @classmethod
+    def from_mass_prior(cls, mp, dz_low=None):
+        return cls(mp.lo, mp.hi, mp.grid.size)
+
+    def pdf(self, logm):
+        """Normalised density in log10 M (for checks)."""
+        logm = np.asarray(logm, float)
+        return np.where((logm >= self.lo) & (logm <= self.hi), 1.0 / (self.hi - self.lo), 0.0)
+
+
 def use_tabulated_mass_prior(model, dz_low=0.01):
     """Switch a FitModel's mass prior to the tabulated one (prior_transform then uses it).
+    A mass prior that is already a table (TabulatedMassPrior, TopHatMassPrior) is kept as it is.
     Returns the model."""
+    if hasattr(model.mprior, "cum_table"):
+        return model
     model.mprior = TabulatedMassPrior.from_mass_prior(model.mprior, dz_low)
     return model

@@ -238,6 +238,16 @@ def test_real(out):
               rc == 0 and s.get("status") == "ok" and not probs and post_ok
               and s.get("emu_dtype") == "float64" and s.get("peak_rss_mb", 0) > 0
               and s.get("process_elapsed_s", 0) > 0, f"problems {probs}" if probs else "")
+        # the prior: the default file (priors/production.toml), stored whole, rebuildable
+        import fit_config
+        rec = s.get("prior") or {}
+        try:
+            ok_prior = fit_config.from_record(rec).sha256 == fit_config.as_config(None).sha256
+        except Exception:
+            ok_prior = False
+        check(f"4 {gid} fit JSON stores the default prior (production.toml, sha256 matches)",
+              ok_prior and not {"fagn_prior", "dust_prior", "nss_prior_overrides"} & set(s),
+              f"sha256 {rec.get('sha256', '')[:16]}")
     print("\n  id        z_spec  status  iterations   logZ     n_bands  wall s")
     for gid, zs, st, it, lz, nb, wall in rows:
         print(f"  {gid:8s}  {zs if zs is not None else float('nan'):6.3f}  {st:6s}  {it:10d}  "

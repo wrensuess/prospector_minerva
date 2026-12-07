@@ -1,10 +1,11 @@
 # MINERVA SED fitting: project status report
 
-**As of 2026-11-22.** This is the whole-project picture: both fitting paths, what they cost,
+**As of 2026-12-07.** This is the whole-project picture: both fitting paths, what they cost,
 how robust they are, and what has been measured and decided. For setup, the code map and
-pitfalls, read [`HANDOFF.md`](HANDOFF.md). **What is left to do before and during production,
-in what order, with Wren's decisions of 2026-11-16, is in
-[`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md)**; §6 below keeps the measurements behind it. Update
+pitfalls, read [`HANDOFF.md`](HANDOFF.md); a new user starts with the user guide
+[`README.md`](README.md) (draft). **What is left to do before and during production, in what
+order, with Wren's decisions, is in [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md)** (order
+re-stated 2026-12-07); §6 below keeps the measurements behind it. Update
 this file when the picture changes, keep the date current, and keep the whole file consistent:
 a change in one place is carried through every section it touches (Wren, 2026-11-16).
 
@@ -34,8 +35,9 @@ detailed per-galaxy numbers (`PRIVATE_STATUS.md`).
 - **Real galaxies out to z ≈ 11 are very important** (Wren, 2026-11-16): tests report z 7–9,
   9–11 and > 11 separately, and nothing is adopted that lowers the recovery of real z ≥ 9
   galaxies.
-- **Photo-z target** (Wren, 2026-11-16): σ_NMAD and outlier fraction similar to eazy's;
-  individual redshifts are not expected to match a template code's.
+- **Photo-z target** (Wren, 2026-11-16): σ_NMAD and outlier fraction similar to eazy's, the
+  two weighed at least equally (2026-11-24); individual redshifts are not expected to match a
+  template code's.
 - **Robustness comes before speed** (Wren): sampler settings are the smallest at which repeated
   seeds give the same answer. Slightly longer fits are fine; untrustworthy fits are not.
 - **What "fast" means:** every minute per fit is ~8.3k core-hours per 500k fits, so ~27k
@@ -48,7 +50,7 @@ detailed per-galaxy numbers (`PRIVATE_STATUS.md`).
 | Model | production Prospector-beta model, Parrot emulator, 18 free parameters, AGN pinned off | efsps-photfit model (Joel Leja), E-FSPS emulator (w256), Prospector-beta priors (z, mass and dust-emission priors matched to production since 2026-11-13, §6 item 6b), 26 free parameters, AGN free |
 | Sampler | dynesty (rwalk, multi-ellipsoid) | blackjax nested slice sampling (NSS), pure JAX |
 | Where | `prospector_minerva`, branch `speedup-dynesty` (pushed, 6c08ce9); production is `dev_curc` | `prospector_minerva`, branch `nss-efsps`, folder `nss/` |
-| Status | exact speed-ups done; robustness at production settings is poor | main effort; redshift discovery and convergence solved on the test sets (§4); photo-z gap to eazy at z > 3, speed and production engineering open (PRODUCTION_PLAN) |
+| Status | exact speed-ups done; robustness at production settings is poor | main effort; redshift discovery and convergence solved on the test sets (§4); photo-z on the Z1 benchmark 10.3% outliers against eazy's 6.7%, the gap entirely in multi-solution posteriors, with levers found by re-weighting that refits must confirm (§6 item 6c); the prior file built and committed 2026-12-07 (§6 item 21); speed and production engineering open (PRODUCTION_PLAN) |
 
 **These are different models.** Path B would produce a new catalogue, not a faster copy of the
 production one. So the cost comparison below is between pipelines, not a like-for-like speed-up.
@@ -458,6 +460,10 @@ the expected size; production is 1.63M fits (§1), 3.3× these numbers.
 | 2026-11-13 | **z, mass and dust-emission priors matched to production** (Wren; §6 item 6b): z uniform (was efsps's n(z)), Leja+20-only mass function, `const_phi=True` (was Leja+20 → Tacchella+18), mass floor 10⁶ (was 10⁷), q_PAH / U_min / γ truncated normals as in production (were uniform / log-uniform). Implemented and tested here; re-validated on Blanca in the weekend run of 2026-11-13 (§6 item 6b). The fagn prior flat1_s025 stays and becomes the production default too (Ikki's `dev_curc` AGN prior was a test). |
 | 2026-11-09 | Convergence acceptance (single-solution galaxies, 20 seeds, judged on the median over galaxies; the worst galaxy is a warning, since 20 seeds measure scatter to ~16%). **Parameters:** Gelman–Rubin R̂ < 1.01 for every parameter (Vehtari+2021), i.e. median scatter between seeds ≤ 0.14 posterior half-widths, since R̂ ≈ √(1+S²). A parameter above 2× that threshold (S > 0.28) is a warning. Use rank-normalized R̂ where draws exist, so broad, skewed or edge-piled posteriors (dust2, dust_index) are judged fairly. **Width:** one run's 16–84 width within 10% of a reference posterior (long run or NUTS, not the pooled seeds). **logZ:** seed scatter ≤ 1.5× quoted to start, ideally lower (implementation error well below statistical); otherwise inflate the quoted error by the measured factor. **Plus:** no catastrophic failures (wrong-z or wrong-solution runs). Goal: generally quite good with no big obvious failure modes, not perfect. |
 | 2026-11-16 | **Production decisions** (Wren; full text in PRODUCTION_PLAN §3). Selection: everything with `use_phot = 1`. Three runs: BB only (HST + JWST wide + F410M), BB+MB (every other NIRCam medium band), BB+MB+MIRI (mophongo fluxes, error never below the aperture catalogue's for now); unchanged band sets are not refit, but every band-set catalogue is complete on its own. Photo-z target: statistics similar to eazy's, no eazy-agreement flag or hybrid redshift. Real z ≥ 9 galaxies must not lose recovery, so the redshift taper of §6 item 6b is not a candidate as tested. Stored products must allow prior re-weighting. Speed work approved: many galaxies per process, float32 network if it gains on one core, a time-boxed lockstep prototype. Joel retrains the emulator (mixture training draws) before production. Results go on `/scratch/alpine`, finished shards to `/pl/active/suess-minerva/`, nothing under `/projects`. |
+| 2026-11-23 | **Fits write node-local and each element packs into one file on `/scratch`** (Wren, after the Z1 runs; PRODUCTION_PLAN §4.3, O3): losing up to ~10 min of finished work per requeue is acceptable if postprocessing and total time drop substantially. |
+| 2026-11-23 | **Prior-file format** (Wren; PRODUCTION_PLAN D8, §4.6): grouped by physics, physical units (the A_V cap in magnitudes), node vectors, no jargon, redshift fixed or free in the file. Built that way (committed 2026-12-07; §6 item 21). D8 itself (TOML, the top-hat's form, the free `afe` range, the flags removed) is built as proposed and awaits her confirmation; adopting the top-hat or a free `afe` follows M4's report. |
+| 2026-11-24 | **Photo-z validation sample** (Wren): the clean Z1 sample restricted to galaxies with ≥ 2 valid ACS bands and ≥ 6 valid medium bands (8,384 of 9,436). **σ_NMAD is reported and weighed with the outlier fraction in every comparison, at least equally.** |
+| 2026-12-07 | **When a code change gives "the same" results** (Wren; PRODUCTION_PLAN D9): meaningfully the same, not identical bit for bit. Limits: prior transform, parameters to 1 part in 10¹⁰; log-likelihood within 1e-8 nats; a full fit at the same seed, logZ within 0.01 nats and every percentile within 1% of its posterior width. These may be too strict: a result that misses a limit narrowly goes to Wren, not straight to "fail". Earlier measurements recorded as bitwise equal stay as recorded. |
 | standing | One core per fit; robustness before speed; every test spans redshift, uses real galaxies and reports by z bin; never commit to Joel's or Emilie's repos (fork first). |
 
 ## 6. Outstanding items to get NSS into production
@@ -609,13 +615,16 @@ section stays the record of what was measured.
    hard, so they say little about typical failure rates. Partly done by the 1052-galaxy
    spec-z run (item 6b: one seed, full band set). Still open, and now planned at production
    scale: ~2,000 random galaxies × 2 seeds in each band set (PRODUCTION_PLAN task R5), the
-   21 × 20 convergence set in each band set (R4), and a standing spec-z benchmark (Z1).
+   21 × 20 convergence set in each band set (R4), and a standing spec-z benchmark (Z1, fitted
+   without and with MIRI 2026-11-22/24; results in item 6c).
 
 **B. Model decisions (with Wren, Ikki and Joel)**
 
 5. **AGN prior. DECIDED 2026-11-11; IMPLEMENTED here 2026-11-11 (committed in `6482a98`).**
-   `nss_priors.py`; `nss_efsps.build()` applies it by default (`nss_jax.py --fagn-prior`,
-   default `flat1_s025`; summaries record `fagn_prior`). Tests: `test_nss_priors.py` PASS (ppf
+   `nss_priors.py`; `nss_efsps.build()` applies it by default (until the prior file, through
+   `nss_jax.py --fagn-prior`, default `flat1_s025`, recorded as `fagn_prior`; in the working
+   copy of 2026-12-07 it is the `fagn` line of `priors/production.toml` and the flag is gone,
+   item 21). Tests: `test_nss_priors.py` PASS (ppf
    vs numerical inverse ≤ 4e-9 dex, vs the prospector `FastFlatGaussTail` ≤ 5e-12 dex for
    u < 1−1e-6, NumPy vs JAX 9e-16 dex, P(fagn > 0.1) = 0.0726); all numerics suites PASS with
    it (prior and loglike, exact and tabulated, on 58858 and 1212906; mass-marginal on
@@ -653,8 +662,9 @@ section stays the record of what was measured.
    d_max 0.8 at low mass / low SFR, ramping to 4 (no prior) by log M 10 / log SFR 0.
    **Implemented 2026-11-11 (committed in `6482a98`):** `dust_prior.py`; `MassMarginal(dust_prior=...)` adds
    ln w inside the mass integral (SFR₁₀₀ = 10^m · f(ratios, z), ported from efsps
-   `sfh_quantities`); `nss_jax.py --dust-prior {none,mass,sfr,mass_sfr}` (default none),
-   `--save-draws N`. `test_dust_prior.py` PASS: SFR₁₀₀ JAX vs efsps ≤ 7e-13 dex, ln w JAX vs
+   `sfh_quantities`); `nss_jax.py --dust-prior {none,mass,sfr,mass_sfr}` (default none at the
+   time; since the prior file the cap is the `av_cap` line, item 21, and the SFR kinds are gone
+   from the code), `--save-draws N`. `test_dust_prior.py` PASS: SFR₁₀₀ JAX vs efsps ≤ 7e-13 dex, ln w JAX vs
    NumPy ≤ 6e-14, no-penalty ceiling bitwise identical to no prior, error the penalty adds to the
    mass integral ≤ 3e-7 nats. ln C = −1.08 / −0.88 / −0.83 (mass / sfr / mass_sfr): the ceiling
    removes 53–72% of the prior volume (most prior mass is at low mass), a constant offset in logZ.
@@ -678,13 +688,15 @@ section stays the record of what was measured.
    - Wall time unchanged (median 302–341 s per fit across settings).
    **Adopted setting (Wren, 2026-11-11):** mass only; ceiling A_V = 1 mag (dust2 0.92) below
    log M 8, rising linearly to 4 (no change) at log M 9; tail σ 0.2; today's flat prior everywhere
-   below the ceiling. Wren narrowed the ramp from 8–10 to 8–9 because real dusty galaxies exist at
-   10^8–10 and the goal is only the trap. Chosen by reweighting the no-prior posteriors (checked
+   below the ceiling (in the prior file: `av_cap`, item 21). Wren narrowed the ramp from 8–10
+   to 8–9 because real dusty galaxies exist at 10^8–10 and the goal is only the trap. Chosen by reweighting the no-prior posteriors (checked
    against the 8–10 refits to ±0.05): mean trap weight at z_spec 0.79 (0.65 without; 0.82 for
    the tested 8–10, 0.80 ceiling 0.8); the cost of 1 mag vs 0.8 is 1184059 (0.75 → 0.58). No
-   non-trap galaxy affected (≤ 0.1% of any right-z posterior pays > 0.5 nat). `dust_prior.CEILING`;
-   `nss_jax.py --dust-prior` now defaults to `mass` (`none` to turn it off; the cdf mass coordinate
-   needs `none`); `fullfit_layout.sbatch` has `DUST` (default mass). ln C = −0.89. Tests PASS
+   non-trap galaxy affected (≤ 0.1% of any right-z posterior pays > 0.5 nat). It became
+   `dust_prior.CEILING`, with `nss_jax.py --dust-prior` defaulting to `mass` and `DUST` in
+   `fullfit_layout.sbatch` (all replaced by the prior file's `av_cap` on
+   2026-12-07, item 21; the cdf mass coordinate refuses a file with the cap on). ln C = −0.89.
+   Tests PASS
    (`test_dust_prior.py`, `test_mass_marginal.py`; private logs `test_dust_prior_1197855_adopted.log`).
    Not yet run on Blanca at the adopted setting. **Validation prepared 2026-11-11** (bundle md5
    20e6087c…): (1) the 48 test galaxies at the adopted setting, 3 seeds (144 fits,
@@ -781,6 +793,9 @@ section stays the record of what was measured.
        prior, so above z = 3 the mass function is Leja+20 frozen at z = 3 (not T18) and p(z) is
        flat. The numbers above (T18 penalty, the n(z) cost of ~0.8 nats) describe the old
        efsps prior; redo them on the new one before designing a high-z floor.
+     - **Z1 (item 6c, 2026-12-02):** a flat log M prior at every z, the far end of the mixture
+       above, is the largest photo-z lever found by re-weighting the benchmark draws; refits
+       and a check of the mass posteriors are pending.
 6b. **Production-matched z, mass and dust-emission priors. IMPLEMENTED and committed
    2026-11-13; re-validated on Blanca in the weekend run (results below).** Wren asked for NSS's priors to match the
    production dynesty fits (`params_prosp_parrot_AGNfree.py`, `params_parrot_phisfh`, on
@@ -801,8 +816,9 @@ section stays the record of what was measured.
      soft ceiling, item 5b), the SFH (10 bins, ratios clipped to the emulator's ±4; production
      has 7 bins, ±5) and the free nebular parameters (production fixes gas_logu).
    - **Switches:** `build(..., z_prior="nz", const_phi=False, mass_min=7.0,
-     duste_prior="efsps")` restores efsps's prior, bitwise (`test_nss_priors.py` section 6).
-     No `nss_jax.py` flags yet.
+     duste_prior="efsps")` restored efsps's prior, bitwise (`test_nss_priors.py` section 6).
+     Since the prior file (2026-12-07; item 21) that is `priors/efsps_original.toml`
+     (`nss_jax.py --priors`), and this production prior is `priors/production.toml`.
    - **Tests (Intel Mac, 2026-11-13, logs `logs/test_*_prodprior*.log`):** PASS:
      `test_nss_priors` (new section 6: bounds, uniform z, duste vs scipy truncnorm ≤3e-14, JAX ≤7e-15,
      efsps settings reproduce efsps bitwise), `test_tabulated_mass_prior` (now also floor 6),
@@ -934,9 +950,10 @@ section stays the record of what was measured.
          already wrong). Caveats: the taper start was chosen with this sample in view; 14 galaxies
          at z ≥ 9 is little to judge the cost on; the spec-z set over-represents z > 5.5; and it
          departs from production's uniform z. Confirm by refitting before adopting.
-     - **Decided 2026-11-16 (Wren):** B05 ADOPTED (`dust_prior.CEILING` now has the node at log M 7:
-       `M0` 7, `d_vlo` A_V 0.5; the 2026-11-11 ceiling is kept as `CEILING_20261111`). The n(z)
-       prior and the high-z taper are NOT implemented. Uniform z stays the NSS default, so the
+     - **Decided 2026-11-16 (Wren):** B05 ADOPTED (`dust_prior.CEILING` got the node at log M 7:
+       `M0` 7, `d_vlo` A_V 0.5, and the 2026-11-11 ceiling was kept as `CEILING_20261111`; in
+       the prior files these are the `av_cap` lines of `production.toml` and
+       `prod_20261113.toml`). The n(z) prior and the high-z taper are NOT implemented. Uniform z stays the NSS default, so the
        z > 9 overshoot is still open. **Since 2026-11-16 (Wren: real galaxies out to z ≈ 11 are
        very important) T8 and T9 are not candidates as tested:** by z50 T8+B05 loses 2 of the 14
        real z ≥ 9 galaxies. The overshoot is to be attacked through nebular/line priors and the
@@ -959,6 +976,59 @@ section stays the record of what was measured.
          2026-11-11 ceiling** (`logs/test_dust_prior_oldceiling_1182609.log`): a pre-existing
          limit of the mass integral on faint galaxies at prior draws (existing integral error
          there 9e-3), not caused by the node. Its trap-like check passes (7.6e-4). Open, minor.
+6c. **Photo-z on the Z1 benchmark (fits 2026-11-22/24, analysis to 2026-12-02; PRODUCTION_PLAN
+   Z1–Z4, M4).** Aggregate numbers only; per-galaxy tables, scripts and figures are private
+   (`nss_private_handoff/benchmark/v45/`). The fits use the production setting of 2026-11-16
+   (`priors/production.toml` in today's terms: the prior with the A_V cap, 32 steps), made
+   before the prior file existed, on every Z1b spec-z galaxy (item 20).
+   - **Runs:** complete, 9,642 galaxies without MIRI and 6,871 with (`--include-miri`, galaxies
+     with ≥ 1 usable MIRI band). 78 of the MIRI fits (one resubmitted element) ran without MIRI,
+     because the resubmission command left out `EXTRA="--no-full-npz --include-miri"`.
+   - **Clean sample (9,436):** outlier fraction NSS without MIRI 11.05%, NSS combined (the MIRI
+     fit where it exists) 10.39%, eazy 6.99%. Production dynesty, which exists for UDS and
+     COSMOS: 12.1% against NSS 12.7% (without MIRI) and 11.9% (combined) on the same galaxies.
+   - **Validation sample (Wren, 2026-11-24):** the clean galaxies with ≥ 2 valid ACS bands and
+     ≥ 6 valid medium bands, 8,384 of the 9,436. NSS 10.31% (σ_NMAD 0.0166), combined 9.73%,
+     eazy 6.74% (0.0137). eazy's MINERVA run used no magnitude prior (`APPLY_PRIOR = n`),
+     templates `agn_blue_sfhz_13`, and fitted the MIRI bands, so it is compared with NSS
+     combined.
+   - **Where the gap is:** entirely in multi-solution posteriors. Single-solution galaxies
+     (77%): NSS 2.7%, eazy 3.1% on the 9,436 (2.6% and 3.0% on the 8,384); multi-solution: 39%
+     against 20%. NSS errs low about five times as often as high (876 low, 167 high among the
+     1,043 outliers without MIRI on the 9,436). The classes of item 6b are re-drawn: the "low-z trap"
+     merges into Lyα ↔ Balmer break confusion, the largest class (367 of the 864 outliers on the
+     8,384). 784 of the 864 have the true z in the posterior: priors and model, not discovery.
+   - **Levers, by re-weighting the stored draws** (no refits; chosen on the tuning half,
+     checked on the confirmation half):
+     - every n(z) or p(z | F444W) prior, eazy- or production-derived, is neutral or worse;
+     - **a flat log M prior on [6, 12.5] with uniform z (`priors/tophat.toml`) is the largest
+       single lever:** about −1.8 points (8,384: 10.4 → 8.7%; fixes 173, breaks 28, 4 of them at
+       z < 1); σ_NMAD barely moves. Mechanism: the mass function normalised at each z, with mass
+       integrated out, acts as a hidden magnitude prior that favours the low-mass, low-z
+       solution of a faint galaxy;
+     - NSS's own per-band zero points: ~1 point, and most of the σ_NMAD gain; MIRI 0.8; a lower
+       error floor (2–3%) 0.3–0.6; the emulator error term and eazy's template error function:
+       no effect;
+     - all levers that use no eazy information together: 10.38 → 7.42% (eazy 6.87%).
+   - **z ≥ 9:** NSS reads high, median dz/(1+z) +0.023 (about +0.25 in z at z ≈ 10); production
+     does too; eazy −0.013. Cause: the emulator's training spectra use Madau (1995) IGM only,
+     with no Lyα damping wing. A per-band correction to Asada+24 (assuming a flat continuum
+     across each band) halves the bias (+0.010) and tightens z 5.5–7 (σ_NMAD 0.0146 → 0.0128).
+   - **Left after every lever:** z 5.5–7 and F444W > 28; the [OIII] ↔ [OII] (×1.34) line
+     confusions are genuinely preferred by the likelihood.
+   - **Zero points:** eazy's and NSS's per-band offsets agree band to band (r = 0.84). A
+     model-free comparison of flat-spectrum galaxies finds the catalogue's NIRCam
+     short-wavelength fluxes high relative to WFC3/IR at matched wavelength: F125W − F115W
+     +0.08–0.09 mag in UDS, +0.04–0.06 in COSMOS, +0.05–0.07 in EGS; F160W − F150W +0.055 in UDS,
+     +0.03–0.04 in COSMOS and EGS. Only the relative offset is known, not which instrument is
+     right: a catalogue matter for Wren (§7).
+   - **Not yet done:** refits confirming the flat log M prior and the damping-wing correction
+     (a 57-galaxy refit list exists, private `benchmark/v45/diag/refit_candidates.csv`); what flat
+     log M does to mass posteriors; a test on a random photometric sample (the spec-z sample has
+     only 29 galaxies at F444W > 28 with z < 1.5, exactly those a flat mass prior could push
+     high). With the A_V cap on, the top-hat's effective log M prior is not flat (item 21). A
+     note to Joel on the damping wing and the mass prior is drafted (private
+     `note_joel_dampingwing_flatM.md`; §7).
 
 **C. Production engineering**
 
@@ -1068,6 +1138,9 @@ section stays the record of what was measured.
    - **Cost** (Mac, one thread): 1.1–1.5 s per fit; ~70 MB peak extra memory. **On one
      Blanca core (weekend run, 1616 fits, the fits' own logs):** median 3.5 s (10–90%
      2.3–5.2 s, max 10 s), i.e. 0.6% of the fit's wall + compile time (90% 1.2%, max 1.8%).
+     **At scale it is not:** in the Z1 benchmark runs (2026-11-22/23, 166 elements writing to one
+     `/scratch/alpine` folder per run) the median rose to 10–30 min while most elements ran, max
+     57 min, ~1.5k core-hours in all (item 20; PRODUCTION_PLAN §2 "Fast", tasks O3, O10, S6).
    - **Re-tested 2026-11-16 with the code as committed** (the same 8 Mac fits, rerun from their
      full `.npz`): postprocessing, `test_postprocess_nss.py` (all 8 PASS), spectra,
      `test_spectra_nss.py` (PASS) and `make_catalog_nss.py` (the UNCOVER galaxy is listed as
@@ -1143,7 +1216,9 @@ section stays the record of what was measured.
        element's 100 galaxies after the fits held all 21 cores for 13–27 min with 20 idle
        (+20–35% node time instead of +2.5%). `tasklist_layout.sbatch` now runs `NSPEC` (10)
        spectra processes at once under `mpirun lb` (10 × 2.5 GB fits the 32 GB; ~2–3 min
-       for 100 galaxies). Per-galaxy files
+       for 100 galaxies on a quiet filesystem; in the Z1 runs 0.7–8 min per galaxy per
+       process, i.e. 7–80 min for 100, slowed by the shared filesystem like postprocessing;
+       PRODUCTION_PLAN S6). Per-galaxy files
        grow to ~680 KB (spectrum percentiles); the collected `spec_` file gets only the
        best-fit spectrum (`modspec_map`, as before), ~45 KB per galaxy.
      - Blanca setup (once): efsps env, E-FSPS source and the slim library; see
@@ -1180,8 +1255,8 @@ section stays the record of what was measured.
      redshift-solution table or quality flags in the catalogue; the code version reads
      "unknown" in every Blanca product; `catalog_runs.sbatch` handles only UDS and COSMOS and
      fails above ~50k files; a format change forces refits because no samples are kept; no
-     band-set switch, and the reader finds no MIRI columns in the current `_mophongo`
-     catalogues.
+     band-set switch (the reader found no MIRI columns in the current `_mophongo` catalogues
+     until the MIRI reader rule of 2026-11-22, item 20).
    - The python-fsps stale-redshift bug no longer applies: nothing calls python-fsps.
    - Production jobs still pass `--no-full-npz`; if postprocessing fails, the fit writes
      the full `.npz` anyway, so `postprocess_nss.py --npz` can rerun it.
@@ -1256,7 +1331,8 @@ section stays the record of what was measured.
 19. **25 inner steps** would save another 17%, with a somewhat worse tail (§4). Revisit after
     the broader validation.
 20. **Robustness and spec-z work of 2026-11-17/22 (R1, O0, O4 committed 2026-11-19; Z1 tools,
-    the benchmark builder and the spec-z script committed with this update; data private; Blanca restart test PASS; details in
+    the benchmark builder and the spec-z script committed in `c61fa3b`, the MIRI reader rule in
+    `652a242`; data private; Blanca restart test PASS; details in
     PRODUCTION_PLAN tasks R1, O4, O0, Z1, Z1b).** Pre-commit re-run of
     every unit test on the working tree, 2026-11-19: all PASS (test_prior_start's toy "FAIL"
     lines are the standard start's known mode loss, identical to the committed log);
@@ -1290,10 +1366,18 @@ section stays the record of what was measured.
       Wren 2026-11-22) 9,436; the FITS subsets keep the catalogue's values, z_spec included, and
       the truth is only in `benchmark_sample.csv`; eazy on clean 7.0% outliers, NMAD 0.014 (6.3% / 0.013 on those
       clean in the old sample too). `blanca/make_benchmark_sample.py`, `photoz_metrics.py`
-      (`test_photoz_metrics.py` PASS). Fits not yet run: without MIRI (9,642, ~1.35k core-hours)
-      and with MIRI (6,871 with usable MIRI, ~0.95k core-hours). MIRI reader rule (D3: mophongo
-      columns, `flag_mophongo` = 0, e = max(e, e_ap)) added 2026-11-22; postprocessing reruns keep
-      the fit's band set.
+      (`test_photoz_metrics.py` PASS). Fits: without MIRI (9,642, ~1.35k core-hours planned)
+      and with MIRI (6,871 with usable MIRI, ~0.95k core-hours planned), submitted 2026-11-22
+      (jobs 29896834, 29897295, results on `/scratch/alpine`). Fits ran at the planned speed
+      (median 8.5 / 9.3 min), every one `ok`, but postprocessing
+      and spectra slowed ~100× and ~10× while most elements ran (likely GPFS contention in the
+      one shared run folder), so elements overran the 2 h limit and lost their in-flight fits
+      at each requeue, and 52 ended as TIMEOUT without requeueing; those were resubmitted with
+      an 8 h limit (jobs 29921052, 29921054), which completed both runs (9,642 and 6,871 fits;
+      78 MIRI fits ran without MIRI, item 6c). Full account and the fixes: PRODUCTION_PLAN §2
+      "Fast", O3, O9, O10, S6. Assessed with private `assess_z1.py`; results in item 6c. MIRI
+      reader rule (D3: mophongo columns, `flag_mophongo` = 0, e = max(e, e_ap)) added
+      2026-11-22; postprocessing reruns keep the fit's band set.
       Private: `nss_private_handoff/benchmark/v45/`.
     - Blanca restart test with chaos (job 29666545, 2026-11-17): **PASS**. Restarts 0–3, circuit
       breaker, preemption, damaged outputs, SIGKILLed fit, mpirun and spectra kills, USR1
@@ -1301,6 +1385,74 @@ section stays the record of what was measured.
       failed only on a checker double count (one galaxy both preempted and SIGKILLed); with the
       fixed checker, re-run on the same results, every check passes. `chaos_monkey.sh` now
       SIGKILLs a fit the preemption did not hit (takes effect in the next bundle).
+
+**E. Model configuration (raised by Wren 2026-11-23; PRODUCTION_PLAN goal 8, D8, tasks M1–M4)**
+
+21. **One human-readable prior file per run. Built 2026-11-23 to 2026-12-07,
+    committed 2026-12-07** (PRODUCTION_PLAN §4.6, M1–M3). Before it, a fit's prior came from
+    five places (efsps-photfit's `config.PARAMETER_TABLE`, the presets in `nss_priors.py`,
+    `dust_prior.CEILING`, efsps's `NZSFH` with the hard-coded Gallazzi+05 and SFH tables, and
+    the `nss_jax.py` flags `--fagn-prior` and `--dust-prior`), then clipping to the emulator's
+    range; nothing showed the final prior, the fit JSON recorded only the overrides, and
+    postprocessing and spectra rebuilt the model from defaults.
+    - **What exists now:** `fit_config.py` loads, checks, hashes and shows `priors/<name>.toml`,
+      in the format Wren set on 2026-11-23 (§5): sections by physics, `[redshift]`, `[stars]`,
+      `[dust]`, `[agn]`, `[nebular]`; the low-mass A_V cap as
+      `av_cap = { mass_nodes, av_max, width }` in magnitudes of A_V next to `dust2` (or
+      `"none"`); the top-hat as `logmass = { prior = "uniform", bounds = [...] }`; redshift fixed
+      or free in the file (`zred = { fixed = 2.31 }` or `{ fixed = "catalog", column = "z_spec" }`).
+      A file the code cannot honour is refused with a message naming the line. Files:
+      `production.toml` (the default), the candidates `tophat.toml` and `afe_free.toml` (not
+      adopted; M4), and the earlier settings `efsps_original.toml` and `prod_20261113.toml`.
+    - `nss_jax.py --priors FILE`; `--fagn-prior` and `--dust-prior` are removed. The fit JSON
+      stores the full prior, its sha256 (independent of comments) and the final
+      emulator-clipped bounds. Task lists are `CATALOG ID PRIOR SEED`, results under
+      `<RUN>/<PRIOR>/`. Postprocessing, spectra, `analyze_convergence.py`, `evidence_budget.py`
+      and `combine_windows.py` rebuild the model from the prior stored with the fit. A fit made
+      before the prior file needs `--priors FILE`; the file is checked against the old JSON's
+      recorded dust, AGN and override settings and refused on a contradiction, and a rebuild is
+      refused if the fit was made with another emulator file (the md5 in its JSON).
+    - **Review of 2026-12-07** (two code reviews and test runs), found and fixed: the A_V cap was
+      applied only when fitting through `nss_jax.py` (now `MassMarginal` takes it from the
+      model; the paths that cannot apply it refuse a capped prior file: `--mass-coord cdf`,
+      `diagnose_nss.py` without `--mass-coord marginal`, `fullfit_layout.sbatch` with
+      `MASSCOORD` other than `marginal`); `nss_efsps.py`'s own command-line runner is retired
+      (its `build` and `summarise` stay; fits run with `nss_jax.py`); `combine_windows.py`
+      weighted redshift windows with efsps's n(z) instead of the fit's own z prior; a mistake in
+      `test_dust_prior.py`.
+    - **Against the committed code (`652a242`):** `test_fit_config.py` holds `production.toml`
+      to a reference made with that commit (`test_data/`, UNCOVER 58858, free z and fixed z 0.1,
+      2, 6, 10.5): prior transforms, log L and the mass integral's log g identical, the
+      mass-integrated log L′ with the cap within 1 part in 10¹². The one known difference: the
+      cap width is now written 0.2172 mag and divided by 1.086, i.e. 0.19999999999999998 instead
+      of 0.2 in dust2, which changes the penalty by ≤ 7 parts in 10¹⁶. `efsps_original.toml`
+      gives efsps's own transform exactly. The acceptance limits are Wren's of 2026-12-07 (§5).
+    - **Mac tests, 2026-12-07** (galaxies at z 0.44, 2.1, 4.0 and 6.1 where a test
+      takes a galaxy): `test_fit_config`, `test_nss_priors`, `test_dust_prior`,
+      `test_tabulated_mass_prior`, `test_jax_prior`, `test_jax_loglike`, `test_mass_marginal`,
+      `test_linear_mass`, `test_fit_guards`, `test_pipeline_status`, `test_photoz_metrics` PASS.
+      `test_postprocess_nss` and `test_spectra_nss` PASS on the six new fits of the next
+      bullet. One limit in `test_postprocess_nss` was loosened (Wren, 2026-12-07): the median
+      cumulative formed mass may rise with lookback time by up to 1 part in 10⁴ of its maximum
+      (was 10¹²). The percentiles are interpolated between weighted samples, so tiny rises
+      occur: 1.4e-5 on 1212906, the largest of the six, and the same with the committed code
+      (`652a242`).
+    - **Before/after comparison of six full fits** (production settings, z 0.12–8.5, same seed,
+      the previous commit `652a242` against this code; judged by §5's limits of 2026-12-07): identical in all six (2026-12-07, Mac): the same number of iterations, logZ equal to the last digit and every percentile unchanged.
+    - **Known, not yet done:** nothing compares a finished fit's prior hash with the current
+      prior file, so editing a prior file does not invalidate finished fits in a run folder (the
+      run manifest, PRODUCTION_PLAN O1). The top-hat combined with the A_V cap is not flat in
+      the *effective* log M prior (the cap acts through the likelihood weight; ~3× lower below
+      10⁸), which M4's report must state. M2's brute-force mass-integral test with the top-hat,
+      and M3's tests, smoke fits and convergence check with `afe` free, are not run.
+      `blanca/make_dust_tasks.py` keeps its old name though it now writes prior names. The Z1
+      results on `/scratch` and in the private folder sit under `<RUN>/mass/` with the old task
+      lists; the regenerated, untracked `blanca/z1_v45_tasks*.txt` (PRIOR `production`) must not
+      be paired with those result folders, or every fit would be redone.
+    - D8 (TOML, the top-hat flat in log M on [6, 12.5], `afe` uniform on [−0.2, 0.6] when free,
+      the flags removed) is built as proposed and awaits Wren's confirmation; adopting the
+      top-hat or a free `afe` still follows M4's report, for which Z1's re-weighting (item 6c)
+      is the first half.
 
 **Not worth optimizing now:** prior draws (~20 s, ~5% of a fit) and per-fit startup (~10 s
 plus the ~16 s compile; item 10 removes both).
@@ -1324,8 +1476,16 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
   - **retrain the emulator before production** (2026-11-16), once Emilie's E-FSPS is final,
     with mixture training draws instead of flat ones (his estimate ~0.02 mag; the current
     network is off by 0.048 mag on realistic SFHs, item 8). He asks for 3–5 days' notice; we
-    need it by about 2026-12-04. Our requests are PRODUCTION_PLAN task J1 (message drafted for
-    Wren to send).
+    need it at Gate A, which as re-stated on 2026-12-07 is not before early January
+    (PRODUCTION_PLAN §6). Our requests are PRODUCTION_PLAN task J1 (message drafted; Wren to
+    confirm it was sent).
+  - **the Lyα damping wing and the mass prior** (item 6c; note drafted, private
+    `note_joel_dampingwing_flatM.md`; Wren to confirm it was sent): the emulator's training
+    spectra have no damping wing, so NSS reads high at z ≥ 9; retrain with a damping-wing
+    input, or apply our per-band correction to the network output? And is there a reason to
+    keep the per-z-normalised mass function for photo-z fits, rather than flat log M?
+  - **when `afe` ≠ 0, is `logzsol` total Z or [Fe/H] in E-FSPS?** The Gallazzi+05 prior on
+    `logzsol` assumes total Z; this matters only if [α/Fe] is freed (PRODUCTION_PLAN D8c, M3).
 - **Wren:**
   - the AGN prior: adopted 2026-11-11 (flat1_s025, §6 item 5); implemented in NSS and committed
     2026-11-12, together with the adopted dust prior (§6 item 5b);
@@ -1334,7 +1494,21 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
     mass and dust2 priors and in the model (E-FSPS with free nebular physics vs Parrot), not only the
     sampler; the priors explained about a third of the faint-end gap. Since 2026-11-13 the z and
     mass priors match production (§6 item 6b), so a rerun shows how much of the gap remains. A
-    clean best-χ² comparison of the two solutions per galaxy was proposed but not run.
+    clean best-χ² comparison of the two solutions per galaxy was proposed but not run. The Z1
+    benchmark (item 6c) has since compared the two on the same galaxies: production 12.1%
+    outliers against NSS 12.7% (11.9% with MIRI) on UDS+COSMOS, and found replacing the per-z
+    mass prior by flat log M the largest single lever (by re-weighting; refits pending).
+  - **confirm D8 (the prior file, PRODUCTION_PLAN D8):** built as proposed, committed 2026-12-07
+    (item 21): TOML, the top-hat flat in log₁₀ M on [6, 12.5], `afe` uniform on [−0.2, 0.6]
+    when free, `--fagn-prior` and `--dust-prior` removed; the format follows her rules of
+    2026-11-23. Look at `python fit_config.py show priors/production.toml --plot prior.png` (M1's last
+    criterion). Adoption of the top-hat or a free `afe` follows M4's report;
+  - **confirm the order of work re-stated on 2026-12-07** (PRODUCTION_PLAN §6): commit the prior
+    file, then running at scale (O3, O10, S6), then the photo-z refits, then the rest;
+  - **the zero-point offsets** (item 6c): the catalogue's NIRCam short-wavelength fluxes sit
+    0.03–0.09 mag high relative to WFC3/IR at matched wavelength, by field; which instrument is
+    right is a catalogue question;
+  - whether the J1 message and the damping-wing / mass-prior note to Joel have been sent.
 
 ## 8. Where things live
 
@@ -1345,8 +1519,13 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
   `/projects/kasu8993/nss_blanca/nss_test/{results,logs,blanca/*.out}`. `/projects` has 27 GB
   free (2026-11-16), so production writes to `/scratch/alpine/$USER` (purged 90 days after a
   file is created) and keeps finished shards and catalogues in `/pl/active/suess-minerva/`
-  (4.2 TB free, shared with Ikki); PRODUCTION_PLAN D6.
-- **Plan:** [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md).
+  (4.2 TB free, shared with Ikki); PRODUCTION_PLAN D6. Since the Z1 runs (2026-11-23) the plan
+  is one packed file per element on `/scratch`, with fits writing to node-local disk (O3).
+  The Z1 benchmark results: `/scratch/alpine/kasu8993/nss_results/z1_v45_{nomiri,miri}/mass/`
+  (made before the prior file; `mass` was the old task lists' dust column), copies in private
+  `results/`; their analysis in private `benchmark/v45/`.
+- **Plan:** [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md). **User guide:** [`README.md`](README.md)
+  (draft, 2026-12-07).
 - **Environments:** Linux and Apple silicon use the pip recipe in HANDOFF §3; an Intel Mac uses
   the conda-forge recipe there. Blanca: `/projects/kasu8993/software/anaconda/envs/nss`.
 - **Old-Mac only, not on the current machine:** the dynesty speed-up worktree and its

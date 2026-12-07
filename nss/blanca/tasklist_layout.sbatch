@@ -1,9 +1,12 @@
 #!/bin/bash -l
 # Many different NSS fits in the production layout (21 tasks per node, CURC loadbalance, one
 # physical core per fit), as a job ARRAY: element i runs lines [CHUNK i + 1, CHUNK (i + 1)] of a
-# task list, one fit per line:   CATALOG ID DUST SEED   (blanca/make_dust_tasks.py writes one).
+# task list, one fit per line:   CATALOG ID PRIOR SEED   (blanca/make_dust_tasks.py and
+# blanca/make_benchmark_sample.py write them). PRIOR names the prior file priors/<PRIOR>.toml
+# (fit_config.py; e.g. production): the fit runs with nss_jax.py --priors priors/<PRIOR>.toml and
+# stores that prior; a PRIOR without its file stops the element (exit 9) before any work.
 # Production settings otherwise (nss_jax.py defaults): n_live 1000, num_delete 100, 32 inner steps,
-# tabulated mass prior, mass integrated out, 1e6 prior start, fagn prior flat1_s025, no MIRI.
+# tabulated mass prior, mass integrated out, 1e6 prior start, no MIRI.
 #
 # Each element works until every one of its fits is fitted, postprocessed and has spectra:
 #   - lock: the element takes RESULTS_ROOT/RUN/.state/lock_<first>-<last> (its Slurm job id); a
@@ -47,7 +50,7 @@
 #      no failures were recorded; see the diagnosis in the .out
 #   7  another live job holds this element's lock (duplicate submission); nothing ran
 #   8  pipeline_status.py itself failed (a bug or a broken environment); see the .out
-#   9  malformed task-list line (its line number is in the .out)
+#   9  malformed task-list line (its line number is in the .out), or a PRIOR without priors/<PRIOR>.toml
 #   (a bash error before the first status could also give 1, 2 or 127)
 #
 # Settings (via --export=ALL,NAME=value,...):
@@ -72,7 +75,7 @@
 # chunks waste less (production uses 200).
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
 #   sbatch --array=0-28 tasklist_layout.sbatch
-# Output: RESULTS_ROOT/$RUN/<DUST>/<ID>_<DUST>_seed<S>.{json,log}, _post.h5 (with spectra) and
+# Output: RESULTS_ROOT/$RUN/<PRIOR>/<ID>_<PRIOR>_seed<S>.{json,log}, _post.h5 (with spectra) and
 # _draws.npz (4000 equal-weight posterior draws, float32), plus the full .npz only if EXTRA is set
 # without --no-full-npz or the fit's own postprocessing failed (never copy those back).
 # Check a run by hand (login node): see blanca/README.md, "Checking a run".
@@ -191,6 +194,16 @@ finish() {          # $1: exit status; the element ends for good (no requeue): g
     exit "$1"
 }
 take_lock
+
+# ---- every prior file this element's lines name must exist (lines counted over non-blank ones,
+# as pipeline_status.py counts them)
+MISSING_PRIORS=$(awk -v a="$FIRST" -v b="$LAST" 'NF { n++; if (n >= a && n <= b) print $3 }' "$TASKLIST" \
+    | sort -u | while read -r P; do [ -f "priors/$P.toml" ] || echo "$P"; done | tr '\n' ' ')
+if [ -n "$MISSING_PRIORS" ]; then
+    echo "!! $TASKLIST lines $FIRST-$LAST name prior(s) without a file in $NSS_ROOT/priors: $MISSING_PRIORS"
+    echo "!! the third column is PRIOR = priors/<PRIOR>.toml (e.g. production); fix the task list and resubmit"
+    finish 9
+fi
 
 # ---- counters kept across requeues (same job id), reset by a new submission --------------------
 SELFQ=$STATE/job_${JOBREF}.self_requeues
@@ -311,14 +324,14 @@ for PASS in $(seq 1 $MAX_PASSES); do
     TASKS=$PD/fits_tasks
     BREAK_ALL=0
     if [ "${CHAOS:-0}" = 1 ] && [ -f "$RES/.chaos_break_all" ]; then rm -f "$RES/.chaos_break_all"; BREAK_ALL=1; fi
-    while read -r CAT ID DUST SEED; do
-        OUT=$RES/$DUST; mkdir -p "$OUT"; STEM=${ID}_${DUST}_seed${SEED}
-        FITCMD="python -u nss_jax.py --catalog $CAT --id $ID --tag ${DUST}_seed${SEED} --seed $SEED --dust-prior $DUST --save-draws 4000 $EXTRA --out $OUT"
+    while read -r CAT ID PRIOR SEED; do
+        OUT=$RES/$PRIOR; mkdir -p "$OUT"; STEM=${ID}_${PRIOR}_seed${SEED}
+        FITCMD="python -u nss_jax.py --catalog $CAT --id $ID --tag ${PRIOR}_seed${SEED} --seed $SEED --priors priors/$PRIOR.toml --save-draws 4000 $EXTRA --out $OUT"
         if [ $BREAK_ALL = 1 ]; then FITCMD="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit fails at once')\""; fi
         echo "cd $NSS_ROOT && { python -u -c 'import os; a = sorted(os.sched_getaffinity(0)); c = {open(f\"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list\").read().strip() for i in a}; print(\"affinity\", a, \"=\", len(c), \"physical core(s)\", flush=True)'; $TIMEV $FITCMD; } > $OUT/${STEM}.log 2>&1; $(rc_tail "$PD/$STEM.rc")"
     done < "$PD/w.fit" > "$TASKS"
-    while read -r CAT ID DUST SEED; do
-        OUT=$RES/$DUST; STEM=${ID}_${DUST}_seed${SEED}
+    while read -r CAT ID PRIOR SEED; do
+        OUT=$RES/$PRIOR; STEM=${ID}_${PRIOR}_seed${SEED}
         echo "cd $NSS_ROOT && $TIMEV python -u postprocess_nss.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; $(rc_tail "$PD/$STEM.rc")"
     done < "$PD/w.post" >> "$TASKS"
     if [ -s "$TASKS" ]; then
