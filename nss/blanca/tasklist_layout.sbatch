@@ -8,49 +8,76 @@
 # Production settings otherwise (nss_jax.py defaults): n_live 1000, num_delete 100, 32 inner steps,
 # tabulated mass prior, mass integrated out, 1e6 prior start, no MIRI.
 #
-# Each element works until every one of its fits is fitted, postprocessed and has spectra:
-#   - lock: the element takes RESULTS_ROOT/RUN/.state/lock_<first>-<last> (its Slurm job id); a
+# Where things are written (blanca/README.md, "Where results go"):
+#   - every per-fit file (json, log, _post.h5, _draws.npz, work lists, exit codes, temporary
+#     copies) and the spectra go to the node's own disk: $SLURM_SCRATCH/nss_<job>_<i>_r<restart>,
+#     or /dev/shm/$USER/... (said in the .out) where $SLURM_SCRATCH is unset; never /tmp, never
+#     the shared filesystem;
+#   - finished fits are packed into the element's ONE shard on the shared filesystem,
+#     RESULTS_ROOT/RUN/shards/<first>-<last>.tar (+ .idx.json, its index): every PACK_EVERY
+#     seconds, after each pass and at the end (shards.py: append-only, one fsync per append). A
+#     requeue loses at most what finished since the last pack plus the fits in flight;
+#   - RESULTS_ROOT/RUN/.state/ holds the lock, the requeue and breaker counters and the failure
+#     counts of fits that failed (a few small files).
+#
+# Each element works until every one of its fits is fitted, postprocessed, has spectra and is in
+# its shard:
+#   - I/O check at the start: a few create/write/fsync/rename on the node-local folder and on the
+#     shared one, with a timeout. A node that fails it is recorded in .state/bad_nodes_<job>_<i>
+#     and the element requeues itself with those nodes excluded.
+#   - lock: the element takes RESULTS_ROOT/RUN/.state/lock_<first>-<last> (its Slurm job id; atomically, a hard link); a
 #     second job for the same lines while the holder is still in squeue exits 7 at once.
-#   - passes: pipeline_status.py says what is missing (from the files: a fitted json, a valid
-#     _post.h5 of the current format matching it, spectra) and removes the stale outputs of what
-#     it schedules; the fits (or postprocessing reruns from a kept full .npz) run under
-#     `mpirun lb`, 20 at a time; then spectra_nss.py runs as NSPEC parallel processes on the
-#     element's galaxies (SpecModel is built once per process). Then again, until nothing is left
-#     (at most MAX_PASSES passes per run of the job).
+#   - shared-filesystem read errors are retried; if they persist, prepare stops without dropping or
+#     cutting anything and the element requeues itself (counted). A pack whose shared index no longer
+#     matches the one this run started from (another job wrote it) writes nothing; the element requeues.
+#   - prepare: the shard is checked (a killed append cut off, a cut-short or damaged tail found
+#     by crc32: those fits are redone) and its index copied to local disk; fits finished in an
+#     older run's per-file folder count as done.
+#   - passes: pipeline_status.py says what is missing (on local disk) and removes the stale
+#     outputs of what it schedules; fits, postprocessing reruns and spectra all run in one
+#     `mpirun lb` pool of 20: spectra "drains" (spectra_nss.py --queue) are spread through the
+#     list and take each galaxy whose fit has finished; at most SPEC_WIDTH compute at once
+#     (memory). Then again, until nothing is left (at most MAX_PASSES passes per run of the job).
 #   - each task line writes its own exit code (<pass dir>/<stem>.rc) after its process ends. A
 #     fit is charged a failure only if it ended (exit code there, or a json saying timed_out /
 #     capped / nonfinite) without its output; a fit with no exit code was killed (preemption,
 #     requeue, mpirun's death), never a failure. lb's own exit status is printed, and leftover
 #     processes of a pass are killed before the next one.
+#   - no fit starts that could not finish before the time limit: a fit line that starts later
+#     than FIT_BUDGET_S before the time-limit signal skips itself (never a failure).
 #   - circuit breaker: if most fits of a pass fail (>= BREAKER_FRAC and >= BREAKER_MIN of the fits
 #     that ended and had not failed before), the node or setup is at fault: no failures are
 #     recorded, a diagnosis is printed, the element requeues itself once (it may land on another
 #     node); a second trip in a row stops it (exit 6).
-#   - preemption: Slurm requeues the element (--requeue); the next run starts with the status.
-#   - time limit: Slurm signals USR1 10 min before it and the element requeues itself, instead of
-#     ending as TIMEOUT. Self-requeues (time limit, work left after MAX_PASSES, breaker) are
+#   - preemption: Slurm requeues the element (--requeue); on its SIGTERM the element packs what
+#     is finished (at most 60 s); the next run starts from the shard.
+#   - time limit: Slurm signals USR1 USR1_LEAD s before it; the element packs (at most TRAP_PACK_S)
+#     and requeues itself. Every step that can touch the shared filesystem runs in the background
+#     and is waited for, so the signal is acted on at once even if that step hangs; a watchdog
+#     process requeues the element WATCHDOG_LEAD s before the limit if that has not happened.
+#     Self-requeues (time limit, work left after MAX_PASSES, breaker, I/O check, watchdog) are
 #     counted in .state/job_<arrayjob>_<i>.self_requeues and bounded by MAX_REQUEUE; preemptions
 #     are not counted (SLURM_RESTART_COUNT counts both, so it is only printed).
 #   - after MAX_FAILS failures of a stage the fit is given up and listed (exit 3).
-#   - every write is atomic (json, _post.h5, spectra, exit codes), so a kill at any moment leaves
-#     either the old file or the new one; stale temporary files are removed by the next pass.
+#   - every write is atomic (json, _post.h5, spectra, exit codes, shard index), so a kill at any
+#     moment leaves either the old file or the new one.
 # After a successful `scontrol requeue` of itself the script waits for Slurm to stop it (requeue of
 # a running job terminates it and puts it back to PENDING, same job id), so a requeued run has no
 # exit status of its own; it only exits if the requeue failed or did not take effect.
 #
 # Exit status (Slurm's ExitCode of the element's last run; also in blanca/README.md):
-#   0  done: every fit fitted, postprocessed and with spectra (or BAD_INPUT: final, listed)
-#   1  setup missing before any work (no python env, no loadbalance module, no task list,
-#      cannot create the results folder); nothing ran
+#   0  done: every fit fitted, postprocessed, with spectra and in the shard (or BAD_INPUT: final)
+#   1  setup missing before any work (no python env, no loadbalance module, no task list)
 #   3  done except fits given up after MAX_FAILS failures (listed at the end of the .out)
-#   4  fits done but no spectra: spectra wanted but their setup is missing (README, "Spectra step")
+#   4  fits done but no spectra: spectra wanted but their setup is missing (README, "Spectra inputs")
 #   5  work left but not requeued: MAX_REQUEUE self-requeues used up, no scontrol, or
 #      `scontrol requeue` failed or did not stop the job; resubmit the element
 #   6  circuit breaker tripped twice in a row (or its requeue failed): node or setup problem,
 #      no failures were recorded; see the diagnosis in the .out
 #   7  another live job holds this element's lock (duplicate submission); nothing ran
 #   8  pipeline_status.py itself failed (a bug or a broken environment); see the .out
-#   9  malformed task-list line (its line number is in the .out), or a PRIOR without priors/<PRIOR>.toml
+#   9  malformed task-list line (its line number is in the .out), a PRIOR without priors/<PRIOR>.toml,
+#      or the element's lines overlap another shard of the run (never change CHUNK within a run)
 #   (a bash error before the first status could also give 1, 2 or 127)
 #
 # Settings (via --export=ALL,NAME=value,...):
@@ -63,21 +90,31 @@
 #   EXTRA      extra nss_jax.py options                     (default --no-full-npz: only the json,
 #              the log, _post.h5 and _draws.npz are written, not the ~14 MB full sample file)
 #   SPECTRA    1 (default) spectra are part of "done"; 0 skips them
-#   NSPEC      parallel spectra processes                   (default 10; ~2.5 GB each, fits the 32 GB)
+#   SPEC_WIDTH spectra processes computing at once, at most (default 4; memory: see --mem below)
+#   SPEC_EVERY a spectra drain after every this many fit lines in the pool (default 20)
+#   FIT_BUDGET_S time one fit may need, conservatively (default 1800 s, ~3x the slowest CPU type's
+#              median fit); no fit starts later than this before the time-limit signal
+#   PACK_EVERY seconds between packs while fits run       (default 600)
 #   MAX_FAILS  failures of one fit's stage before giving up (default 3)
 #   MAX_PASSES passes per run of the job                    (default MAX_FAILS + 1)
 #   MAX_REQUEUE self-requeues per job (preemptions not counted) (default 20)
 #   BREAKER_MIN, BREAKER_FRAC circuit breaker thresholds    (default 5, 0.5)
+#   LOCAL_BASE node-local folder to use instead of $SLURM_SCRATCH (testing; default unset)
+#   SHM_BASE   the fallback's base folder                  (testing; default /dev/shm)
+#   USR1_LEAD, WATCHDOG_LEAD, TRAP_PACK_S, PACK_TIMEOUT, SHARED_TIMEOUT, PREPARE_TIMEOUT, POLL_S:
+#              timeouts of the end of a run and of shared-filesystem steps (see their definitions)
+#   WALLTIME_S, MIN_RUN_S: the time limit assumed when squeue cannot say (keep it = --time), and
+#              the least time after the start squeue's answer must give to be believed (testing)
 #   CHAOS      1: inject kills, corruption and requeues (blanca/chaos_monkey.sh), for the restart
 #              test only (blanca/README.md, "Restart test"). Never in production.
-# Chunk size: lb hands each worker a new fit as soon as it finishes one, so an element of CHUNK fits
+# Chunk size: lb hands each worker a new line as soon as it finishes one, so an element of CHUNK fits
 # keeps its 20 cores busy until the list runs out; the idle tail is about one fit per worker. Bigger
 # chunks waste less (production uses 200).
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
 #   sbatch --array=0-28 tasklist_layout.sbatch
-# Output: RESULTS_ROOT/$RUN/<PRIOR>/<ID>_<PRIOR>_seed<S>.{json,log}, _post.h5 (with spectra) and
-# _draws.npz (4000 equal-weight posterior draws, float32), plus the full .npz only if EXTRA is set
-# without --no-full-npz or the fit's own postprocessing failed (never copy those back).
+# Output: RESULTS_ROOT/$RUN/shards/<first>-<last>.tar with, per fit, <PRIOR>/<ID>_<PRIOR>_seed<S>.json,
+# .log, _post.h5 (with spectra) and _draws.npz (4000 equal-weight posterior draws, float32);
+# `tar -xf` gives the per-file layout. The full .npz is never packed (it stays on the node).
 # Check a run by hand (login node): see blanca/README.md, "Checking a run".
 #
 #SBATCH --account=blanca-casa
@@ -94,11 +131,11 @@
 # nodes, the non-40-core Cascade Lake nodes, which may include the Gold 6254). Gold 6130 (skylake)
 # and E5-2680 v4 (broadwell), 1.7-1.85x, stay out. Only the fast types, e.g. for timing:
 #   --constraint="epyc9354|gold5418y|5418y|milan|icelake"
-#SBATCH --time=02:00:00
+#SBATCH --time=08:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=21
 #SBATCH --hint=nomultithread
-#SBATCH --mem=32G                  # 20 fits x 1.37 GB peak private memory with malloc_tools.py (the step compile, all fits at once; worst CPU type, EPYC 7413): ~27.4 GB (memprof jobs 29478805, 29479115-20, 2026-11-11)
+#SBATCH --mem=40G                  # measured on Blanca (load test, job 30165525, 2026-12-07; max RSS): a spectra process 2.8 GB median / 3.2 GB max, a fit 1.40 / 1.57 GB. Worst case on paper, SPEC_WIDTH 4 spectra + 16 fits at their peaks at once: 4 x 3.2 + 16 x 1.57 = 37.8 GB (RSS counts shared pages twice; peaks rarely coincide). Each element prints the job's real peak (cgroup) at its end
 #SBATCH --job-name=nss_tasklist
 #SBATCH --output=%x_%A_%a.out
 #SBATCH --error=%x_%A_%a.err
@@ -125,36 +162,265 @@ RESULTS_ROOT=${RESULTS_ROOT:-$NSS_ROOT/results}
 CHUNK=${CHUNK:-20}
 EXTRA=${EXTRA---no-full-npz}     # set EXTRA= (empty) to also write the full .npz
 SPECTRA=${SPECTRA:-1}
-NSPEC=${NSPEC:-10}
+SPEC_WIDTH=${SPEC_WIDTH:-4}
+SPEC_EVERY=${SPEC_EVERY:-20}
+FIT_BUDGET_S=${FIT_BUDGET_S:-1800}
+PACK_EVERY=${PACK_EVERY:-600}
 MAX_FAILS=${MAX_FAILS:-3}
 MAX_PASSES=${MAX_PASSES:-$((MAX_FAILS + 1))}
 MAX_REQUEUE=${MAX_REQUEUE:-20}
 BREAKER_MIN=${BREAKER_MIN:-5}
 BREAKER_FRAC=${BREAKER_FRAC:-0.5}
+# timing of the end of a run; USR1_LEAD must equal the @ of #SBATCH --signal above
+USR1_LEAD=${USR1_LEAD:-600}
+WATCHDOG_LEAD=${WATCHDOG_LEAD:-300}
+TRAP_PACK_S=${TRAP_PACK_S:-180}     # the time-limit trap's last pack, at most
+PACK_TIMEOUT=${PACK_TIMEOUT:-900}   # any other pack, at most (a hung shared filesystem)
+SHARED_TIMEOUT=${SHARED_TIMEOUT:-120}   # a small operation on the shared filesystem, at most
+PREPARE_TIMEOUT=${PREPARE_TIMEOUT:-1200}  # checking the shard at the start (reads it once), at most
+WALLTIME_S=${WALLTIME_S:-28800}     # used only if squeue cannot say how much time is left
+MIN_RUN_S=${MIN_RUN_S:-600}         # a time limit nearer than this after the start is not believed
+POLL_S=${POLL_S:-5}
 I=${SLURM_ARRAY_TASK_ID:?submit as an array, e.g. --array=0-28}
-JOBREF=${SLURM_ARRAY_JOB_ID}_${I}
-JOBID=${SLURM_JOB_ID:-$JOBREF}           # the element's own job id: kept across requeues
+JOBREF=${SLURM_ARRAY_JOB_ID}_${I}       # <array id>_<task>: names this element only. Every squeue and
+JOBID=${SLURM_JOB_ID:-$JOBREF}           # scontrol call uses it; never JOBID, which for the last
+                                         # element equals the array id (squeue -j <it> lists the whole
+                                         # array). JOBID is only this run's own mark (lock owner, kept
+                                         # across requeues)
 RESTART=${SLURM_RESTART_COUNT:-0}
+if [ "${CHAOS:-0}" = 1 ]; then       # restart test: packs often, except in restart 2 (see chaos_monkey.sh)
+    PACK_EVERY=${CHAOS_PACK_EVERY:-60}; [ "$RESTART" = 2 ] && PACK_EVERY=1000000
+fi
+T_START=$(date +%s)
+USR1_EARLY=0
+trap 'USR1_EARLY=1' USR1                 # the time-limit signal before its handler is set: noted, acted on below
 cd "$NSS_ROOT" || exit 1
 [ -f "$TASKLIST" ] || { echo "no task list $TASKLIST"; exit 1; }
 echo "===== $(date) on $(hostname), job $JOBREF (id $JOBID), restart $RESTART"
 echo "CPU: $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2); node CPUs $(nproc --all 2>/dev/null); job allowed $(nproc 2>/dev/null)"
 RES=$RESULTS_ROOT/$RUN
-WORK=$RES/work
 STATE=$RES/.state
-mkdir -p "$WORK" "$STATE" "$RES/spectra_logs" || { echo "cannot create $RES"; exit 1; }
 FIRST=$((I * CHUNK + 1)); LAST=$((I * CHUNK + CHUNK))
-echo "results in $RES; lines $FIRST-$LAST of $TASKLIST"
+SHARD=$(printf '%07d-%07d' $FIRST $LAST)
+echo "results in $RES/shards/$SHARD.tar; lines $FIRST-$LAST of $TASKLIST"
 
-# ---- one job per element: the lock ------------------------------------------------------------
+# ---- helpers: nothing the job shell waits on may hang it --------------------------------------
+# bounded S CMD...: run CMD in the background and poll it; 124 if it still runs after S s (it is
+# then killed, with every process it started, e.g. the python of a shell function, which could
+# otherwise keep a lock; and never waited on: a process stuck in a file operation cannot be).
+descendants() { local c; for c in $(pgrep -P "$1" 2> /dev/null); do echo "$c"; descendants "$c"; done; }
+bounded() {
+    local t=$1 k=0 p all
+    shift
+    "$@" &
+    p=$!
+    while kill -0 $p 2> /dev/null; do                    # polled every 0.1 s for the first second
+        if [ $k -ge $((t * 10)) ]; then all=$(descendants $p); kill -KILL $p $all 2> /dev/null; return 124; fi
+        if [ $k -lt 10 ]; then sleep 0.1; k=$((k + 1)); else sleep 1; k=$((k + 10)); fi
+    done
+    wait $p
+}
+shared() { bounded "$SHARED_TIMEOUT" "$@"; }          # a small operation on the shared filesystem
+# bg_wait CMD...: run CMD in the background and wait for it, so a signal's trap runs at once
+bg_wait() {
+    local p rc
+    "$@" &
+    p=$!
+    wait $p
+    rc=$?
+    while [ $rc -gt 128 ] && kill -0 $p 2> /dev/null; do wait $p; rc=$?; done
+    return $rc
+}
+
+# ---- the node-local folder ----------------------------------------------------------------
+pick_local() {      # $1: base folder; 0 if a fresh element folder could be made in it
+    [ -n "$1" ] && mkdir -p "$1/nss_${JOBREF}_r${RESTART}" 2> /dev/null \
+        && L=$(cd "$1/nss_${JOBREF}_r${RESTART}" && pwd) && [ -w "$L" ]
+}
+SHM=0
+L=""
+if [ "${CHAOS:-0}" = 1 ] && [ "$RESTART" = "${CHAOS_NOLOCAL_RESTART:-5}" ]; then
+    echo "CHAOS [restart $RESTART] the node-local folder is made unusable for this run -> expect the /dev/shm fallback"
+    SLURM_SCRATCH=/nonexistent/chaos_no_local; LOCAL_BASE=
+fi
+if [ -n "$LOCAL_BASE" ]; then
+    pick_local "$LOCAL_BASE" && echo "node-local folder: $L (LOCAL_BASE)" || echo "!! LOCAL_BASE=$LOCAL_BASE is not usable"
+elif pick_local "$SLURM_SCRATCH"; then
+    echo "node-local folder: $L (\$SLURM_SCRATCH)"
+else
+    echo "!! \$SLURM_SCRATCH=${SLURM_SCRATCH:-(unset)} is not usable"
+fi
+if [ -z "$L" ]; then
+    SHM_BASE=${SHM_BASE:-/dev/shm}
+    rm -rf "$SHM_BASE/$USER/nss_${JOBREF}_r"* 2> /dev/null    # this element's earlier runs on this node
+    if pick_local "$SHM_BASE/$USER"; then
+        SHM=1; echo "!! using $L instead (memory: counts against the job's --mem, 40 GB, which leaves ~2 GB above the 37.8 GB worst case for these files; removed at the end)"
+    else
+        L=""
+    fi
+fi
+cleanup_local() { if [ "$SHM" = 1 ] && [ -n "$L" ]; then rm -rf "$L" 2> /dev/null; fi; }
+SELFQ=job_${JOBREF}.self_requeues
+BREAKS=job_${JOBREF}.breaker_trips
 LOCK=$STATE/lock_${FIRST}-${LAST}
 HAVE_LOCK=0
-lock_holder() { awk 'NR == 1 {print $1}' "$LOCK" 2>/dev/null; }
-job_alive() {       # $1 job id: 0 if squeue lists it pending/running/requeued, 1 if gone or
-    local out k     # finished, 2 if squeue keeps failing
+WD_PID=; PL_PID=
+
+count() { local n; n=$(cat "$L/state/$1" 2>/dev/null); case "$n" in ''|*[!0-9]*) echo 0 ;; *) echo "$n" ;; esac; }
+fetch_count() {     # $1 counter name: the shared value into the node-local mirror. A missing file is 0;
+    local v         # one that cannot be read is NOT 0: the restart count (which counts every
+    v=$(shared sh -c "if [ -e '$STATE/$1' ]; then cat '$STATE/$1'; else echo 0; fi" 2> /dev/null)   # requeue) stands in
+    case "$v" in
+        ''|*[!0-9]*) v=$RESTART
+            echo "!! could not read $STATE/$1 within ${SHARED_TIMEOUT} s; counting it as $v (the restart count) so the bound holds" ;;
+    esac
+    echo "$v" > "$L/state/$1"
+}
+set_count() {       # $1 counter name, $2 value: node-local mirror, then the shared file (bounded)
+    mkdir -p "$L/state"; echo "$2" > "$L/state/$1"
+    shared cp "$L/state/$1" "$STATE/$1.tmp.$$" && shared mv "$STATE/$1.tmp.$$" "$STATE/$1" \
+        || echo "!! could not write $STATE/$1 within ${SHARED_TIMEOUT} s (shared filesystem); counted on this node only"
+}
+lock_holder() {     # the job id in the lock file (empty if none); 124 if it could not be read in time.
+    rm -f "$L/holder"   # Also keeps the holder's <array id>_<task> (2nd field) in $L/holder for holder_ref
+    shared sh -c "awk 'NR == 1 {print \$1, \$2}' '$LOCK' > '$L/holder' 2> /dev/null; true" || return 124
+    awk '{print $1}' "$L/holder" 2> /dev/null
+}
+holder_ref() {      # the lock holder as squeue should be asked about it: its <array id>_<task> (locks
+    awk '{print ($2 ~ /^[0-9]+_[0-9]+$/) ? $2 : $1}' "$L/holder" 2> /dev/null   # with one field: the id)
+}
+secs_left() {       # stdin: squeue -o %L for ONE job; prints the seconds left, or fails (several lines,
+    awk 'NF {n++; v = $1}                                # none, UNLIMITED, NOT_SET, INVALID, zero)
+         END {
+             if (n != 1 || v !~ /^([0-9]+-)?[0-9]+(:[0-9]+)?(:[0-9]+)?$/) exit 1
+             d = 0
+             if (v ~ /-/) { split(v, a, "-"); d = a[1]; v = a[2] }
+             k = split(v, p, ":")
+             s = p[k] + (k >= 2 ? 60 * p[k - 1] : 0) + (k >= 3 ? 3600 * p[k - 2] : 0) + 86400 * d
+             if (s <= 0) exit 1
+             print s
+         }'
+}
+peak_mem() {        # the job's peak memory as its cgroup saw it (cgroup v2 memory.peak, v1
+    local p base d f v    # memory.max_usage_in_bytes, of the job_<id> level); else sstat's MaxRSS
+    p=$(awk -F: '$2 == "" || $2 ~ /(^|,)memory(,|$)/ {print $3; exit}' /proc/self/cgroup 2> /dev/null)
+    if [ -n "$p" ]; then
+        for base in /sys/fs/cgroup /sys/fs/cgroup/memory; do
+            d=$base$p
+            while [ "${#d}" -gt "${#base}" ]; do
+                case "${d##*/}" in job_*)
+                    for f in memory.peak memory.max_usage_in_bytes; do
+                        if v=$(cat "$d/$f" 2> /dev/null) && [ -n "$v" ]; then
+                            echo "memory: the job's peak $(awk -v b="$v" 'BEGIN {printf "%.2f", b / 1e9}') GB (cgroup $d/$f; --mem 40G; includes page cache)"
+                            return 0
+                        fi
+                    done ;;
+                esac
+                d=${d%/*}
+            done
+        done
+    fi
+    if command -v sstat > /dev/null 2>&1 && v=$(bounded 30 sstat -n -P -j "$JOBREF.batch" -o MaxRSS 2> /dev/null) && [ -n "$v" ]; then
+        echo "memory: the batch step's MaxRSS $v (sstat; the cgroup peak was not readable)"
+    else
+        echo "memory: the job's peak is not readable here (no cgroup memory.peak, no sstat)"
+    fi
+}
+finish() {          # $1: exit status; the element ends for good (no requeue): give the lock back
+    : > "$L/finished" 2> /dev/null
+    peak_mem
+    kill $WD_PID $PL_PID 2> /dev/null
+    if [ "$HAVE_LOCK" = 1 ] && [ "$(lock_holder)" = "$JOBID" ]; then shared rm -f "$LOCK"; fi
+    cleanup_local
+    echo "===== $(date) exit $1"
+    exit "$1"
+}
+
+# ---- self-requeue: on success Slurm stops this job; we wait here for that ---------------------
+requeue_self() {    # $1: why; $2: nodes to exclude (optional). Returns only if NOT requeued.
+    local n
+    trap '' USR1                                    # one requeue at a time (no second via the trap)
+    n=$(count "$SELFQ")
+    if [ "$n" -ge "$MAX_REQUEUE" ]; then
+        echo "!! $n self-requeues used (MAX_REQUEUE $MAX_REQUEUE); not requeueing ($1). Resubmit this element to finish it."
+        return 1
+    fi
+    if [ -z "$SCONTROL" ]; then echo "!! no scontrol found; cannot requeue ($1). Resubmit this element."; return 1; fi
+    set_count "$SELFQ" $((n + 1))
+    peak_mem
+    echo "requeueing $JOBREF ($1; self-requeue $((n + 1)) of at most $MAX_REQUEUE)"
+    # the requeue makes Slurm send SIGTERM at once; with nodes to exclude, ignore it so the update
+    # below still runs (SIGKILL follows after Slurm's KillWait)
+    if [ -n "$2" ]; then trap '' TERM; fi
+    if ! bounded 60 $SCONTROL requeue "$JOBREF"; then
+        echo "!! scontrol requeue $JOBREF failed or hung; resubmit this element."
+        return 1
+    fi
+    : > "$L/requeued" 2> /dev/null
+    if [ -n "$2" ]; then        # accepted only while the job is pending, i.e. right after the requeue
+        if bounded 30 $SCONTROL update JobId="$JOBREF" ExcNodeList="$2"; then
+            echo "excluded node(s) $2 for the next run"
+        else
+            echo "!! could not exclude $2 (scontrol update ExcNodeList refused); the next run may land there again"
+        fi
+        cleanup_local                               # SIGTERM is ignored here, so on_term will not
+    fi
+    sleep 300 &                                     # Slurm terminates the job now
+    wait $!
+    echo "!! requeue of $JOBREF accepted but the job was not stopped within 5 min"
+    return 1
+}
+
+# ---- I/O check: local folder, then the shared one ---------------------------------------------
+IOCHECK_PY='import os, sys, time
+d, n = sys.argv[1], int(sys.argv[2]); t = time.time()
+for k in range(n):
+    p = os.path.join(d, f".iocheck.{os.getpid()}.{k}")
+    with open(p + ".tmp", "wb") as f:
+        f.write(os.urandom(65536)); f.flush(); os.fsync(f.fileno())
+    os.replace(p + ".tmp", p); os.remove(p)
+print(f"{n} x (create, write 64 kB, fsync, rename, remove) in {time.time() - t:.2f} s")'
+bad_node() {        # $1: what failed. Record this node, requeue with every recorded bad node excluded
+    local h nodes
+    h=$(hostname -s 2> /dev/null || hostname)
+    echo "!! I/O check failed on $h: $1"
+    if [ -z "$L" ]; then        # nowhere to keep a counter: requeue uncounted, away from this node
+        trap '' TERM                # (the requeue's SIGTERM must not stop the exclude below)
+        if [ -n "$SCONTROL" ] && bounded 60 $SCONTROL requeue "$JOBREF"; then
+            echo "requeueing $JOBREF (no node-local folder on $h; not counted)"
+            bounded 30 $SCONTROL update JobId="$JOBREF" ExcNodeList="$h" && echo "excluded node(s) $h for the next run" \
+                || echo "!! could not exclude $h (scontrol update ExcNodeList refused); the next run may land there again"
+            sleep 300 &
+            wait $!
+        fi
+        echo "!! could not requeue away from $h; resubmit this element"
+        echo "===== $(date) exit 5"
+        exit 5
+    fi
+    nodes=$h
+    shared sh -c "mkdir -p '$STATE' && echo $h >> '$STATE/bad_nodes_$JOBREF' && sort -u '$STATE/bad_nodes_$JOBREF' | paste -sd, - > '$L/bad_nodes'" \
+        && nodes=$(cat "$L/bad_nodes")
+    requeue_self "I/O check failed on $h" "$nodes" || finish 5
+}
+if [ -z "$L" ]; then bad_node "no usable node-local folder (\$SLURM_SCRATCH and /dev/shm)"; fi
+mkdir -p "$L/state" "$L/res" "$L/work" "$L/spectra_logs"
+if out=$(bounded 60 python -c "$IOCHECK_PY" "$L" 20 2>&1); then echo "I/O check, node-local: $out"
+else bad_node "node-local folder $L: ${out:-no answer within 60 s}"; fi
+shared mkdir -p "$STATE" "$RES/shards" || bad_node "cannot create $STATE within ${SHARED_TIMEOUT} s"
+if out=$(shared python -c "$IOCHECK_PY" "$STATE" 3 2>&1); then echo "I/O check, shared $STATE: $out"
+else bad_node "shared folder $STATE: ${out:-no answer within ${SHARED_TIMEOUT} s}"; fi
+for c in "$SELFQ" "$BREAKS"; do fetch_count "$c"; done
+
+# ---- one job per element: the lock ------------------------------------------------------------
+job_alive() {       # $1 <array id>_<task> (or a job id): 0 if squeue lists it pending/running/requeued,
+    local out k     # 1 if gone or finished, 2 if squeue keeps failing or its answer is ambiguous
     [ -n "$SQUEUE" ] || return 2
     for k in 1 2 3; do
-        if out=$($SQUEUE -h -j "$1" -o %T 2>&1); then
+        if out=$(bounded 60 $SQUEUE -h -j "$1" -o %T 2>&1); then
+            if [ "$(printf '%s\n' "$out" | grep -c .)" -gt 1 ]; then
+                echo "!! squeue -j $1 lists several jobs (an array id, from an old lock): cannot tell" >&2
+                return 2
+            fi
             case "$out" in
                 ''|COMPLETED|CANCELLED*|FAILED|TIMEOUT|NODE_FAIL|BOOT_FAIL|DEADLINE|OUT_OF_MEMORY|SPECIAL_EXIT) return 1 ;;
                 *) return 0 ;;
@@ -165,33 +431,40 @@ job_alive() {       # $1 job id: 0 if squeue lists it pending/running/requeued, 
     done
     return 2
 }
-take_lock() {
-    local h
-    h=$(lock_holder)
-    if [ -n "$h" ] && [ "$h" != "$JOBID" ]; then
-        job_alive "$h"
+take_lock() {       # atomic: a hard link to a file that already holds this job's id (ln fails if
+    local h k st mine=$LOCK.$JOBID.$$        # the lock exists, so two jobs can never both get it)
+    echo "$JOBID $JOBREF $(hostname) $(date +%s)" > "$L/lock.new"
+    shared cp "$L/lock.new" "$mine" \
+        || { echo "!! cannot write $mine"; requeue_self "shared filesystem not answering" || finish 5; }
+    for k in 1 2 3 4 5; do
+        if shared ln "$mine" "$LOCK" 2> /dev/null; then shared rm -f "$mine"; HAVE_LOCK=1; return 0; fi
+        h=$(lock_holder) || { echo "!! cannot read $LOCK within ${SHARED_TIMEOUT} s"; shared rm -f "$mine"
+                              requeue_self "shared filesystem not answering" || finish 5; }
+        if [ "$h" = "$JOBID" ]; then shared rm -f "$mine"; HAVE_LOCK=1; return 0; fi   # this job's (an earlier run)
+        [ -n "$h" ] || continue                     # released meanwhile: try again
+        job_alive "$(holder_ref)"
         case $? in
-            0) echo "!! lines $FIRST-$LAST of $RUN are being run by job $h (still in squeue; lock $LOCK)."
+            0) echo "!! lines $FIRST-$LAST of $RUN are being run by job $h ($(holder_ref), still in squeue; lock $LOCK)."
                echo "!! This job ($JOBID) is a duplicate and stops without touching anything. Cancel one of them."
-               exit 7 ;;
+               shared rm -f "$mine"; cleanup_local; exit 7 ;;
             2) echo "!! cannot ask squeue whether job $h (holder of $LOCK) is alive; stopping to be safe. Resubmit later."
-               exit 7 ;;
-            *) echo "lock $LOCK was left by job $h, which is gone: taking it over" ;;
+               shared rm -f "$mine"; cleanup_local; exit 7 ;;
         esac
-    fi
-    echo "$JOBID $JOBREF $(hostname) $(date +%s)" > "$LOCK.tmp.$$" && mv "$LOCK.tmp.$$" "$LOCK"
-    sleep 2                                         # two jobs racing for a free lock: last writer wins
-    h=$(lock_holder)
-    if [ "$h" != "$JOBID" ]; then
-        echo "!! job $h took the lock $LOCK at the same moment; this job ($JOBID) stops."
-        exit 7
-    fi
-    HAVE_LOCK=1
-}
-finish() {          # $1: exit status; the element ends for good (no requeue): give the lock back
-    if [ "$HAVE_LOCK" = 1 ] && [ "$(lock_holder)" = "$JOBID" ]; then rm -f "$LOCK"; fi
-    echo "===== $(date) exit $1"
-    exit "$1"
+        # the holder is gone: move its lock aside (rename is atomic: of two jobs doing this, one
+        # gets the dead job's lock, the other finds a live one in what it moved and puts it back)
+        st=$LOCK.stale.$JOBID.$$
+        shared mv "$LOCK" "$st" 2> /dev/null || continue
+        if [ "$(shared awk 'NR == 1 {print $1}' "$st")" = "$h" ]; then
+            echo "lock $LOCK was left by job $h, which is gone: taken over"
+            shared rm -f "$st"
+        else
+            shared ln "$st" "$LOCK" 2> /dev/null; shared rm -f "$st"
+            echo "!! another job took over $LOCK at the same moment; this job ($JOBID) stops."
+            shared rm -f "$mine"; cleanup_local; exit 7
+        fi
+    done
+    echo "!! could not take $LOCK in 5 tries; this job ($JOBID) stops. Resubmit later."
+    shared rm -f "$mine"; cleanup_local; exit 7
 }
 take_lock
 
@@ -205,16 +478,6 @@ if [ -n "$MISSING_PRIORS" ]; then
     finish 9
 fi
 
-# ---- counters kept across requeues (same job id), reset by a new submission --------------------
-SELFQ=$STATE/job_${JOBREF}.self_requeues
-BREAKS=$STATE/job_${JOBREF}.breaker_trips
-count() { local n; n=$(cat "$1" 2>/dev/null); case "$n" in ''|*[!0-9]*) echo 0 ;; *) echo "$n" ;; esac; }
-set_count() { echo "$2" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1"; }
-echo "self-requeues so far: $(count "$SELFQ") of at most $MAX_REQUEUE (restart count $RESTART includes preemptions)"
-
-# leftovers of earlier runs of this element (work lists, exit codes of killed passes)
-rm -rf "$WORK/${JOBREF}_r"*
-
 EFSPS_ENV=${EFSPS_ENV:-/projects/$USER/software/anaconda/envs/efsps}
 export EFSPS_SRC=${EFSPS_SRC:-/projects/$USER/nss_blanca/E-FSPS}
 export EFSPS_LIB=${EFSPS_LIB:-/projects/$USER/nss_blanca/efsps_lib/c3k_hr-mist-afe_cc1b132_slim}
@@ -224,58 +487,132 @@ if [ "$SPECTRA" = 1 ] && ! { [ -x "$EFSPS_ENV/bin/python" ] && [ -d "$EFSPS_SRC/
     SPECTRA=0; SPEC_SETUP_MISSING=1
 fi
 
-status() {
+status() {          # pipeline_status.py on this element, in job mode (node-local files)
+    if [ "${CHAOS:-0}" = 1 ] && [ "$1" = --write ] && [ -f "$L/.chaos_stall" ]; then
+        rm -f "$L/.chaos_stall"
+        echo "CHAOS [restart $RESTART] this status scan hangs (as in a stalled file operation)"
+        sleep 100000
+    fi
     python -u pipeline_status.py --root "$NSS_ROOT" --run "$RUN" --tasklist "$TASKLIST" \
         --results-root "$RESULTS_ROOT" --first $FIRST --last $LAST --spectra $SPECTRA \
-        --max-fails $MAX_FAILS --breaker-min $BREAKER_MIN --breaker-frac $BREAKER_FRAC "$@"
+        --max-fails $MAX_FAILS --breaker-min $BREAKER_MIN --breaker-frac $BREAKER_FRAC \
+        --local "$L" --job-ref "$JOBREF" "$@"
 }
 status_failed() {   # $1: exit status of pipeline_status.py outside its documented set
     if [ "$1" = 13 ]; then echo "!! malformed task list (see above): fix it and resubmit"; finish 9; fi
     echo "!! pipeline_status.py failed with exit $1 (a Python error or bad arguments, see above)"; finish 8
 }
-
-# ---- self-requeue: on success Slurm stops this job; we wait here for that ---------------------
-requeue_self() {    # $1: why. Returns only if the element was NOT requeued.
-    local n
-    n=$(count "$SELFQ")
-    if [ "$n" -ge "$MAX_REQUEUE" ]; then
-        echo "!! $n self-requeues used (MAX_REQUEUE $MAX_REQUEUE); not requeueing ($1). Resubmit this element to finish it."
-        return 1
-    fi
-    if [ -z "$SCONTROL" ]; then echo "!! no scontrol found; cannot requeue ($1). Resubmit this element."; return 1; fi
-    set_count "$SELFQ" $((n + 1))
-    echo "requeueing $JOBREF ($1; self-requeue $((n + 1)) of at most $MAX_REQUEUE)"
-    if ! $SCONTROL requeue "$JOBREF"; then
-        echo "!! scontrol requeue $JOBREF failed; resubmit this element."
-        return 1
-    fi
-    sleep 300 &                                     # Slurm terminates the job now
-    wait $!
-    echo "!! requeue of $JOBREF accepted but the job was not stopped within 5 min"
-    return 1
+packer() {          # $1: s to wait for another packer of this element
+    status --pack --lock-wait "$1"
 }
 
-# time limit: requeue this element (Slurm signals the batch shell 10 min before; lb runs in the
-# background so the trap fires at once). No failures are recorded for the interrupted pass.
+# ---- prepare: the shard checked and its index on local disk; earlier results found ---------
+chaos() { if [ "${CHAOS:-0}" = 1 ]; then BATCH_PID=$$ SCONTROL=$SCONTROL JOBREF=$JOBREF RES=$RES RUN=$RUN \
+          L=$L WORK=$L/work RESTART=$RESTART SHARD=$SHARD bash "$NSS_ROOT/blanca/chaos_monkey.sh" "$@"; fi; }
+chaos before_prepare 0
+echo "$(date) preparing (shard check, earlier results)"
+bounded "$PREPARE_TIMEOUT" status --prepare; R=$?
+case $R in
+    0) ;;
+    13) status_failed 13 ;;
+    124) echo "!! preparing did not finish within $PREPARE_TIMEOUT s (shared filesystem?)"
+         requeue_self "prepare hung" || finish 5 ;;
+    17) echo "!! the shard could not be read (shared filesystem errors, retried); nothing was dropped or cut"
+        requeue_self "shared filesystem read errors at the start" || finish 5 ;;
+    18) echo "!! this element's lines overlap another shard of this run (CHUNK changed within the run?): stopping, nothing ran"
+        finish 9 ;;
+    *) status_failed $R ;;
+esac
+echo "self-requeues so far: $(count "$SELFQ") of at most $MAX_REQUEUE (restart count $RESTART includes preemptions)"
+
+# ---- the time this run has: no fit starts that could not finish before the signal ---------------
+raw="" left="" END_EPOCH=""
+if [ -n "$SQUEUE" ]; then
+    raw=$(bounded 30 $SQUEUE -h -j "$JOBREF" -o %L 2> /dev/null)
+    left=$(printf '%s\n' "$raw" | secs_left)
+fi
+NOW=$(date +%s)
+case "$left" in ''|*[!0-9]*) ;; *) END_EPOCH=$((NOW + left)) ;; esac
+if [ -z "$END_EPOCH" ] || [ "$END_EPOCH" -lt $((T_START + MIN_RUN_S)) ]; then
+    echo "!! squeue -j $JOBREF gave no usable time left ('$(printf '%s' "$raw" | head -c 80 | tr '\n' ' ')'): assuming WALLTIME_S $WALLTIME_S s from the start"
+    END_EPOCH=$((T_START + WALLTIME_S))
+fi
+LATEST_START=$((END_EPOCH - USR1_LEAD - FIT_BUDGET_S))
+echo "time limit at $(date -d @$END_EPOCH 2> /dev/null || date -r $END_EPOCH); no fit starts after $(date -d @$LATEST_START 2> /dev/null || date -r $LATEST_START) (FIT_BUDGET_S $FIT_BUDGET_S)"
+
+# ---- time limit: pack, then requeue. The shell only ever waits on background work, so this runs
+# at once; the watchdog below covers the case that it does not run at all.
 on_time_limit() {
+    if [ "${CHAOS:-0}" = 1 ] && [ -f "$L/.chaos_ignore_usr1" ]; then
+        echo "CHAOS [restart $RESTART] $(date) the time-limit signal is not acted on (as by a shell stuck in a file operation) -> expect the watchdog"
+        return
+    fi
     trap '' USR1
+    : > "$L/trap_fired"
     echo "===== $(date) time limit near"
+    bounded "$TRAP_PACK_S" packer $((TRAP_PACK_S - 10)) || echo "!! the last pack did not end within $TRAP_PACK_S s; what it had not packed is redone"
     requeue_self "time limit" || finish 5
 }
 trap on_time_limit USR1
-
-breaker() {         # the circuit breaker tripped in this pass
-    local n
-    n=$(count "$BREAKS"); set_count "$BREAKS" $((n + 1))
-    if [ "$n" -ge 1 ]; then
-        echo "!! circuit breaker tripped twice in a row (here on $(hostname)): stopping. Fix the setup or node, then resubmit."
-        finish 6
-    fi
-    echo "!! circuit breaker: requeueing once (the next run may get another node)"
-    requeue_self "circuit breaker" || finish 6
+if [ "$USR1_EARLY" = 1 ]; then on_time_limit; fi
+on_term() {         # preemption (or scancel): pack what is finished, at most 60 s, and go
+    trap '' TERM USR1
+    echo "===== $(date) SIGTERM (preemption, requeue or cancel): packing what is finished (at most 60 s)"
+    bounded 60 packer 5 > /dev/null 2>&1
+    cleanup_local
+    exit 143
 }
+trap on_term TERM
+watchdog() {        # its own process: requeues if the shell has not, WATCHDOG_LEAD s before the limit
+    trap - USR1 TERM
+    case "$END_EPOCH" in ''|*[!0-9]*) END_EPOCH=0 ;; esac
+    if [ "$END_EPOCH" -lt $((T_START + MIN_RUN_S)) ]; then
+        echo "!! WATCHDOG not armed: the end time '$END_EPOCH' is not a time after the start; the element relies on the time-limit signal"
+        return 0
+    fi
+    while [ "$(date +%s)" -lt $((END_EPOCH - WATCHDOG_LEAD)) ]; do sleep "$POLL_S"; done
+    # the time-limit trap is packing: let it finish and requeue (until 60 s before the limit)
+    while [ -f "$L/trap_fired" ] && [ ! -f "$L/requeued" ] && [ ! -f "$L/finished" ] \
+          && [ "$(date +%s)" -lt $((END_EPOCH - 60)) ]; do sleep "$POLL_S"; done
+    [ -f "$L/requeued" ] || [ -f "$L/finished" ] && return 0
+    if [ "$(count "$SELFQ")" -ge "$MAX_REQUEUE" ]; then
+        echo "!! WATCHDOG $(date): the time-limit signal was not acted on and MAX_REQUEUE is used up: the element will end as TIMEOUT; resubmit it"
+        return 0
+    fi
+    echo "$(( $(count "$SELFQ") + 1 ))" > "$L/state/$SELFQ"
+    shared cp "$L/state/$SELFQ" "$STATE/$SELFQ"
+    echo "!! WATCHDOG $(date): the time-limit signal was not acted on ${WATCHDOG_LEAD} s before the limit (the job shell is stuck): requeueing $JOBREF from outside it"
+    trap '' TERM                # the requeue's SIGTERM must not stop it before it has said so
+    if bounded 60 $SCONTROL requeue "$JOBREF"; then
+        : > "$L/requeued"
+        echo "!! WATCHDOG: requeued"
+    else
+        echo "!! WATCHDOG $(date): scontrol requeue $JOBREF failed; the element will end as TIMEOUT"
+    fi
+}
+watchdog & WD_PID=$!
+pack_loop() {       # every PACK_EVERY s while fits run; skipped if another pack is running
+    trap - USR1 TERM
+    while sleep "$PACK_EVERY"; do
+        [ -f "$L/finished" ] && return 0
+        bounded "$PACK_TIMEOUT" packer 5 || echo "!! a pack did not end within $PACK_TIMEOUT s"
+    done
+}
+pack_loop & PL_PID=$!
 
-descendants() { local c; for c in $(pgrep -P "$1"); do echo "$c"; descendants "$c"; done; }
+# ---- the stellar library on local disk, once per run (spectra read it at every start) --------
+if [ "$SPECTRA" = 1 ]; then
+    LIB=$L/lib/$(basename "$EFSPS_LIB")
+    t0=$(date +%s)
+    mkdir -p "$L/lib"
+    if bounded 900 cp -R "$EFSPS_LIB" "$L/lib/" && [ -f "$LIB/meta_data.pkl" ]; then
+        echo "stellar library copied to $LIB in $(( $(date +%s) - t0 )) s ($(du -sm "$LIB" | cut -f1) MB)"
+    else
+        echo "!! could not copy $EFSPS_LIB to local disk within 900 s; spectra read it from there"
+        LIB=$EFSPS_LIB
+    fi
+fi
+
 kill_leftovers() {  # $1: pass dir. Anything of this pass still alive after lb returned
     local p all=""
     for p in $(pgrep -f -- "$1/"); do all="$all $p $(descendants "$p")"; done
@@ -287,8 +624,7 @@ kill_leftovers() {  # $1: pass dir. Anything of this pass still alive after lb r
 
 run_lb() {          # $1: task file (one shell command per line), 20 at a time, one core each
     local rc
-    $CURC_LB_BIN/mpirun lb "$1" &
-    wait $!
+    bg_wait $CURC_LB_BIN/mpirun lb "$1"
     rc=$?
     if [ $rc -ne 0 ]; then
         echo "!! mpirun lb exited $rc: only tasks that wrote their own exit code are judged; the rest were killed, not failed"
@@ -297,77 +633,129 @@ run_lb() {          # $1: task file (one shell command per line), 20 at a time, 
     return $rc
 }
 
+breaker() {         # the circuit breaker tripped in this pass
+    local n
+    n=$(count "$BREAKS"); set_count "$BREAKS" $((n + 1))
+    if [ "$n" -ge 1 ]; then
+        echo "!! circuit breaker tripped twice in a row (here on $(hostname)): stopping. Fix the setup or node, then resubmit."
+        finish 6
+    fi
+    echo "!! circuit breaker: packing what is finished, then requeueing once (the next run may get another node)"
+    bounded "$PACK_TIMEOUT" packer 600 > /dev/null || echo "!! the pack before the breaker requeue did not end"
+    requeue_self "circuit breaker" || finish 6
+}
 after_record() {    # $1: exit status of --record-failures
     case $1 in
-        0) set_count "$BREAKS" 0 ;;
+        0) [ "$(count "$BREAKS")" = 0 ] || set_count "$BREAKS" 0 ;;
         12) breaker ;;
         *) status_failed "$1" ;;
     esac
 }
 
-# rc file of one task line, written after its process ends (atomically; after a non-zero exit
-# wait 2 s first, so a task killed together with the whole job never leaves one)
-rc_tail() { echo "rc=\$?; [ \$rc -eq 0 ] || sleep 2; echo \$rc > $1.tmp && mv $1.tmp $1"; }
+# a task line's exit code, written after its process ends (atomically; after a non-zero exit wait
+# 2 s first, so a task killed together with the whole job never leaves one). Uses $rc.
+rc_write() { echo "[ \$rc -eq 0 ] || sleep 2; echo \$rc > $1.tmp && mv $1.tmp $1"; }
 
-chaos() { if [ "${CHAOS:-0}" = 1 ]; then BATCH_PID=$$ SCONTROL=$SCONTROL JOBREF=$JOBREF RES=$RES RUN=$RUN \
-          WORK=$WORK RESTART=$RESTART bash "$NSS_ROOT/blanca/chaos_monkey.sh" "$@"; fi; }
-
+AFF="python -u -c 'import os; a = sorted(os.sched_getaffinity(0)); c = {open(f\"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list\").read().strip() for i in a}; print(\"affinity\", a, \"=\", len(c), \"physical core(s)\", flush=True)'"
 RC=10
 for PASS in $(seq 1 $MAX_PASSES); do
+    if [ "$(date +%s)" -gt "$LATEST_START" ]; then
+        echo "===== $(date) too close to the time limit for another fit (FIT_BUDGET_S $FIT_BUDGET_S): no more passes"
+        break
+    fi
     echo "===== $(date) pass $PASS"
-    PD=$WORK/${JOBREF}_r${RESTART}_p${PASS}       # this pass's work lists and exit codes
-    rm -rf "$PD"; mkdir -p "$PD"
+    PD=$L/work/r${RESTART}_p${PASS}                # this pass's work lists, exit codes, spectra queue
+    Q=$PD/queue
+    rm -rf "$PD"; mkdir -p "$Q"
+    echo "$PD" > "$L/current_pass"
     chaos before_pass $PASS
-    # ---- fits, and postprocessing reruns from a kept full .npz
-    status --write "$PD/w" --stage fits --clean; RC=$?
-    case $RC in 0|11) rm -rf "$PD"; break ;; 10) ;; *) status_failed $RC ;; esac
-    TASKS=$PD/fits_tasks
+    t0=$(date +%s)
+    bg_wait status --write "$PD/w" --stage fits --clean; RC=$?
+    echo "(status: $(( $(date +%s) - t0 )) s)"
+    case $RC in 0|11) break ;; 10) ;; *) status_failed $RC ;; esac
     BREAK_ALL=0
-    if [ "${CHAOS:-0}" = 1 ] && [ -f "$RES/.chaos_break_all" ]; then rm -f "$RES/.chaos_break_all"; BREAK_ALL=1; fi
-    while read -r CAT ID PRIOR SEED; do
-        OUT=$RES/$PRIOR; mkdir -p "$OUT"; STEM=${ID}_${PRIOR}_seed${SEED}
-        FITCMD="python -u nss_jax.py --catalog $CAT --id $ID --tag ${PRIOR}_seed${SEED} --seed $SEED --priors priors/$PRIOR.toml --save-draws 4000 $EXTRA --out $OUT"
-        if [ $BREAK_ALL = 1 ]; then FITCMD="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit fails at once')\""; fi
-        echo "cd $NSS_ROOT && { python -u -c 'import os; a = sorted(os.sched_getaffinity(0)); c = {open(f\"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list\").read().strip() for i in a}; print(\"affinity\", a, \"=\", len(c), \"physical core(s)\", flush=True)'; $TIMEV $FITCMD; } > $OUT/${STEM}.log 2>&1; $(rc_tail "$PD/$STEM.rc")"
-    done < "$PD/w.fit" > "$TASKS"
-    while read -r CAT ID PRIOR SEED; do
-        OUT=$RES/$PRIOR; STEM=${ID}_${PRIOR}_seed${SEED}
-        echo "cd $NSS_ROOT && $TIMEV python -u postprocess_nss.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; $(rc_tail "$PD/$STEM.rc")"
-    done < "$PD/w.post" >> "$TASKS"
-    if [ -s "$TASKS" ]; then
-        echo "$(wc -l < "$PD/w.fit" | tr -d ' ') fits and $(wc -l < "$PD/w.post" | tr -d ' ') postprocessing reruns to run"
-        run_lb "$TASKS"
-        echo "===== $(date) fits done"
-        status --record-failures fits "$PD/w.fit" "$PD/w.post" --rc-dir "$PD"; after_record $?
-    fi
-    chaos after_fits $PASS
-    # ---- spectra: NSPEC processes at once, each over its share of the galaxies
+    if [ "${CHAOS:-0}" = 1 ] && [ -f "$L/.chaos_break_all" ]; then rm -f "$L/.chaos_break_all"; BREAK_ALL=1; fi
+    ENQ=""
     if [ "$SPECTRA" = 1 ]; then
-        status --write "$PD/w" --stage spectra --nspec $NSPEC > /dev/null; R=$?
-        case $R in 0|10|11) ;; *) status_failed $R ;; esac
-        STASKS=$PD/spec_tasks
-        for L in "$PD"/w.spec.*; do
-            [ -f "$L" ] || continue
-            echo "cd $NSS_ROOT && EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$EFSPS_LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u spectra_nss.py --libdir $EFSPS_LIB --list $L --progress $L.started > $RES/spectra_logs/$(basename "$PD").$(basename "$L").log 2>&1; $(rc_tail "$L.rc")"
-        done > "$STASKS"
-        if [ -s "$STASKS" ]; then
-            echo "$(date) spectra: $(cat "$PD"/w.spec.* | wc -l | tr -d ' ') galaxies in $(wc -l < "$STASKS" | tr -d ' ') processes"
-            run_lb "$STASKS"
-            echo "===== $(date) spectra done"
-            SPECLISTS=$(ls "$PD"/w.spec.* | grep -E '\.spec\.[0-9]+$')
-            status --record-failures spectra $SPECLISTS; after_record $?
-        fi
+        while read -r P5; do S5=$(basename "$P5" _post.h5); echo "$P5" > "$Q/.$S5" && mv "$Q/.$S5" "$Q/$S5"; done < "$PD/w.spec"
     fi
-    rm -rf "$PD"
+    DR=0
+    drain_line() {  # one spectra drain; $1: extra spectra_nss.py options
+        DR=$((DR + 1))
+        # its own cache and config folders on the node's disk: arviz (imported by E-FSPS) writes a
+        # daily stamp file in the user cache dir with a fixed temporary name, and drains starting
+        # together on a shared ~/.cache raced on it and died at import; matplotlib keeps its font
+        # cache there. XDG_* is what platformdirs (arviz) uses on Linux, MPLCONFIGDIR matplotlib's.
+        local C=$L/cache/$(basename "$PD").drain$DR
+        echo "cd $NSS_ROOT && mkdir -p $C/mpl && XDG_CACHE_HOME=$C XDG_CONFIG_HOME=$C MPLCONFIGDIR=$C/mpl EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u spectra_nss.py --libdir $LIB --queue $Q --slots $SPEC_WIDTH --claimed $PD/drain$DR --progress $PD/drain$DR.started $1 > $L/spectra_logs/$(basename "$PD").drain$DR.log 2>&1; rc=\$?; $(rc_write "$PD/drain$DR.rc")"
+    }
+    TASKS=$PD/tasks
+    {
+        if [ "$SPECTRA" = 1 ]; then          # galaxies already waiting for spectra: drains first
+            NB=$(( ($(wc -l < "$PD/w.spec") + SPEC_EVERY - 1) / SPEC_EVERY )); [ $NB -le $SPEC_WIDTH ] || NB=$SPEC_WIDTH
+            for ((k = 0; k < NB; k++)); do drain_line ""; done
+        fi
+        N=0
+        while read -r CAT ID PRIOR SEED; do
+            OUT=$L/res/$PRIOR; mkdir -p "$OUT"; STEM=${ID}_${PRIOR}_seed${SEED}
+            FITCMD="python -u nss_jax.py --catalog $CAT --id $ID --tag ${PRIOR}_seed${SEED} --seed $SEED --priors priors/$PRIOR.toml --save-draws 4000 $EXTRA --out $OUT"
+            if [ $BREAK_ALL = 1 ]; then FITCMD="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit fails at once')\""; fi
+            [ "$SPECTRA" = 1 ] && ENQ="[ -s $OUT/$STEM.json ] && [ -f $OUT/${STEM}_post.h5 ] && echo $OUT/${STEM}_post.h5 > $Q/.$STEM && mv $Q/.$STEM $Q/$STEM;"
+            echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else { $AFF; $TIMEV $FITCMD; } > $OUT/${STEM}.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
+            N=$((N + 1))
+            if [ "$SPECTRA" = 1 ] && [ $((N % SPEC_EVERY)) = 0 ]; then drain_line ""; fi
+        done < "$PD/w.fit"
+        while read -r CAT ID PRIOR SEED; do
+            OUT=$L/res/$PRIOR; STEM=${ID}_${PRIOR}_seed${SEED}
+            [ "$SPECTRA" = 1 ] && ENQ="[ -f $OUT/${STEM}_post.h5 ] && echo $OUT/${STEM}_post.h5 > $Q/.$STEM && mv $Q/.$STEM $Q/$STEM;"
+            echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else $TIMEV python -u postprocess_nss.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
+            N=$((N + 1))
+            if [ "$SPECTRA" = 1 ] && [ $((N % SPEC_EVERY)) = 0 ]; then drain_line ""; fi
+        done < "$PD/w.post"
+        if [ "$SPECTRA" = 1 ]; then          # the last drains wait for the pass's last fits
+            for ((k = 0; k < SPEC_WIDTH; k++)); do drain_line "--wait-pass $PD --wait-until $((LATEST_START + FIT_BUDGET_S))"; done
+        fi
+    } > "$TASKS"
+    echo "$(wc -l < "$PD/w.fit" | tr -d ' ') fits, $(wc -l < "$PD/w.post" | tr -d ' ') postprocessing reruns, $(wc -l < "$PD/w.spec" | tr -d ' ') galaxies waiting for spectra; $DR spectra drains (at most $SPEC_WIDTH computing at once)"
+    chaos during_pass $PASS
+    run_lb "$TASKS"
+    rm -f "$L/current_pass"                         # nothing of this pass runs any more
+    echo "===== $(date) pass $PASS done"
+    if [ -s "$PD/w.fit" ] || [ -s "$PD/w.post" ]; then
+        bg_wait status --record-failures fits "$PD/w.fit" "$PD/w.post" --rc-dir "$PD"; after_record $?
+    fi
+    for f in "$PD"/drain*.rc; do                    # a drain that ended badly: say why, here
+        [ -e "$f" ] || continue
+        rc=$(cat "$f" 2> /dev/null); [ "$rc" = 0 ] && continue
+        d=$(basename "$f" .rc)
+        echo "!! spectra $d of pass $PASS exited $rc: $(awk '/Command (being timed|exited with)/ {exit} NF {last = $0} END {print last}' "$L/spectra_logs/$(basename "$PD").$d.log" 2> /dev/null | cut -c1-300) (log: spectra_logs/$(basename "$PD").$d.log, packed in the shard)"
+    done
+    DRAINS=$(ls "$PD" | grep -E '^drain[0-9]+$' | sed "s|^|$PD/|")
+    if [ -n "$DRAINS" ]; then
+        bg_wait status --record-failures spectra $DRAINS; after_record $?
+    fi
+    chaos after_pass $PASS
+    bounded "$PACK_TIMEOUT" packer 600; R=$?
+    case $R in
+        0) ;;
+        16) requeue_self "the shard was changed by another job" || finish 5 ;;
+        *) echo "!! the pack after pass $PASS failed or did not end within $PACK_TIMEOUT s (exit $R)" ;;
+    esac
 done
-echo "===== $(date) final state:"
-status; RC=$?
+echo "===== $(date) final pack and state:"
+for k in 1 2 3; do
+    bounded "$PACK_TIMEOUT" packer 600; R=$?
+    [ $R = 0 ] && break
+    [ $R = 16 ] && { requeue_self "the shard was changed by another job" || finish 5; }
+    echo "!! final pack attempt $k failed (exit $R)"; sleep 30
+done
+bg_wait status; RC=$?
 case $RC in
     0) if [ $SPEC_SETUP_MISSING = 1 ]; then echo "!! fits done but no spectra: spectra setup missing"; finish 4; fi
-       echo "===== done: every fit fitted, postprocessed$( [ "$SPECTRA" = 1 ] && echo ' and with spectra') (BAD_INPUT fits, if any, are listed above)"
+       echo "===== done: every fit fitted, postprocessed$( [ "$SPECTRA" = 1 ] && echo ', with spectra') and in $RES/shards/$SHARD.tar (BAD_INPUT fits, if any, are listed above)"
        finish 0 ;;
     11) echo "!! some fits were given up after $MAX_FAILS failures (listed above)"; finish 3 ;;
-    10) echo "!! work left after $MAX_PASSES passes"
+    10) echo "!! work left (not finished, or finished but not packed)"
         requeue_self "work left" || finish 5 ;;
     *) status_failed $RC ;;
 esac

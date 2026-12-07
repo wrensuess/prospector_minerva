@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Fake `mpirun lb FILE` for the local rehearsal: runs FILE's lines (shell commands) in order,
+LB_WORKERS (default 20) at a time, each new line going to the next free worker, as CURC's
+loadbalance does; exits 0 when all have ended."""
+import os
+import subprocess
+import sys
+import threading
+
+assert sys.argv[1] == "lb", "only `mpirun lb FILE` is faked"
+lines = [l.rstrip("\n") for l in open(sys.argv[2]) if l.strip()]
+lock = threading.Lock()
+nxt = [0]
+
+
+def worker():
+    while True:
+        with lock:
+            if nxt[0] >= len(lines):
+                return
+            line = lines[nxt[0]]
+            nxt[0] += 1
+        subprocess.run(["bash", "-c", line])
+
+
+ts = [threading.Thread(target=worker) for _ in range(int(os.environ.get("LB_WORKERS", 20)))]
+for t in ts:
+    t.start()
+for t in ts:
+    t.join()

@@ -469,11 +469,13 @@ def main():
     if not args.no_full_npz and theta is not None:       # theta None: "nonfinite", no weights
         save_full_npz()
     if args.save_draws > 0 and theta is not None:
+        t_draws = time.time()
         w = res["w"] / res["w"].sum()
         pick = np.random.default_rng(args.seed).choice(w.size, args.save_draws, p=w)
         np.savez_compressed(stem + "_draws.npz", draws=theta[pick].astype(np.float32),
                             names=np.array(model.free), logZ=summary["logZ"],
                             logZ_err=summary["logZ_err"])
+        print(f"[{phot.id}] draws written in {time.time() - t_draws:.2f} s", flush=True)
     # postprocessing BEFORE the json: job scripts take the json as "this fit is finished".
     # Only for status ok: a timed-out, capped or non-finite posterior is incomplete.
     if not args.no_postprocess and status != "ok":
@@ -484,8 +486,10 @@ def main():
         try:
             summary["postprocess"] = postprocess(model, phot, theta, res["w"], summary,
                                                  stem + "_post.h5", seed=args.seed)
-            print(f"[{phot.id}] postprocessed in {summary['postprocess']['postprocess_s']:.1f} s "
-                  f"-> {summary['postprocess']['file']}", flush=True)
+            pp = summary["postprocess"]
+            print(f"[{phot.id}] postprocessed in {pp['postprocess_s']:.1f} s (compute "
+                  f"{pp['compute_s']:.2f} s, write {pp['write_s']:.2f} s, fsync {pp['fsync_s']:.2f} s, "
+                  f"rename {pp['replace_s']:.3f} s) -> {pp['file']}", flush=True)
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -500,7 +504,9 @@ def main():
     # atomically (tmp + fsync + replace): job scripts take a valid json as "this fit is
     # finished", so a fit killed while writing it must not leave a truncated one behind.
     # Non-finite numbers are written as null (JSON has no NaN).
+    t_json = time.time()
     write_json_atomic(stem + ".json", summary)
+    print(f"[{phot.id}] json written in {time.time() - t_json:.3f} s (with fsync)", flush=True)
     s = summary
 
     def num(x, fmt):

@@ -35,7 +35,8 @@ Outputs in --out (dataset names follow the old files wherever the quantity exist
                      (masked for galaxies it has not reached yet).
   quant_ also gets rest_UVJugi, rest_gz, rest_NUVrJ (+ _colors, _map), and spec_ gets
   modspec_map (best-fit spectrum, observed f_nu per rest pixel) and wavspec, as before.
-  missing_spectra.txt lists galaxies without spectra: spectra_nss.py --list catches up.
+  missing_spectra.txt lists galaxies without spectra: spectra_nss.py --list catches up (for fits
+                     in shards, given as <shard>.tar:<member>, rerunning their array element does).
   failed_files.txt, duplicate_ids.txt   (only if there are any)
 Rows are sorted by id. Unreadable files keep their row with ok = 0 and NaN data, and are
 listed in failed_files.txt; they are masked in the FITS catalogue.
@@ -47,6 +48,12 @@ missing or silently good row. The status comes from the json ("status"), else fr
 _post.h5's copy of the summary; files from before the status field count as "ok" if they
 have logZ and timed_out is false. "post_unusable": the fit says ok but its _post.h5 is
 missing, unreadable or not in the common layout (failed_files.txt says which).
+Where the fits are: --indir is searched for the per-galaxy files (<PRIOR>/<id>_<tag>_post.h5
+and .json, the layout of runs made before shards) AND for shards (any shards/<first>-<last>.tar
+with its .idx.json below --indir: the Blanca task-list jobs' one file per array element,
+shards.py); shard members are read in place, crc32-checked, nothing is unpacked. The same fit
+in a shard and as files counts once, from the shard; the same fit in two shards, from the one
+packed last.
 Provenance (provenance.py): the distinct nss commits, dirty flags, efsps-photfit commits,
 emulator md5s and library versions of all fits, with counts, go into the HDF5 attrs
 ("provenance", JSON) and the FITS header; a run whose fits disagree on the nss commit or
@@ -55,10 +62,14 @@ emulator md5 is reported with a WARNING.
     python make_catalog_nss.py --indir RESULTS --catalog PHOT.fits --out OUT [--workers 20]
 """
 import argparse
+import calendar
+import fnmatch
 import glob
+import io
 import json
 import os
 import re
+import sys
 import time
 from collections import OrderedDict
 from datetime import date
@@ -110,8 +121,52 @@ PROV_KEYS = OrderedDict([("nss_commit", "NSS_GIT"), ("nss_dirty", "NSS_DIRT"),
                          ("v_astropy", "V_ASTROP")])
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shards as SH                                                # noqa: E402
+
+
+# a fit's file is a path, or a member of a shard: ("shard", tar path, [offset, size, crc32], name, mtime)
+def src_name(src):
+    return src if isinstance(src, str) else src[3]
+
+
+def src_mtime(src):
+    return os.path.getmtime(src) if isinstance(src, str) else src[4]
+
+
+def src_bytes(src):
+    """The bytes of a shard member (crc32 checked; raises if damaged)."""
+    return SH.read_member(src[1], src[2])
+
+
+def shard_sources(indir):
+    """{stem path as the per-file layout would have it: (_post.h5 source or None, json source or None)}
+    from every shard index below indir; a fit in several shards: the one packed last."""
+    out, when = {}, {}
+    for idxp in glob.glob(os.path.join(indir, "**", "shards", "*.idx.json"), recursive=True):
+        sdir = os.path.dirname(idxp)
+        name = os.path.basename(idxp)[:-len(".idx.json")]
+        if SH.name_range(name) is None:
+            continue
+        idx = SH.read_index(idxp)
+        tarp = SH.paths(sdir, name)[0]
+        for stem, e in idx["fits"].items():
+            key = os.path.join(os.path.dirname(sdir), e["prior"], stem)
+            t = e.get("packed_utc") or ""
+            if key in when and when[key] >= t:
+                continue
+            when[key] = t
+            mt = calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ")) if t else 0.0
+            pair = [None, None]
+            for suf, k in (("_post.h5", 0), (".json", 1)):
+                if suf in e["m"]:
+                    pair[k] = ("shard", tarp, e["m"][suf], f"{name}.tar:{e['prior']}/{stem}{suf}", mt)
+            out[key] = pair
+    return out
+
+
 def file_id(path):
-    return int(re.match(r"(\d+)_", os.path.basename(path)).group(1))
+    return int(re.match(r"(\d+)_", os.path.basename(src_name(path))).group(1))
 
 
 def fit_status(summary):
@@ -154,8 +209,11 @@ def read_entry(entry):
     summ, jerr = None, None
     if js is not None:
         try:
-            with open(js) as fh:
-                summ = json.load(fh)
+            if isinstance(js, str):
+                with open(js) as fh:
+                    summ = json.load(fh)
+            else:
+                summ = json.loads(src_bytes(js))
         except Exception as e:
             jerr = f"{type(e).__name__}: {e}"
     status = fit_status(summ) if summ is not None else None
@@ -166,7 +224,7 @@ def read_entry(entry):
             status = fit_status(summ)
         prov = r.pop("provenance", None)
     else:
-        r = {"path": js or post}
+        r = {"path": src_name(js or post)}
         prov = None
     summ = summ or {}
     if status is None:
@@ -193,10 +251,10 @@ def _pick(g, spec):
 def read_one(path):
     """-> dict of everything one galaxy contributes, or {'error': ...}."""
     try:
-        with h5py.File(path, "r") as f:
+        with h5py.File(path if isinstance(path, str) else io.BytesIO(src_bytes(path)), "r") as f:
             a = f.attrs
             pg, dg = f["percentiles"], f["draws"]
-            out = {"path": path, "id": int(a["id"]), "logZ": float(a["logZ"]),
+            out = {"path": src_name(path), "id": int(a["id"]), "logZ": float(a["logZ"]),
                    "logZ_err": float(a["logZ_err"]), "ess": float(a["ess"]),
                    "spectra": str(a["spectra"])}
             free = json.loads(f["bestfit"].attrs["names"])
@@ -235,7 +293,7 @@ def read_one(path):
             raise ValueError(f"file name id {file_id(path)} != stored id {out['id']}")
         return out
     except Exception as e:                                     # recorded, never silent
-        return {"path": path, "error": f"{type(e).__name__}: {e}"}
+        return {"path": src_name(path), "error": f"{type(e).__name__}: {e}"}
 
 
 def layout_key(r):
@@ -271,11 +329,21 @@ def main():
     for f in jsons:
         if re.match(r"\d+_", os.path.basename(f)):
             fits_by_stem.setdefault(f[:-len(".json")], [None, None])[1] = f
+    n_files = len(fits_by_stem)
+    n_sh = 0
+    for key, (post, js) in shard_sources(args.indir).items():   # a fit in a shard: from there
+        b = os.path.basename(key)
+        post = post if post and fnmatch.fnmatch(b + "_post.h5", args.pattern) else None
+        js = js if js and jpat and fnmatch.fnmatch(b + ".json", jpat) else None
+        if post or js:
+            fits_by_stem[key] = [post, js]
+            n_sh += 1
     if not fits_by_stem:
-        raise SystemExit(f"no {args.pattern} or {jpat} under {args.indir}")
+        raise SystemExit(f"no {args.pattern} or {jpat} under {args.indir} (as files or in shards)")
+    print(f"{n_sh} fits in shards, {n_files} as files (a fit in both counted from its shard)", flush=True)
 
     def newest(pj):
-        return max(os.path.getmtime(x) for x in pj if x is not None)
+        return max(src_mtime(x) for x in pj if x is not None)
 
     # one fit per id: the most recently written (a rerun replaces an older fit); the rest
     # are listed in duplicate_ids.txt
@@ -284,7 +352,7 @@ def main():
                      key=lambda e: (e[0], -newest(e[1:]), str(e[1:])))
     ids_all = np.array([e[0] for e in entries])
     first = np.r_[True, ids_all[1:] != ids_all[:-1]]
-    dups = [e[1] or e[2] for e, keep in zip(entries, first) if not keep]
+    dups = [src_name(e[1] or e[2]) for e, keep in zip(entries, first) if not keep]
     entries = [e for e, keep in zip(entries, first) if keep]
     ids = ids_all[first]
     n = len(entries)
@@ -315,11 +383,11 @@ def main():
     if spec_ref is None:
         for f in [e[1] for e in entries if e[1]][50:]:
             try:
-                with h5py.File(f, "r") as h:
+                with h5py.File(f if isinstance(f, str) else io.BytesIO(src_bytes(f)), "r") as h:
                     if "spectra/bestfit" in h:
                         spec_ref = read_one(f)
                         break
-            except OSError:
+            except (OSError, SH.ShardError, SH.ShardIOError):
                 continue
     has_rest = [k for k in REST_KEYS if spec_ref is not None and k in spec_ref["rest"]]
 

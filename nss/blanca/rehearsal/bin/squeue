@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Fake squeue for the local rehearsal: `squeue -h -j <id> -o %T|%L` from $FAKE_SLURM (jobs/<job id>,
+refs/<array id>_<task> -> job id). As Slurm does: <array id>_<task> names one element; a plain id
+that is an array's id lists EVERY element of that array still in the queue (one line each), even
+though the array's last element has that same id as its own job id."""
+import glob
+import os
+import sys
+import time
+
+D = os.environ["FAKE_SLURM"]
+a = sys.argv[1:]
+q, fmt = a[a.index("-j") + 1], a[a.index("-o") + 1]
+
+
+def state(jid):
+    try:
+        return open(os.path.join(D, "jobs", jid)).read().split()
+    except FileNotFoundError:
+        return None
+
+
+def line(st):
+    if fmt == "%T":
+        return st[0]
+    left = max(0, int(float(st[1]) - time.time()))
+    return f"{left // 3600}:{left // 60 % 60:02d}:{left % 60:02d}"
+
+
+rows = []
+if "_" in q:
+    try:
+        jid = open(os.path.join(D, "refs", q)).read().strip()
+    except FileNotFoundError:
+        jid = None
+    st = state(jid) if jid else None
+    if st:
+        rows.append(st)
+else:
+    members = sorted(glob.glob(os.path.join(D, "refs", q + "_*")))
+    queued = [s for s in (state(open(m).read().strip()) for m in members)
+              if s and s[0] in ("PENDING", "RUNNING")]
+    if queued:
+        rows = queued
+    elif state(q):
+        rows.append(state(q))
+if not rows:
+    print("slurm_load_jobs error: Invalid job id specified", file=sys.stderr)
+    sys.exit(1)
+for st in rows:
+    print(line(st))

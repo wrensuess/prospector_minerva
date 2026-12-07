@@ -37,7 +37,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=21
 #SBATCH --hint=nomultithread
-#SBATCH --mem=32G                  # 20 fits x 1.37 GB peak private memory with malloc_tools.py (the step compile, all fits at once; worst CPU type, EPYC 7413): ~27.4 GB (memprof jobs 29478805, 29479115-20, 2026-11-11)
+#SBATCH --mem=40G                  # as tasklist_layout.sbatch: a fit's peak RSS on Blanca 1.40 GB median / 1.57 GB max (load test, job 30165525, 2026-12-07): 20 x 1.57 = 31.4 GB worst case on paper (fits only here, no spectra)
 #SBATCH --job-name=nss_fullfit_layout
 #SBATCH --output=%x_%j.out
 #SBATCH --error=%x_%j.err

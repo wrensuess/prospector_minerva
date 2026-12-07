@@ -322,6 +322,8 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
     fit_prov = summary.get("provenance") or pp_prov
     tmp = f"{out_path}.tmp.{os.getpid()}"
     written = False
+    t_write = time.time()                      # compute, write, fsync and rename timed apart
+    compute_s = t_write - t_start
     try:
         with h5py.File(tmp, "w") as f:
             f.attrs.update({
@@ -387,13 +389,19 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
             fg.attrs["summary_json"] = json.dumps(s, default=str)
             fg.attrs["provenance"] = json.dumps(prov.finite_or_none(fit_prov), default=str)
             fg.attrs["postprocess_provenance"] = json.dumps(prov.finite_or_none(pp_prov), default=str)
+        t_fsync = time.time()
+        write_s = t_fsync - t_write
         prov.fsync_path(tmp)                                    # on disk before it becomes real
+        t_replace = time.time()
+        fsync_s = t_replace - t_fsync
         os.replace(tmp, out_path)
+        replace_s = time.time() - t_replace
         written = True
     finally:
         if not written and os.path.exists(tmp):
             os.remove(tmp)                                     # never leave a partial file
-    return {"postprocess_s": time.time() - t_start, "n_samples": n,
+    return {"postprocess_s": time.time() - t_start, "compute_s": compute_s, "write_s": write_s,
+            "fsync_s": fsync_s, "replace_s": replace_s, "n_samples": n,
             "bestfit_loglike": float(loglike[ib]), "chi2_bestfit": chi2,
             "file": os.path.basename(out_path)}
 
@@ -446,7 +454,8 @@ def main():
     out = args.out or stem + "_post.h5"
     r = postprocess(model, phot, d["theta"], d["w"], summary, out, seed=seed)
     print(f"[{phot.id}] postprocessed {r['n_samples']} samples in {r['postprocess_s']:.1f} s "
-          f"-> {out}; best-fit chi2 {r['chi2_bestfit']:.1f}")
+          f"(compute {r['compute_s']:.2f} s, write {r['write_s']:.2f} s, fsync {r['fsync_s']:.2f} s, "
+          f"rename {r['replace_s']:.3f} s) -> {out}; best-fit chi2 {r['chi2_bestfit']:.1f}")
     # a rerun after the fit's own postprocessing failed: record it in the fit's json (atomically),
     # so reports stop counting it as a postprocessing error
     if os.path.exists(js) and "logZ" in summary:

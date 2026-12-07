@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Fake scontrol for the local rehearsal (rehearse.py keeps the job states in $FAKE_SLURM):
+`requeue <arrayjob>_<i>` puts a running job back to PENDING at once (as Slurm does) and asks the
+harness to stop and restart it; `update JobId=<ref> ExcNodeList=<nodes>` is accepted only while
+the job is pending (as Slurm does), and recorded."""
+import os
+import sys
+
+D = os.environ["FAKE_SLURM"]
+
+
+def job_of(ref):
+    try:
+        return open(os.path.join(D, "refs", ref)).read().strip()
+    except FileNotFoundError:
+        return None
+
+
+def state(jid):
+    try:
+        return open(os.path.join(D, "jobs", jid)).read().split()
+    except (FileNotFoundError, TypeError):
+        return None
+
+
+a = sys.argv[1:]
+if a and a[0] == "requeue":
+    ref = a[1]
+    jid = job_of(ref)
+    st = state(jid)
+    if not st or st[0] != "RUNNING":
+        print(f"scontrol: error: Job {ref} not running", file=sys.stderr)
+        sys.exit(1)
+    open(os.path.join(D, "jobs", jid), "w").write(f"PENDING {st[1]}\n")
+    os.makedirs(os.path.join(D, "requests"), exist_ok=True)
+    open(os.path.join(D, "requests", ref), "w").write("requeue\n")
+    sys.exit(0)
+if a and a[0] == "update":
+    kv = dict(x.split("=", 1) for x in a[1:])
+    ref = kv.get("JobId")
+    st = state(job_of(ref))
+    if not st or st[0] != "PENDING":
+        print("slurm_update error: Job is no longer pending execution", file=sys.stderr)
+        sys.exit(1)
+    with open(os.path.join(D, "updates.log"), "a") as fh:
+        fh.write(f"{ref} {' '.join(a[1:])}\n")
+    sys.exit(0)
+print(f"fake scontrol: {' '.join(a)} not faked", file=sys.stderr)
+sys.exit(1)

@@ -42,7 +42,11 @@ Products, per galaxy, from its 1,000 equal-weight draws and its best fit:
 
     python spectra_nss.py --libdir LIB --dir RESULTS            # every *_post.h5 below RESULTS
     python spectra_nss.py --libdir LIB --files a_post.h5 b_post.h5
-    python spectra_nss.py --libdir LIB --list L --progress L.started   # as the job script runs it
+    python spectra_nss.py --libdir LIB --list L --progress L.started   # a list of files
+    # as the job script (tasklist_layout.sbatch) runs it, as "drains" inside the fits' pool: take
+    # galaxies from a queue folder (one file per finished fit) until it is empty, at most --slots
+    # drains computing at once (memory); --wait-pass: also wait while the pass's fits still run
+    python spectra_nss.py --libdir LIB --queue Q --slots 4 --claimed D --progress D.started [--wait-pass PASS_DIR]
     python spectra_nss.py --make-slim FULL_LIB SLIM_LIB         # weights-only copy (~250 MB)
 Environment: E-FSPS importable (EFSPS_SRC, default ../E-FSPS next to efsps-photfit) with its
 dependencies (the efsps env, not the nss env); EFSPS_PARENT for efsps-photfit.
@@ -75,6 +79,7 @@ QPAH_TEMPLATE_MAX = 4.5799       # E-FSPS's q_PAH template grid ends at float32(
 AB_FNU = 3.631e-20               # sedpy ab_gnu, erg/s/cm^2/Hz
 C_AA = 2.998e18                  # sedpy lightspeed, A/s
 DONE = "computed"
+# Timing: each galaxy's line reports its read, compute, copy, write, fsync and rename times.
 
 
 def _p(x):
@@ -265,7 +270,11 @@ def _rest_products(m):
 
 
 def process(sp, path, redo=False, priors=None):
+    """Spectra for one galaxy, written into its _post.h5 through a temporary copy (fsync, then
+    rename). Returns a message with the time spent reading, computing, copying the file, writing,
+    fsyncing and renaming, so a job's log shows where the time goes."""
     import h5py
+    t0 = time.time()
     for stale in glob.glob(path + ".spectra_tmp.*"):          # left by a killed earlier run
         os.remove(stale)
     with h5py.File(path, "r") as f:
@@ -293,6 +302,7 @@ def process(sp, path, redo=False, priors=None):
         bands = [x.decode() if isinstance(x, bytes) else str(x) for x in f["obs/bands"][()]]
         valid = f["obs/valid"][()].astype(bool)
         mu = float(f["obs"].attrs["mu"])
+    t_read = time.time()
     allv = {n: np.concatenate([vals[n], best[n]]) for n in sp.free}
     spec, phot = sp.predict(allv, bands)                       # per 1e10 Msun formed
     net = sp.network(allv, bands)
@@ -309,8 +319,12 @@ def process(sp, path, redo=False, priors=None):
     allb = dm[:K][bright[:K]]
     rp = _rest_products(mags[:K])
     rb = _rest_products(mags[K:])
+    spec_perc = np.percentile(spec_obs[:K], percents, axis=0).T.astype(np.float32)
+    rest_perc = {k: np.percentile(v, percents, axis=0).T for k, v in rp.items()}
+    t_compute = time.time()
     tmp = f"{path}.spectra_tmp.{os.getpid()}"
     shutil.copy2(path, tmp)
+    t_copy = time.time()
     try:
         with h5py.File(tmp, "r+") as f:
             for k in ("spectra",):
@@ -323,8 +337,7 @@ def process(sp, path, redo=False, priors=None):
                 del f["draws/rest_mags"]
             g = f.create_group("spectra")
             g.create_dataset("wavelength_rest", data=sp.wave, compression="gzip", shuffle=True)
-            g.create_dataset("percentiles", data=np.percentile(spec_obs[:K], percents, axis=0).T
-                             .astype(np.float32), compression="gzip", shuffle=True)
+            g.create_dataset("percentiles", data=spec_perc, compression="gzip", shuffle=True)
             g.create_dataset("bestfit", data=spec_obs[K], compression="gzip", shuffle=True)
             g["bestfit"].attrs["zred"] = float(allv["zred"][K])
             g["percentiles"].attrs["units"] = ("observed f_nu, maggies (magnified), per rest-frame "
@@ -339,15 +352,126 @@ def process(sp, path, redo=False, priors=None):
             d.attrs["names"] = json.dumps(REST_FILTERS)
             pg = f["percentiles"]
             for k, v in rp.items():
-                pg.create_dataset(k, data=np.percentile(v, percents, axis=0).T)
+                pg.create_dataset(k, data=rest_perc[k])
                 pg.create_dataset(k + "_map", data=rb[k][0])
             f.attrs["spectra"] = (f"{DONE} {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}: "
                                   f"E-FSPS SpecModel, {sp.config['library']}, cosmo {sp.cosmo}")
+        t_write = time.time()
+        fd = os.open(tmp, os.O_RDONLY)                         # on disk before it becomes real
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        t_fsync = time.time()
         os.replace(tmp, path)
+        t_end = time.time()
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    return f"done (phot check {np.median(allb):+.3f} mag)" if allb.size else "done"
+    times = (f"read {t_read - t0:.2f} s, compute {t_compute - t_read:.2f} s, copy {t_copy - t_compute:.2f} s, "
+             f"write {t_write - t_copy:.2f} s, fsync {t_fsync - t_write:.2f} s, rename {t_end - t_fsync:.3f} s")
+    return (f"done (phot check {np.median(allb):+.3f} mag; {times})" if allb.size else f"done ({times})")
+
+
+# ------------------------------------------------------------------ queue mode (job script)
+POLL_S = 5.0
+
+
+def _pass_running(pd):
+    """Fits and postprocessing reruns of a pass (its w.fit / w.post lists) whose task line has not
+    ended yet (no <stem>.rc, no <stem>.skip in the pass folder)."""
+    n = 0
+    for k in ("w.fit", "w.post"):
+        try:
+            rows = [l.split() for l in open(os.path.join(pd, k))]
+        except FileNotFoundError:
+            continue
+        for f in rows:
+            if len(f) == 4:
+                b = f"{f[1]}_{f[2]}_seed{f[3]}"
+                n += not (os.path.exists(os.path.join(pd, b + ".rc")) or
+                          os.path.exists(os.path.join(pd, b + ".skip")))
+    return n
+
+
+def _take_slot(qdir, n):
+    """One of n spectra slots (a lock held while this process lives), or None if all are taken:
+    caps the spectra processes running at once, for memory."""
+    import fcntl
+    sd = os.path.join(qdir, ".slots")
+    os.makedirs(sd, exist_ok=True)
+    for k in range(max(1, n)):
+        fh = open(os.path.join(sd, f"slot.{k}"), "w")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except BlockingIOError:
+            fh.close()
+    return None
+
+
+def drain(args, process_fn=None, make_model=None):
+    """--queue mode, as tasklist_layout.sbatch runs it inside the fits' pool: take galaxies from
+    the queue folder (one file per galaxy, holding its _post.h5 path; claimed by an atomic
+    rename, so two drains never take the same one) and compute their spectra, with at most
+    --slots drains of the pass computing at once. A drain without a free slot leaves the queue to
+    the next one. With --wait-pass PD (the drains at the end of the pass) an empty queue is
+    waited on while fits of the pass are still running. Each claimed path goes to --claimed,
+    each started one to --progress (the job charges failures only to started galaxies)."""
+    process_fn = process_fn or process
+    make_model = make_model or (lambda fixed: Spectra(args.libdir, fixed=fixed, batch=args.batch,
+                                                      cosmo=args.cosmo, fast_lines=not args.no_fast_lines))
+    q, taken = args.queue, os.path.join(args.queue, ".taken")
+    os.makedirs(taken, exist_ok=True)
+    slot = sp = None
+    n_ok = n_skip = n_fail = 0
+    t0 = time.time()
+    while True:
+        names = sorted(n for n in os.listdir(q) if not n.startswith("."))
+        if not names:
+            if args.wait_pass and _pass_running(args.wait_pass) and \
+                    time.time() < (getattr(args, "wait_until", None) or float("inf")):
+                time.sleep(POLL_S)
+                continue
+            break
+        if slot is None:
+            slot = _take_slot(q, args.slots)
+            if slot is None:
+                if not args.wait_pass or time.time() >= (getattr(args, "wait_until", None) or float("inf")):
+                    print(f"spectra_nss: all {args.slots} spectra slots busy; {len(names)} galaxies "
+                          "left for the next drain", flush=True)
+                    break
+                time.sleep(POLL_S)
+            continue
+        mine = os.path.join(taken, f"{names[0]}.{os.getpid()}")
+        try:
+            os.rename(os.path.join(q, names[0]), mine)
+        except FileNotFoundError:
+            continue                                   # another drain took it
+        path = open(mine).read().strip()
+        if args.claimed:
+            with open(args.claimed, "a") as fh:
+                fh.write(path + "\n")
+        if sp is None:
+            fixed0 = fit_fixed(path, args.priors)      # a failure here: no galaxy was started
+            sp = make_model(fixed0)
+            print(f"spectra_nss: SpecModel ready in {time.time() - t0:.1f} s", flush=True)
+        t = time.time()
+        if args.progress:
+            with open(args.progress, "a") as fh:
+                fh.write(path + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        try:
+            r = process_fn(sp, path, redo=args.redo, priors=args.priors)
+            n_skip += r == "skipped"
+            n_ok += r != "skipped"
+            print(f"  {os.path.basename(path)}: {r} [{time.time() - t:.1f} s]", flush=True)
+        except Exception as e:
+            n_fail += 1
+            print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
+    print(f"spectra_nss: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
+          f"{time.time() - t0:.0f} s in all", flush=True)
 
 
 def main():
@@ -368,10 +492,24 @@ def main():
                         "2026-11-23); default: each fit's stored prior. Given with a stored prior, "
                         "it must match it")
     p.add_argument("--make-slim", nargs=2, metavar=("FULL_LIB", "SLIM_LIB"))
+    p.add_argument("--queue", default=None,
+                   help="job script: take galaxies from this queue folder (see drain())")
+    p.add_argument("--claimed", default=None, help="with --queue: append each claimed path here")
+    p.add_argument("--slots", type=int, default=4,
+                   help="with --queue: spectra processes of a pass computing at once, at most")
+    p.add_argument("--wait-pass", default=None, metavar="PASS_DIR",
+                   help="with --queue: wait on an empty queue while fits of this pass still run")
+    p.add_argument("--wait-until", type=float, default=None, metavar="EPOCH",
+                   help="with --wait-pass: stop waiting at this time (s since 1970) even if some "
+                        "task of the pass never marks its end")
     args = p.parse_args()
     if args.make_slim:
         make_slim(*args.make_slim)
         return
+    if args.queue:
+        if not args.libdir:
+            raise SystemExit("give --libdir or set EFSPS_LIB")
+        return drain(args)
     files = list(args.files)
     if args.list:
         files += [l.strip() for l in open(args.list) if l.strip()]

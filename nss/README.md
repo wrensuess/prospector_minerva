@@ -1,6 +1,8 @@
 # MINERVA SED fitting with NSS + E-FSPS: user guide
 
-**2026-12-07.** The prior file (`--priors`) is tested on the Mac and not yet run on Blanca. For history, measurements and the to-do list
+**2026-12-07.** The prior file (`--priors`) and the packed results of §5 are tested on the Mac
+and were run twice on Blanca at 100 elements (2026-12-07), the second time with
+production-length fits; the restart test on Blanca is still to come. For history, measurements and the to-do list
 see [`STATUS.md`](STATUS.md) and [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md); for the cluster,
 [`blanca/README.md`](blanca/README.md).
 
@@ -22,24 +24,66 @@ Same inputs and same `--seed` give the same fit (logZ equal to 1e-13 across CPU 
 
 ## 2. Set up
 
+Always work in a new environment made for this code. The fits need exact versions of numpy,
+jax and the other libraries (listed in `blanca/requirements_nss.txt`); an existing environment
+with other versions will fail or give fits that cannot be compared with anyone else's.
+
+**Step 1. Get the code.** Two repositories side by side. efsps-photfit is Joel Leja's; ask him
+for access if the clone is refused.
+
 ```bash
 git clone -b nss-efsps https://github.com/wrensuess/prospector_minerva.git
+```
+
+```bash
 git clone https://github.com/jrleja/efsps-photfit.git && git -C efsps-photfit checkout 6d5ab6d
-python3.11 -m venv ~/envs/nss
-~/envs/nss/bin/pip install -r prospector_minerva/nss/blanca/requirements_nss.txt
+```
+
+**Step 2. Make the environment.** Use conda where you have it (it is the only way on an Intel
+Mac); it takes a few minutes:
+
+```bash
+conda create -y -p ~/envs/nss -c conda-forge --override-channels python=3.11 jax=0.10.2 jaxlib=0.10.2 blackjax=1.7.1 numpy=2.4.6 scipy=1.17.1 astropy=8.0.1 h5py=3.16.0 matplotlib
+```
+
+Without conda (Linux, Apple-silicon Macs): `python3.11 -m venv ~/envs/nss`, then
+`~/envs/nss/bin/pip install -r prospector_minerva/nss/blanca/requirements_nss.txt matplotlib`.
+Keep the environment somewhere permanent, not under `/tmp`.
+
+**Step 3. Point the code at efsps-photfit.** Run this in the folder that holds the two clones,
+and add the line (with the full path) to your shell start-up file so every new terminal has it:
+
+```bash
 export EFSPS_PARENT=$PWD/efsps-photfit
 ```
 
-On an Intel Mac pip cannot install jax; use the conda recipe in [`HANDOFF.md`](HANDOFF.md) §3.
-Check the install from `nss/` (a few minutes; each must end `RESULT: PASS`):
+**Step 4. Check the setup.** From `prospector_minerva/nss/`:
 
 ```bash
-python test_tabulated_mass_prior.py
-python test_jax_loglike.py --n 2000 --n-fixed 200
-python test_jax_prior.py --n 5000 --n-fixed 500
+~/envs/nss/bin/python check_setup.py
 ```
 
-MINERVA photometry is not in this public repo. Ask Wren for the catalogues.
+It prints the version of Python and of each library next to the version needed, checks that
+efsps-photfit is at the right commit and unmodified, and checks the emulator file. It must end
+`RESULT: PASS`. If a line says FAIL, fix that item before going on; do not fit with a failing
+setup. Run every later command with `~/envs/nss/bin/python` (or after `conda activate ~/envs/nss`),
+so the right environment is used.
+
+**Step 5. Check the numbers** (about 3 minutes; each must end `RESULT: PASS`):
+
+```bash
+~/envs/nss/bin/python test_tabulated_mass_prior.py && ~/envs/nss/bin/python test_jax_loglike.py --n 2000 --n-fixed 200 && ~/envs/nss/bin/python test_jax_prior.py --n 5000 --n-fixed 500
+```
+
+**Step 6. A small fit of the public test galaxy** (about 2 minutes; ends `status ok`, with the
+redshift near 3.87):
+
+```bash
+~/envs/nss/bin/python nss_jax.py --catalog uncover_test.csv --id 58858 --seed 0 --out results --tag test --n-live 200 --num-delete 20
+```
+
+Steps 1 to 6 were run from nothing in a new folder and a new environment on 2026-12-07 (Intel
+Mac, conda route) and passed; the pip route was not rerun that day. MINERVA photometry is not in this public repo; ask Wren for the catalogues.
 
 ## 3. Fit one galaxy
 
@@ -90,9 +134,57 @@ python fit_config.py show priors/production.toml --plot prior.png
 | AGN fraction | flat in log f_AGN up to 0.1, then a 0.25-dex fall-off (7% of the prior above 0.1); torus τ log-uniform 5–150 |
 | Nebular (gas Z, log U, density, three ionising-spectrum offsets) | uniform |
 
-Why the two non-standard pieces exist: the A_V cap removes a false solution that put z > 5.5
-galaxies at z ≈ 0.2 as dusty dwarfs; the AGN fall-off stops a free AGN from sending dusty
-high-z galaxies to low z. Both leave the prior flat where real galaxies are.
+### The AGN and dust priors: why they are not flat, and the options
+
+Every prior here is as flat as it can be. Two are not flat, because with flat priors the fit
+has a false low-redshift solution that the photometry alone cannot rule out. Each was made as
+weak as possible: flat wherever real galaxies are, and falling off only where the false
+solutions live. Both can be switched off with one line.
+
+**AGN fraction (`fagn` in `[agn]`).** f_AGN is the AGN's mid-infrared luminosity as a fraction
+of the galaxy's total luminosity.
+
+- *What goes wrong when flat.* With log f_AGN flat up to 3, bright red galaxies at z ≈ 2–4 are
+  fitted as z < 1 galaxies whose red light comes from an AGN torus with f_AGN of 0.1 to above
+  1. In the UDS spec-z sample the Prospector fits with a free AGN had 6.3% such outliers among
+  bright galaxies, against 1.0% in COSMOS where the AGN was held off. Real AGN rarely have
+  f_AGN above 0.1–0.4.
+- *Production choice.* Flat in log f_AGN from 10⁻⁵ to 0.1, then a Gaussian fall-off 0.25 dex
+  wide. 7% of the prior is above 0.1 and 0.3% above 0.32, so a real AGN is still found when
+  the data ask for one. In the test (49 trapped galaxies and 39 controls, each fitted twice)
+  it fixed 22 of the 40 bright trapped galaxies and moved 1 control; steeper fall-offs moved 3
+  controls and lost a known AGN.
+
+| Option | Line in `[agn]` |
+|---|---|
+| production | `fagn = { prior = "log_flat_gauss_tail", bounds = [1e-5, 3.0], x0 = -1.0, sigma = 0.25 }` |
+| a different turn-over or width | change `x0` (log₁₀ of the f_AGN where the fall-off starts) or `sigma` (dex) |
+| flat in log f_AGN (the efsps-photfit original) | `fagn = { prior = "log_uniform", bounds = [1e-5, 3.0] }` |
+| no AGN | `fagn = { fixed = 1e-5 }` |
+
+**Dust attenuation (`dust2` and `av_cap` in `[dust]`).** `dust2` is the optical depth of the
+diffuse dust; A_V = 1.086 × `dust2`.
+
+- *What goes wrong when flat.* A galaxy at z > 5.5 with a Lyman break can be fitted instead as
+  a very dusty dwarf (log M ≈ 6–7.7, A_V ≈ 1.5 mag) at z ≈ 0.2. Real dwarfs are not that
+  dusty: among fits with a secure redshift, none below log M = 8.5 has `dust2` above 1.
+- *Production choice.* `dust2` stays uniform on 0–4. On top of it, a cap on A_V that depends
+  on stellar mass: 0.5 mag at log M ≤ 7, rising to 1 mag at 8, and no cap from 9 up. Below the
+  cap the prior is unchanged; above it, it falls off as a half-Gaussian 0.22 mag wide. In the
+  test on 673 spec-z galaxies the number of z > 5.5 galaxies placed at z < 1 fell from 33 to
+  11, and no galaxy that really is at low redshift moved.
+- The cap depends on mass only, not on redshift or star-formation rate.
+
+| Option | Line in `[dust]` |
+|---|---|
+| production | `av_cap = { mass_nodes = [7.0, 8.0, 9.0], av_max = [0.5, 1.0, 4.344], width = 0.2172 }` |
+| other masses or cap values | edit the node lists (log M; A_V in mag; 4.344 mag is the top of the `dust2` range, i.e. no cap) |
+| no cap: flat in `dust2` at every mass (the efsps-photfit original) | `av_cap = "none"` |
+| the prior of the production Prospector fits | `dust2 = { prior = "truncnormal", bounds = [0.0, 4.0], mu = 0.3, sigma = 1.0 }` with `av_cap = "none"` |
+
+The ready-made `priors/efsps_original.toml` has both pieces flat. Before using a variant for
+science, check it on the test galaxies of both kinds: the trapped ones and galaxies that
+really are at low redshift.
 
 ### Change a prior
 
@@ -139,19 +231,54 @@ recorded.
 ## 5. Run many galaxies on Blanca
 
 A run is a task list, one line per fit: `CATALOG ID PRIOR SEED`, where PRIOR is the name of a
-file in `priors/`. A job array works through it, 20 fits at a time per node, then makes
-spectra. Each array element restarts itself after preemption or a time limit and redoes only
-what is missing, so the same three steps apply whatever happens in between:
+file in `priors/`. A job array works through it, 20 fits at a time per node, with spectra made
+on the same cores as each fit finishes (at most 4 at once, for memory). Each array element
+restarts itself after preemption or a time limit and redoes only what is missing, so the same
+three steps apply whatever happens in between:
 
-1. submit the array (`blanca/tasklist_layout.sbatch`);
-2. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node);
+1. submit the array (`blanca/tasklist_layout.sbatch`, with
+   `RESULTS_ROOT=/scratch/alpine/$USER/nss_results`);
+2. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
+   ~10 s plus the wait for a slot);
 3. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog_nss.py`).
+
+**Where the results are.** Each element works on its node's own disk and packs its finished
+fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
+(task-list lines first to last), with an index next to it, `<first>-<last>.idx.json`, that
+lists every fit in it. The tar is an ordinary uncompressed tar; inside it each fit has the
+usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5`, `_draws.npz`.
+`pipeline_status.py` and `make_catalog_nss.py` read the fits inside the shards directly, so
+nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
+are still read the same way.
+
+**Read one fit back** (anywhere with `tar`, e.g. on the Mac after the rsync of
+[`blanca/README.md`](blanca/README.md)):
+
+```bash
+tar -tf shards/<first>-<last>.tar | head
+tar -xOf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>.json
+tar -xf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>_post.h5
+```
+
+The first lists the members, the second prints a fit's summary, the third writes its
+`_post.h5` into `<PRIOR>/` in the current folder. `tar -xf shards/<first>-<last>.tar` unpacks
+a whole element into the per-file layout. A fit packed twice (before and after its spectra)
+appears twice in the tar: `tar -x` keeps the later copy, which is the one the index names, and
+`tar -xO` prints both, the later last.
+
+Two rules: never change `CHUNK` (fits per element) within a run, because an element whose
+lines overlap an existing shard with other bounds refuses to start; and never `tar` on Blanca:
+copy the shards back as they are.
 
 The exact commands, where results go and how to copy them back are in
 [`blanca/README.md`](blanca/README.md). Not built yet: a single driver that writes the task
-list from a catalogue and submits only what is missing (plan task O2), and packed output files
-(O3); until O3 is in, runs of more than a few thousand fits are slowed by the shared
-filesystem.
+list from a catalogue and submits only what is missing (plan task O2); until then the task
+list and array ranges are made by hand. `catalog_runs.sbatch` so far knows only the UDS and
+COSMOS fields (it picks a catalogue's fits by id prefix). The packed layout passes every test on the Mac and was run
+twice on Blanca, 100 elements and 2,000 fits each (2026-12-07): short fits first (36 min),
+then production-length fits (32 min; postprocessing 2.7 s per fit; all fits done with
+spectra). Each job asks for 40 GB of memory (4 spectra and 16 fits at their measured peaks);
+the second run used at most 28.6 GB.
 
 ## 6. Reproduce a fit
 
@@ -171,7 +298,8 @@ galaxies from low to high redshift:
 | the likelihood or emulator | `test_jax_loglike.py`, `test_mass_marginal.py` |
 | the dust cap | `test_dust_prior.py` |
 | postprocessing, spectra, catalogue | `test_postprocess_nss.py`, `test_spectra_nss.py` |
-| job scripts or status | `test_pipeline_status.py`, `test_fit_guards.py` |
+| job scripts, status or shards | `test_pipeline_status.py` (~1 min), `test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
+| a new environment | `check_setup.py` (§2) |
 
 ## 8. Known limits
 
@@ -181,3 +309,7 @@ galaxies from low to high redshift:
 - The emulator is accurate to ~0.02–0.05 mag and will be replaced by a retrained one before
   production; fits made with different emulators are not comparable.
 - Never fit sources with `use_phot = 0`.
+- Running at scale (§5) was run twice on Blanca at 100 elements (2026-12-07), the second time
+  with production-length fits. Not yet shown there: runs lasting hours with ~95 elements at
+  once, packed files of hundreds of MB, and restarts after kills (the restart test is still to
+  come).

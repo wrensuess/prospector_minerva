@@ -24,7 +24,29 @@ crashed or half-written process can leave, and the bookkeeping the job script re
  7. exit codes 0 / 10 / 11 / 12 / 13 (none is Python's own 1 or 2); BAD_INPUT alone gives 0;
     a malformed task-list line is reported with its line number;
  8. --results-root: a run outside <root>/results;
- 9. one directory listing per results directory per invocation (the scan is linear).
+ 9. one directory listing per results directory per invocation (the scan is linear);
+10. the shard file (shards.py): appends read back byte for byte; `tar` reads it; a pack killed
+    mid-write or before its index rename commits nothing and is cut off; a zero-filled member is
+    caught by crc32; a cut-short tar loses only the fits beyond its end; a lost or truncated
+    index is rebuilt from the tar;
+11. by hand: fits in shards and in the per-file layout of older runs together; read-only (also
+    with --verify, --list);
+12. in a job (--local): prepare, PACK, pack (fits whose task has not ended are left), a second
+    packer waits and gives up, a requeue between two packs (packed fits not redone, nothing
+    charged), failures written to the shared .state and the node-local mirror, older per-file
+    results counted as done;
+13. spectra drains: every queued galaxy done once with at most --slots computing; the final
+    drains wait for the pass's fits; a drain without a slot takes nothing; a SpecModel setup
+    failure starts no galaxy;
+14. the status by hand of a 230,000-fit run in 1,150 shards takes seconds.
+15. shard robustness: a lasting read error stops repair and rebuild with nothing dropped or cut;
+    a passing one is retried; rebuild finds the fits after a zeroed block; a re-packed fit whose
+    newer copy is damaged keeps its older copy; a tar cut inside a log's padding is never cut
+    into a kept member; append refuses with its index missing, or when another writer changed
+    the shard;
+16. in a job: a pack after another job wrote the shard is refused (exit 16) and the next run packs;
+    prepare stops on a shard it cannot read (exit 17) and refuses overlapping shards (exit 18);
+    an element's lines of a 720,000-line list read in milliseconds; a drain stops at its end time.
 
     python test_pipeline_status.py
 Ends RESULT: PASS or RESULT: FAIL.
@@ -236,7 +258,7 @@ rc, out = run(root, "--write", os.path.join(root, "ro"), "--stage", "fits")
 after = snapshot(root)
 new = set(after) - set(before)
 check("2a status without --clean changes no file (only the work lists it was asked to write)",
-      all(after.get(k) == v for k, v in before.items()) and new <= {"ro.fit", "ro.post"}, sorted(new))
+      all(after.get(k) == v for k, v in before.items()) and new <= {"ro.fit", "ro.post", "ro.spec"}, sorted(new))
 open(os.path.join(root, "none.txt"), "w").close()
 rc, out = run(root, "--record-failures", "fits", os.path.join(root, "none.txt"))
 check("2b --record-failures leaves temporary files alone", all(os.path.exists(f) for f in stale))
@@ -420,7 +442,664 @@ finally:
     os.scandir = orig
 check("9 one listing of the results directory for all fits", calls.count(res) == 1, f"{len(calls)} scandir calls")
 
-for d in (root, broot, sroot, sroot2, rr):
+# 10-14: shards (one results file per array element, shards.py) --------------------------------
+import io                                                          # noqa: E402
+import signal                                                      # noqa: E402
+import tarfile                                                     # noqa: E402
+import threading                                                   # noqa: E402
+import time                                                        # noqa: E402
+
+import shards as SH                                                # noqa: E402
+
+sh_root = tempfile.mkdtemp()
+
+
+def fit_files(d, i, spectra=True, prior="mass"):
+    """A finished fit's files in folder d: json, _post.h5, log, _draws.npz."""
+    os.makedirs(d, exist_ok=True)
+    st = os.path.join(d, f"{i}_{prior}_seed0")
+    make_json(st, status="ok")
+    make_post(st, spectra=spectra)
+    open(st + ".log", "w").write(f"log of {i}\n")
+    np.savez(st + "_draws.npz", draws=np.ones((10, 3), np.float32))
+    return st
+
+
+def fit_entry(st, prior="mass", spectra=True):
+    b = os.path.basename(st)
+    return (b, {"state": "DONE", "spectra": spectra, "prior": prior, "logZ": 1.0},
+            [(suf, st + suf) for suf in (".json", ".log", "_draws.npz", "_post.h5")])
+
+
+def in_child(fn):
+    """Run fn in a forked child that dies abruptly inside it (os._exit, no cleanup): a SIGKILL."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            fn()
+        finally:
+            os._exit(9)
+    return os.waitpid(pid, 0)[1]
+
+
+def validate(stem, prior, mem):
+    return PS.validate_members(mem, os.path.join(sh_root, "vtmp"))
+
+
+# 10. the shard file itself
+src = os.path.join(sh_root, "src")
+stems = [fit_files(src, i) for i in range(1, 7)]
+sd = os.path.join(sh_root, "results", "s", "shards")
+os.makedirs(sd)
+tarp, idxp = SH.paths(sd, SH.shard_name(1, 6))
+idx, st = SH.append(tarp, idxp, [fit_entry(x) for x in stems[:2]], job="j_0")
+idx, st = SH.append(tarp, idxp, [fit_entry(stems[2])], extras=[("spectra_logs/j_0/a.log", stems[0] + ".log")], job="j_0")
+back = all(SH.read_member(tarp, idx["fits"][os.path.basename(x)]["m"][suf]) == open(x + suf, "rb").read()
+           for x in stems[:3] for suf in (".json", "_post.h5", ".log", "_draws.npz"))
+check("10a two appends: every member reads back byte for byte with its crc32", back and idx["appends"] == 2)
+check("10b tar length = committed length + tar's end marker; timings reported",
+      os.path.getsize(tarp) == idx["length"] + 1024 and all(k in st for k in ("write_s", "fsync_s", "index_s")))
+with tarfile.open(tarp) as tf:
+    names = tf.getnames()
+    tf.extractall(os.path.join(sh_root, "x"), filter="data") if hasattr(tarfile, "data_filter") \
+        else tf.extractall(os.path.join(sh_root, "x"))
+check("10c a plain tar: `tar -x` gives the per-file layout <PRIOR>/<stem><suffix>",
+      "mass/1_mass_seed0_post.h5" in names and os.path.exists(os.path.join(sh_root, "x", "mass", "3_mass_seed0.json")),
+      names[:3])
+tar_ok = subprocess.run(["tar", "-tf", tarp], capture_output=True, text=True)
+check("10d the system's tar lists it", tar_ok.returncode == 0 and "mass/3_mass_seed0_draws.npz" in tar_ok.stdout,
+      tar_ok.stderr[:100])
+
+# killed half way through writing an append
+L0, idx0 = idx["length"], json.load(open(idxp))
+
+
+def die_mid_write():
+    real = SH._write_all
+
+    def half(fd, buf):
+        real(fd, bytes(buf)[:len(buf) // 2])
+        os._exit(9)
+    SH._write_all = half
+    SH.append(tarp, idxp, [fit_entry(stems[3])])
+
+
+in_child(die_mid_write)
+check("10e a pack killed mid-write: the index still names only the committed fits; junk after the length",
+      json.load(open(idxp)) == idx0 and os.path.getsize(tarp) != L0 + 1024)
+idx, notes = SH.repair(tarp, idxp, out=lambda *a: None)
+check("10f repair cuts a killed append off (and says so); nothing committed is lost",
+      os.path.getsize(tarp) == L0 + 1024 and len(idx["fits"]) == 3 and any("killed append" in n for n in notes), notes)
+
+
+# killed after the fsync, before the index rename (temporary index left)
+def die_before_rename():
+    real = SH.write_atomic
+
+    def half(path, data):
+        open(f"{path}.tmp.{os.getpid()}", "wb").write(data[:len(data) // 2])
+        os._exit(9)
+    SH.write_atomic = half
+    SH.append(tarp, idxp, [fit_entry(stems[3])])
+
+
+in_child(die_before_rename)
+tmp_left = [n for n in os.listdir(sd) if ".tmp." in n]
+check("10g a pack killed before its index rename: old index, a temporary index left",
+      len(json.load(open(idxp))["fits"]) == 3 and tmp_left, tmp_left)
+idx, st = SH.append(tarp, idxp, [fit_entry(stems[3])])            # the next append without a repair
+check("10h the next append cuts the junk itself and commits", len(idx["fits"]) == 4
+      and os.path.getsize(tarp) == idx["length"] + 1024)
+idx, notes = SH.repair(tarp, idxp, out=lambda *a: None)
+check("10i repair removes the temporary index", not [n for n in os.listdir(sd) if ".tmp." in n], notes)
+
+# a member zero-filled inside the tar (the tar still opens): crc32
+e2 = idx["fits"]["2_mass_seed0"]["m"]["_post.h5"]
+with open(tarp, "r+b") as fh:
+    fh.seek(e2[0] + e2[1] // 2)
+    fh.write(b"\0" * (e2[1] - e2[1] // 2))
+try:
+    SH.read_member(tarp, e2)
+    caught = False
+except SH.ShardError as e:
+    caught = "crc32" in str(e)
+with tarfile.open(tarp) as tf:
+    opens = len(tf.getnames()) > 0
+check("10j a zero-filled member: the tar still opens, read_member's crc32 check catches it", caught and opens)
+
+# by-hand status with --verify reports it; without, not (fast path reads only the indexes)
+open(os.path.join(sh_root, "t6.txt"), "w").write("".join(f"cat.fits {i} mass 0\n" for i in range(1, 7)))
+rc, out = run(sh_root, "--verify", "--spectra", "1", run="s", tasks="t6.txt")
+check("10k by hand --verify: the damaged fit is not counted and the shard reported DAMAGED",
+      "DONE 3" in out and "DAMAGED shard" in out and "crc32" in out, out.splitlines()[0])
+idx, notes = SH.repair(tarp, idxp, out=lambda *a: None)
+check("10l repair drops the damaged fit (it is redone), keeps the others", sorted(idx["fits"]) ==
+      ["1_mass_seed0", "3_mass_seed0", "4_mass_seed0"] and any("crc32" in n for n in notes), notes)
+
+# cut short (a shard file truncated, e.g. a copy interrupted), then repaired
+idx, _ = SH.append(tarp, idxp, [fit_entry(stems[4])])
+e5 = idx["fits"]["5_mass_seed0"]["m"]["_post.h5"]
+with open(tarp, "r+b") as fh:
+    fh.truncate(e5[0] + 100)
+rc, out = run(sh_root, run="s", tasks="t6.txt")
+check("10m by hand: a cut-short tar is reported, the fits beyond its end not counted",
+      "DONE 3" in out and "tar shorter than its index" in out, out.splitlines()[0])
+idx, notes = SH.repair(tarp, idxp, out=lambda *a: None)
+check("10n repair: fits beyond the end dropped, length fixed, the next append works",
+      "5_mass_seed0" not in idx["fits"] and len(idx["fits"]) == 3
+      and os.path.getsize(tarp) == idx["length"] + 1024, notes)
+idx, _ = SH.append(tarp, idxp, [fit_entry(stems[4])])
+check("10o ... and every member of every fit still verifies", all(SH.read_member(tarp, r) for e in idx["fits"].values()
+                                                                for r in e["m"].values()))
+
+# index lost: rebuilt from the tar, every fit re-validated
+os.remove(idxp)
+idx, notes = SH.repair(tarp, idxp, validate=validate, out=lambda *a: None)
+check("10p index missing: rebuilt from the tar (each fit re-validated)", sorted(idx["fits"]) ==
+      ["1_mass_seed0", "3_mass_seed0", "4_mass_seed0", "5_mass_seed0"] and any("rebuilt" in n for n in notes),
+      sorted(idx["fits"]))
+open(idxp, "w").write('{"format": "nss-shard 1", "fits": {"1_mass')
+idx, notes = SH.repair(tarp, idxp, validate=validate, out=lambda *a: None)
+check("10q index truncated: reported unreadable, rebuilt", len(idx["fits"]) == 4
+      and any("unreadable" in n for n in notes), notes)
+
+# 11. by hand: shards and the per-file layout of older runs together; read-only
+mixed = os.path.join(sh_root, "results", "m")
+md = os.path.join(mixed, "shards")
+os.makedirs(md)
+mst = [fit_files(os.path.join(sh_root, "msrc"), i) for i in range(1, 5)]
+SH.append(*SH.paths(md, SH.shard_name(1, 4)), [fit_entry(x) for x in mst[:2]])
+old_dir = os.path.join(mixed, "mass")
+for x in mst[2:]:
+    for suf in (".json", "_post.h5"):
+        os.makedirs(old_dir, exist_ok=True)
+        shutil.copy(x + suf, os.path.join(old_dir, os.path.basename(x) + suf))
+open(os.path.join(sh_root, "t4.txt"), "w").write("".join(f"cat.fits {i} mass 0\n" for i in range(1, 6)))
+before = {f: (os.path.getsize(f), os.path.getmtime(f)) for f in glob.glob(os.path.join(mixed, "**"), recursive=True)}
+rc, out = run(sh_root, "--list", run="m", tasks="t4.txt")
+rc2, out2 = run(sh_root, "--verify", run="m", tasks="t4.txt")
+after = {f: (os.path.getsize(f), os.path.getmtime(f)) for f in glob.glob(os.path.join(mixed, "**"), recursive=True)}
+check("11a by hand: 2 fits from the shard + 2 from the old per-file layout DONE, 1 FIT; exit 10",
+      rc == 10 and "DONE 4, FIT 1" in out and "2 of them in 1 shard(s)" in out, out.splitlines()[-1][:120])
+check("11b by hand (also --verify, --list) changes nothing in the run folder", before == after and rc2 == 10)
+check("11c no work lists, no .state, no lock written by hand",
+      not any(".state" in f or f.endswith((".fit", ".post", ".spec")) for f in after))
+
+# 12. in a job: prepare, PACK, pack, busy fits, a requeue between two packs
+jr = os.path.join(sh_root, "jobroot")
+os.makedirs(jr)
+open(os.path.join(jr, "t5.txt"), "w").write("".join(f"cat.fits {i} mass 0\n" for i in range(1, 6)))
+
+
+def jrun(local, *args):
+    return run(jr, "--first", "1", "--last", "5", "--spectra", "0", "--local", local, "--job-ref", "9_0",
+               *args, run="j", tasks="t5.txt")
+
+
+L1 = os.path.join(sh_root, "node", "r0")
+os.makedirs(L1)
+rc, out = jrun(L1, "--prepare")
+check("12a prepare on an empty element: exit 0, index copied to local disk", rc == 0
+      and os.path.exists(os.path.join(L1, "index.json")), out.strip()[:120])
+for i in (1, 2, 3):
+    fit_files(os.path.join(L1, "res", "mass"), i, spectra=False)
+pd = os.path.join(L1, "work", "r0_p1")
+os.makedirs(pd)
+open(os.path.join(L1, "current_pass"), "w").write(pd + "\n")
+open(os.path.join(pd, "w.fit"), "w").write("".join(f"cat.fits {i} mass 0\n" for i in range(1, 6)))
+for i in (1, 2):
+    open(os.path.join(pd, f"{i}_mass_seed0.rc"), "w").write("0\n")      # 3: files there, task not ended
+rc, out = jrun(L1)
+check("12b job status: finished on local disk but not packed is PACK (work left, exit 10)",
+      rc == 10 and "PACK 3" in out and "DONE 0" in out, out.splitlines()[0][:110])
+rc, out = jrun(L1, "--pack")
+idx = SH.read_index(SH.paths(os.path.join(jr, "results", "j", "shards"), SH.shard_name(1, 5))[1])
+check("12c pack: the 2 ended fits packed; the one whose task has not ended is left for later",
+      rc == 0 and sorted(idx["fits"]) == ["1_mass_seed0", "2_mass_seed0"], out.strip()[:150])
+check("12d pack prints its read / write / fsync / index times", "fsync" in out and "index" in out)
+rc, out = jrun(L1)
+check("12e job status after the pack: DONE 2 (from the local index copy), PACK 1",
+      "DONE 2" in out and "PACK 1" in out, out.splitlines()[0][:110])
+rcb, outb = run(jr, "--spectra", "0", run="j", tasks="t5.txt")
+check("12f by hand meanwhile: DONE 2 from the shard, the rest FIT", "DONE 2, FIT 3" in outb, outb.splitlines()[0][:110])
+# requeue between two packs: fit 3 finished but not packed, fit 4 killed mid-run (no exit code)
+open(os.path.join(pd, "3_mass_seed0.rc"), "w").write("0\n")
+open(os.path.join(pd, "4_mass_seed0.log"), "w").write("killed\n")
+L2 = os.path.join(sh_root, "node", "r1")                            # the next run: maybe another node
+os.makedirs(L2)
+rc, out = jrun(L2, "--prepare")
+rc, out = jrun(L2, "--write", os.path.join(L2, "w"), "--stage", "fits", "--clean")
+todo = [l.split()[1] for l in open(os.path.join(L2, "w.fit"))]
+check("12g requeued between two packs: the packed fits are not redone, the unpacked and killed ones are",
+      todo == ["3", "4", "5"] and "DONE 2" in out, f"to fit {todo}")
+rc, out = jrun(L2, "--record-failures", "fits", os.path.join(L2, "w.fit"), "--rc-dir", os.path.join(L2, "nope"))
+check("12h ... and no failure is charged for them (no exit code in the new run)", "0 fits failure(s) recorded" in out,
+      out.strip().splitlines()[-1])
+# a real failure in job mode: recorded on the shared filesystem and in the local mirror
+pd2 = os.path.join(L2, "work", "r1_p1")
+os.makedirs(pd2)
+open(os.path.join(pd2, "5_mass_seed0.rc"), "w").write("1\n")
+open(os.path.join(L2, "w5.fit"), "w").write("cat.fits 5 mass 0\n")
+rc, out = jrun(L2, "--record-failures", "fits", os.path.join(L2, "w5.fit"), "--rc-dir", pd2)
+shared_f = os.path.join(jr, "results", "j", ".state", "5_mass_seed0.json")
+check("12i job mode: a failure is written to .state on the shared filesystem and to the local mirror",
+      os.path.exists(shared_f) and os.path.exists(os.path.join(L2, "state", "5_mass_seed0.json"))
+      and json.load(open(shared_f)).get("fits") == 1, out.strip().splitlines()[-1])
+L3 = os.path.join(sh_root, "node", "r2")
+os.makedirs(L3)
+jrun(L3, "--prepare")
+check("12j prepare mirrors failure counts onto the next run's local disk",
+      json.load(open(os.path.join(L3, "state", "5_mass_seed0.json"))).get("fits") == 1)
+# old per-file results count as done in a job (elsewhere), BAD_INPUT too
+os.makedirs(os.path.join(jr, "results", "j", "mass"), exist_ok=True)
+x5 = fit_files(os.path.join(jr, "results", "j", "mass"), 5, spectra=False)
+L4 = os.path.join(sh_root, "node", "r3")
+os.makedirs(L4)
+rcp, outp = jrun(L4, "--prepare")
+rc, out = jrun(L4)
+check("12k prepare: a fit finished in an older run's per-file folder counts as done (not refitted)",
+      "DONE 3" in out and "1 finished elsewhere" in outp, out.splitlines()[0][:110])
+# two packers at once: the second waits, then finds nothing new
+for i in (3, 4):
+    fit_files(os.path.join(L4, "res", "mass"), i, spectra=False)
+import fcntl                                                         # noqa: E402
+lk = open(os.path.join(L4, "pack.lock"), "w")
+fcntl.flock(lk, fcntl.LOCK_EX)
+rc, out = jrun(L4, "--pack", "--lock-wait", "1")
+fcntl.flock(lk, fcntl.LOCK_UN)
+check("12l a second packer while one runs: skipped after --lock-wait (exit 15), nothing written",
+      rc == PS.EXIT_PACK_BUSY and "skipped" in out, f"exit {rc}")
+rc, out = jrun(L4, "--pack")
+rc, out = run(jr, "--spectra", "0", run="j", tasks="t5.txt")
+check("12m then packed: by hand DONE 5 (4 in the shard, 1 in the old per-file layout)", "DONE 5" in out and rc == 0,
+      out.splitlines()[0][:110])
+
+# 13. spectra drains: queue claims, slots, waiting for the pass's fits
+import spectra_nss as SPN                                          # noqa: E402
+SPN.POLL_S = 0.05
+qd = os.path.join(sh_root, "q")
+os.makedirs(qd)
+for i in range(12):
+    open(os.path.join(qd, f"g{i:02d}"), "w").write(f"/x/g{i:02d}_post.h5\n")
+done, active, peak = [], [0], [0]
+lkk = threading.Lock()
+
+
+def fake_process(sp, path, redo=False, priors=None):
+    with lkk:
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+    time.sleep(0.05)
+    with lkk:
+        active[0] -= 1
+        done.append(path)
+    return "done"
+
+
+class A:
+    def __init__(self, **k):
+        self.queue, self.claimed, self.slots, self.wait_pass, self.progress = qd, None, 2, None, None
+        self.redo, self.priors = False, None
+        self.__dict__.update(k)
+
+
+SPN.fit_fixed = lambda path, priors=None: {}
+ths = [threading.Thread(target=SPN.drain, args=(A(claimed=os.path.join(sh_root, f"c{k}"),
+                                                  progress=os.path.join(sh_root, f"p{k}")),),
+                        kwargs=dict(process_fn=fake_process, make_model=lambda f: object())) for k in range(5)]
+for t in ths:
+    t.start()
+for t in ths:
+    t.join()
+claimed = sum((open(os.path.join(sh_root, f"c{k}")).read().split() for k in range(5)
+               if os.path.exists(os.path.join(sh_root, f"c{k}"))), [])
+check("13a 5 drains, 2 slots: every galaxy done exactly once, at most 2 computing at once",
+      sorted(done) == sorted(f"/x/g{i:02d}_post.h5" for i in range(12)) and peak[0] <= 2
+      and sorted(claimed) == sorted(done), f"{len(done)} done, peak {peak[0]}")
+# --wait-pass: an empty queue is waited on while a fit of the pass runs
+pdw = os.path.join(sh_root, "pw")
+os.makedirs(pdw)
+open(os.path.join(pdw, "w.fit"), "w").write("cat.fits 77 mass 0\n")
+done.clear()
+t = threading.Thread(target=SPN.drain, args=(A(wait_pass=pdw),),
+                     kwargs=dict(process_fn=fake_process, make_model=lambda f: object()))
+t.start()
+time.sleep(0.4)
+waiting = t.is_alive()
+open(os.path.join(qd, "g77"), "w").write("/x/g77_post.h5\n")
+open(os.path.join(pdw, "77_mass_seed0.rc"), "w").write("0\n")
+t.join(5)
+check("13b a final drain waits while the pass's fits run, takes the late galaxy, then ends",
+      waiting and not t.is_alive() and done == ["/x/g77_post.h5"])
+# a drain with no free slot leaves the queue to the next one (no --wait-pass)
+for i in range(3):
+    open(os.path.join(qd, f"h{i}"), "w").write(f"/x/h{i}_post.h5\n")
+held = [SPN._take_slot(qd, 2), SPN._take_slot(qd, 2)]
+done.clear()
+SPN.drain(A(), process_fn=fake_process, make_model=lambda f: object())
+check("13c all slots busy: a drain takes nothing and ends", not done and len(os.listdir(qd)) - 2 == 3)
+for h in held:
+    h.close()
+# a model that cannot be built: the claimed galaxy is not marked started (no failure charged)
+SPN.fit_fixed = lambda path, priors=None: (_ for _ in ()).throw(RuntimeError("no prior"))
+prog = os.path.join(sh_root, "prog_fail")
+try:
+    SPN.drain(A(progress=prog), process_fn=fake_process, make_model=lambda f: object())
+    raised = False
+except RuntimeError:
+    raised = True
+check("13d SpecModel setup fails: the drain dies before starting any galaxy (nothing in --progress)",
+      raised and not os.path.exists(prog))
+
+# 14. by-hand status of a 230k-fit run (1150 shards of 200) in seconds
+big = os.path.join(sh_root, "results", "big", "shards")
+os.makedirs(big)
+N_EL, CH = 1150, 200
+lines = []
+t_gen = time.time()
+for e in range(N_EL):
+    a0, a1 = e * CH + 1, e * CH + CH
+    name = SH.shard_name(a0, a1)
+    ix = SH.new_index(name)
+    off = 512
+    for k in range(a0, a1 + 1):
+        stem = f"{k}_mass_seed0"
+        ix["fits"][stem] = {"state": "DONE", "spectra": True, "prior": "mass", "logZ": -10.0, "job": "1_0",
+                            "packed_utc": "2026-12-07T00:00:00Z",
+                            "m": {s: [off + 2048 * j, 1000, 12345] for j, s in enumerate((".json", ".log", "_draws.npz", "_post.h5"))}}
+        off += 8192
+    ix["length"] = off
+    tp, ip = SH.paths(big, name)
+    open(ip, "wb").write(SH.index_bytes(ix))
+    with open(tp, "wb") as fh:
+        fh.truncate(off + 1024)                                    # sparse: the size is what is checked
+    lines += [f"c.fits {k} mass 0\n" for k in range(a0, a1 + 1)]
+open(os.path.join(sh_root, "tbig.txt"), "w").writelines(lines)
+t0 = time.time()
+rc, out = run(sh_root, run="big", tasks="tbig.txt")
+dt = time.time() - t0
+check(f"14 by hand on 230,000 fits in 1,150 shards: all DONE in {dt:.1f} s (must be < 15 s)",
+      rc == 0 and f"DONE {N_EL * CH}" in out and dt < 15, out.splitlines()[0][:100])
+
+# 15. shard robustness: read errors, zeroed blocks, re-packed fits, concurrent writers ------------
+import errno                                                       # noqa: E402
+
+SH.READ_WAITS = (0, 0)                                             # retries without the waits
+r15 = os.path.join(sh_root, "r15")
+
+
+def attempt(name, fn):
+    """A check whose code may raise (it then fails, with the error)."""
+    try:
+        ok, detail = fn()
+    except Exception as e:                                         # noqa: BLE001
+        ok, detail = False, f"raised {e!r}"[:200]
+    check(name, ok, detail)
+
+
+def shard15(tag, n=6, spectra=True):
+    """A fresh shard of n fits, one append per fit; returns (tar, index, stems)."""
+    d = os.path.join(r15, tag)
+    os.makedirs(os.path.join(d, "shards"))
+    st = [fit_files(os.path.join(d, "src"), i, spectra=spectra) for i in range(1, n + 1)]
+    t, ip = SH.paths(os.path.join(d, "shards"), SH.shard_name(1, n))
+    for x in st:
+        SH.append(t, ip, [fit_entry(x, spectra=spectra)], job="j_0")
+    return t, ip, st
+
+
+class EIO:
+    """A file object whose reads fail with EIO from read number `start` on, for `count` reads."""
+    n = 0
+
+    def __init__(self, f, start, count):
+        self.f, self.start, self.count = f, start, count
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+    def __getattr__(self, k):
+        return getattr(self.f, k)
+
+    def read(self, *a):
+        EIO.n += 1
+        if self.start <= EIO.n < self.start + self.count:
+            raise OSError(errno.EIO, "Input/output error")
+        return self.f.read(*a)
+
+
+def flaky_open(path, start, count=10 ** 9):
+    real = open
+    EIO.n = 0
+    SH.open = lambda p, m="r", *a, **k: EIO(real(p, m, *a, **k), start, count) if p == path else real(p, m, *a, **k)
+
+
+def unflaky():
+    if "open" in SH.__dict__:
+        del SH.open
+
+
+def t15a():
+    t, ip, st = shard15("a")
+    size0, idx0 = os.path.getsize(t), open(ip, "rb").read()
+    flaky_open(t, 9)                                               # every read from the 3rd fit on
+    try:
+        SH.repair(t, ip, out=lambda *a: None)
+        raised = "no error"
+    except getattr(SH, "ShardIOError", ()) as e:
+        raised = "ShardIOError"
+    finally:
+        unflaky()
+    return (raised == "ShardIOError" and os.path.getsize(t) == size0 and open(ip, "rb").read() == idx0,
+            f"{raised}; size {'kept' if os.path.getsize(t) == size0 else 'CHANGED'}, "
+            f"{len(json.load(open(ip))['fits'])} of 6 fits in the index")
+
+
+attempt("15a repair under a lasting read error (EIO): stops (ShardIOError), drops and cuts nothing", t15a)
+
+
+def t15b():
+    t, ip, st = shard15("b")
+    size0 = os.path.getsize(t)
+    flaky_open(t, 5, count=2)                                      # two failed reads, then fine
+    try:
+        idx, notes = SH.repair(t, ip, out=lambda *a: None)
+    finally:
+        unflaky()
+    return len(idx["fits"]) == 6 and os.path.getsize(t) == size0 and not notes, f"{len(idx['fits'])} fits, notes {notes}"
+
+
+attempt("15b a passing read error is retried: all 6 fits kept, nothing changed", t15b)
+
+
+def t15c():
+    t, ip, st = shard15("c")
+    e2 = json.load(open(ip))["fits"]["2_mass_seed0"]["m"][".json"]
+    with open(t, "r+b") as fh:                                     # fit 2's first header zeroed
+        fh.seek(e2[0] - 512)
+        fh.write(b"\0" * 512)
+    size0 = os.path.getsize(t)
+    os.remove(ip)
+    idx, notes = SH.repair(t, ip, validate=validate, out=lambda *a: None)
+    want = ["1_mass_seed0", "3_mass_seed0", "4_mass_seed0", "5_mass_seed0", "6_mass_seed0"]
+    return sorted(idx["fits"]) == want and os.path.getsize(t) == size0, \
+        f"{sorted(idx['fits'])}; size {os.path.getsize(t)} of {size0}"
+
+
+attempt("15c rebuild past a zeroed block mid-tar: the fits after it are found, nothing cut", t15c)
+
+
+def t15d():
+    t, ip, st = shard15("d")
+    size0 = os.path.getsize(t)
+    os.remove(ip)
+    flaky_open(t, 3)
+    try:
+        SH.repair(t, ip, validate=validate, out=lambda *a: None)
+        raised = "no error"
+    except getattr(SH, "ShardIOError", ()):
+        raised = "ShardIOError"
+    finally:
+        unflaky()
+    return raised == "ShardIOError" and os.path.getsize(t) == size0 and not os.path.exists(ip), \
+        f"{raised}; size {'kept' if os.path.getsize(t) == size0 else 'CHANGED'}"
+
+
+attempt("15d rebuild under a read error: stops (ShardIOError), the tar untouched, no index written", t15d)
+
+
+def t15e():
+    t, ip, st = shard15("e", n=3, spectra=False)
+    old = json.load(open(ip))["fits"]["2_mass_seed0"]["m"]
+    make_post(st[1], spectra=True)                                 # fit 2 gets its spectra: re-packed
+    SH.append(t, ip, [fit_entry(st[1], spectra=True)], job="j_0")
+    new = json.load(open(ip))["fits"]["2_mass_seed0"]["m"]["_post.h5"]
+    with open(t, "r+b") as fh:                                     # the newer copy damaged
+        fh.seek(new[0] + 10)
+        fh.write(b"\xff" * 64)
+    idx, notes = SH.repair(t, ip, out=lambda *a: None)
+    e = idx["fits"].get("2_mass_seed0")
+    return e is not None and e["m"] == old and all(SH.read_member(t, r) for r in e["m"].values()), \
+        ("kept, older entry" if e is not None and e["m"] == old else "dropped" if e is None else "kept, damaged entry") + f"; {notes}"
+
+
+attempt("15e a re-packed fit whose newer copy fails crc32: the older intact copy is kept", t15e)
+
+
+def t15f():
+    t, ip, st = shard15("f", n=2)
+    lg = os.path.join(r15, "f", "drain.log")
+    open(lg, "w").write("x" * 700)                                  # 700 B: not a whole block
+    idx, _ = SH.append(t, ip, [], extras=[("spectra_logs/j_0/d.log", lg)], job="j_0")
+    o, n, c = idx["extra"]["spectra_logs/j_0/d.log"]
+    with open(t, "r+b") as fh:                                     # cut inside the log's padding
+        fh.truncate(o + n + 10)
+    idx, notes = SH.repair(t, ip, out=lambda *a: None)
+    size = os.path.getsize(t)
+    kept = [r for e in idx["fits"].values() for r in e["m"].values()] + list(idx["extra"].values())
+    ok = all(r[0] + r[1] <= size - 1024 for r in kept) and all(SH.read_member(t, r) for r in kept) \
+        and len(idx["fits"]) == 2
+    return ok, f"{len(idx['fits'])} fits, extras {list(idx['extra'])}, length {idx['length']}, size {size}"
+
+
+attempt("15f a tar cut inside a log member's padding: repair never cuts into a member it keeps", t15f)
+
+
+def t15g():
+    t, ip, st = shard15("g", n=3)
+    size0 = os.path.getsize(t)
+    os.remove(ip)
+    try:
+        SH.append(t, ip, [fit_entry(st[0])], job="j_0")
+        what = "appended"
+    except SH.ShardError:
+        what = "refused"
+    return what == "refused" and os.path.getsize(t) == size0, f"{what}; size {os.path.getsize(t)} of {size0}"
+
+
+attempt("15g append with the index missing and a non-empty tar: refused, the tar untouched", t15g)
+
+
+def t15h():
+    t, ip, st = shard15("h", n=3)
+    size0, idx0 = os.path.getsize(t), open(ip, "rb").read()
+    stale = SH.committed(json.load(open(ip)))
+    stale = [stale[0] - 1, stale[1]]                               # another job has appended since
+    try:
+        SH.append(t, ip, [fit_entry(st[0])], job="j_0", expect=stale)
+        what = "appended"
+    except getattr(SH, "ShardConflict", ()):
+        what = "refused"
+    return what == "refused" and os.path.getsize(t) == size0 and open(ip, "rb").read() == idx0, what
+
+
+attempt("15h append when the shard changed since this element's copy: refused, nothing written", t15h)
+
+# 16. in a job: a pack refused after another writer, prepare under read errors and overlapping
+#     shards, a 720,000-line task list, a drain's end time
+r16 = os.path.join(sh_root, "r16")
+os.makedirs(r16)
+open(os.path.join(r16, "t5.txt"), "w").write("".join(f"cat.fits {i} mass 0\n" for i in range(1, 6)))
+
+
+def krun(local, *args, first="1", last="5"):
+    return run(r16, "--first", first, "--last", last, "--spectra", "0", "--local", local, "--job-ref", "9_0",
+               *args, run="k", tasks="t5.txt")
+
+
+K1 = os.path.join(r16, "node1")
+os.makedirs(K1)
+krun(K1, "--prepare")
+fit_files(os.path.join(K1, "res", "mass"), 1, spectra=False)
+ksd = os.path.join(r16, "results", "k", "shards")
+kt, ki = SH.paths(ksd, SH.shard_name(1, 5))
+SH.append(kt, ki, [fit_entry(fit_files(os.path.join(r16, "other"), 2, spectra=False), spectra=False)], job="8_0")
+k0 = (os.path.getsize(kt), open(ki, "rb").read())
+rc, out = krun(K1, "--pack")
+check("16a pack after another job wrote the shard: refused (exit 16), nothing written",
+      rc == getattr(PS, "EXIT_PACK_CONFLICT", -1) and (os.path.getsize(kt), open(ki, "rb").read()) == k0,
+      f"exit {rc}: {out.strip()[-120:]}")
+K2 = os.path.join(r16, "node2")                                    # the requeued run
+os.makedirs(K2)
+krun(K2, "--prepare")
+fit_files(os.path.join(K2, "res", "mass"), 1, spectra=False)
+rc, out = krun(K2, "--pack")
+check("16b ... the requeued run starts from the shard as it is and packs (both fits kept)", rc == 0
+      and sorted(json.load(open(ki))["fits"]) == ["1_mass_seed0", "2_mass_seed0"], f"exit {rc}")
+
+K3 = os.path.join(r16, "node3")
+os.makedirs(K3)
+k0 = (os.path.getsize(kt), open(ki, "rb").read())
+os.chmod(kt, 0)                                                    # every open of the tar fails
+t0 = time.time()
+rc, out = krun(K3, "--prepare")
+dt = time.time() - t0
+os.chmod(kt, 0o644)
+check(f"16c prepare when the shard cannot be read (retried, {dt:.0f} s): exit 17, shard untouched",
+      rc == getattr(PS, "EXIT_SHARED_IO", -1) and (os.path.getsize(kt), open(ki, "rb").read()) == k0,
+      f"exit {rc}: {out.strip()[-120:]}")
+open(os.path.join(ksd, SH.shard_name(4, 8) + ".idx.json"), "wb").write(SH.index_bytes(SH.new_index(SH.shard_name(4, 8))))
+K4 = os.path.join(r16, "node4")
+os.makedirs(K4)
+rc, out = krun(K4, "--prepare")
+os.remove(os.path.join(ksd, SH.shard_name(4, 8) + ".idx.json"))
+check("16d prepare when another shard of the run overlaps (CHUNK changed): refused (exit 18), nothing done",
+      rc == getattr(PS, "EXIT_OVERLAP", -1) and (os.path.getsize(kt), open(ki, "rb").read()) == k0,
+      f"exit {rc}: {out.strip()[-120:]}")
+
+big_tl = os.path.join(r16, "t720k.txt")
+with open(big_tl, "w") as fh:
+    fh.writelines(f"cat.fits {i} production 0\n" for i in range(720000))
+code = ("import sys, time, resource; sys.path.insert(0, %r); import pipeline_status as PS; "
+        "a = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss; t = time.time(); "
+        "r = PS.read_tasklist(%r, 1001, 1200); "
+        "print(len(r), time.time() - t, (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - a) / 2**20)") % (HERE, big_tl)
+p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+try:
+    nr, dt, dmb = p.stdout.split()
+    nr, dt, dmb = int(nr), float(dt), float(dmb) / (1 if sys.platform == "darwin" else 2 ** -10)
+except ValueError:
+    nr, dt, dmb = -1, 99, 99
+check(f"16e an element's 200 lines of a 720,000-line list: read in {dt * 1e3:.0f} ms, +{dmb:.1f} MB "
+      "(it stops at its last line and keeps none before its first)", nr == 200 and dt < 0.1 and dmb < 5, p.stderr[-200:])
+
+pdu = os.path.join(sh_root, "pu")
+os.makedirs(pdu)
+open(os.path.join(pdu, "w.fit"), "w").write("cat.fits 78 mass 0\n")   # a fit that never ends
+qu = os.path.join(sh_root, "qu")
+os.makedirs(qu)
+t0 = time.time()
+t = threading.Thread(target=SPN.drain, args=(A(queue=qu, wait_pass=pdu, wait_until=time.time() + 0.5),),
+                     kwargs=dict(process_fn=fake_process, make_model=lambda f: object()))
+t.start()
+t.join(5)
+check("16f a drain waiting for a pass's fits stops at its end time (--wait-until) even if they never end",
+      not t.is_alive() and time.time() - t0 < 2, f"{time.time() - t0:.1f} s")
+
+for d in (root, broot, sroot, sroot2, rr, sh_root):
     shutil.rmtree(d, ignore_errors=True)
 print(f"\nRESULT: {'PASS' if ok_all else 'FAIL'}")
 sys.exit(0 if ok_all else 1)
