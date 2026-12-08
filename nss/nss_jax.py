@@ -400,7 +400,7 @@ def build_parser():
     p.add_argument("--id", default=None, help="the galaxy's id (required)")
     p.add_argument("--out", default=None, help="output folder (default results)")
     p.add_argument("--tag", default=None, help="output name tag (default jax)")
-    # defaults = the production setting validated on Blanca (STATUS.md section 5)
+    # defaults = the production setting validated on Blanca (STATUS.md §2.1)
     p.add_argument("--n-live", type=int, default=1000)
     p.add_argument("--num-delete", type=int, default=100)
     p.add_argument("--num-inner-steps", type=int, default=None,

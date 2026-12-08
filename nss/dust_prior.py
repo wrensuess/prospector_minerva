@@ -25,8 +25,8 @@ History of the production setting (priors/production.toml):
   LOW-MASS NODE, ADOPTED 2026-11-16 (Wren), for the 10^6 mass floor: with the floor lowered from
   10^7, the trap came back at log M 6.1-6.7 with dust2 at the A_V 1 cap. Node at log M 7:
       A_V 0.5 at log M <= 7, linear to A_V 1 at 8, linear to dust2 4 (A_V 4.344) at 9.
-  Reweighting the weekend refits (STATUS.md section 6 item 6b): z_spec > 5.5 galaxies with most
-  weight at z < 1 17 -> 11, the 13 traps 0.71 -> 0.75 at z_spec, no low-z galaxy or dust48
+  Reweighting the weekend refits (STATUS.md §4, "Low-z dusty-dwarf trap"): z_spec > 5.5 galaxies
+  with most weight at z < 1 17 -> 11, the 13 traps 0.71 -> 0.75 at z_spec, no low-z galaxy or dust48
   non-trap moves; real low-z galaxies with right-z log M < 7.5 need dust2 <= 0.69 there (<= 0.39
   below log M 7).
 Since 2026-11-23 the width is given in mag (0.2172 = 1.086 x 0.2), so the dust2 width is

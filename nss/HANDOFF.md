@@ -39,13 +39,15 @@ queue workers" (Wren, 2026-12-08; branch `claude/nss-restart-test-workers-8de605
 `aebc1fc`, not committed) has ported the chaos monkey of 2026-12-07 to queue workers and passes
 its Mac rehearsals with fake and real fits; the one-fit-per-process version is kept for
 reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
-Next: Wren starts the restart test on Blanca (~1.75–2 h, 5 cores on CASA's own node);
+The restart test was started on Blanca by Wren on 2026-12-08 (~1.75–2 h, 5 cores on CASA's own
+node); its result is pending. Next:
 the S2+S3 thread builds the dropped-posterior fix (R8; the
 weighted resample Wren chose), then prepares its Blanca refit of the affected Z1 fits for her to
 start; the S5 thread wires the asynchronous slice chains into the
 fitter and runs them inside queue workers on Blanca; the M5 thread prepares the stage-2 refits
-with the five priors Wren chose, on the galaxy set she approved (STATUS §3.5), run once R8's fix
-is in; then
+with the five priors Wren chose, on the galaxy set she approved, with the random photometric
+sample (stage 3) in the same submission (STATUS §3.5), run once R8's fix is in; a new thread
+measures the seed noise on two-solution galaxies (STATUS §3.2); then
 the order of work in PRODUCTION_PLAN §6.
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
 `nss/`. Unreleased MINERVA photometry and MINERVA-specific results are NOT in this public
@@ -345,9 +347,9 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   2026-12-08, 21 × 20 with spectra, job 30186455, EPYC 9354): a fit 1.48 GB median, 1.77 max
   (1.68 max with one catalogue per job; the 1.77 is a worker that built a second engine for
   COSMOS), spectra up to 3.09 GB, job peak 30.1 and 31.9 GB of the 40; 40 GB stays.
-- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Next on Blanca:
-  the restart test on the merged code (~1.75–2 h, 5 cores on CASA's own node), ported to queue
-  workers by the restart-test thread (STATUS §3.3).
+- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Running on
+  Blanca since 2026-12-08: the restart test on the merged code (~1.75–2 h, 5 cores on CASA's own
+  node), ported to queue workers by the restart-test thread (STATUS §3.3).
 
 ## 9. Pitfalls already hit (don't rediscover)
 

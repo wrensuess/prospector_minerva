@@ -25,7 +25,7 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   test on queue workers"); wiring S5 into the fitter (S5 thread); the stage-2 photo-z refits,
   whose galaxy set Wren approved on 2026-12-08 (M5 thread). Details in §3.
 - **Open:** photo-z still trails eazy (10.3% outliers against 6.7%); seed noise on
-  two-solution galaxies has no owner; NSS reads high at z ≥ 9; the emulator is being retrained
+  two-solution galaxies is not yet measured (a new thread); NSS reads high at z ≥ 9; the emulator is being retrained
   by Joel; BB-only and MIRI band sets and a random sample are not yet validated; the
   production products and the run driver are not built. All in §3.
 
@@ -87,7 +87,7 @@ Tests on the three branches merged together (Mac, 2026-12-08, before the merge w
 | Interruptions on the preemptable queue | one per about 18–21 element-hours; about 0.9% of an element's core time | every task-list `.out` (88 interruptions) |
 
 Production estimates are planning numbers in PRODUCTION_PLAN §1, not yet rescaled for S2+S3
-or S5.
+or S5: Wren, 2026-12-08, wait until results with the new code are back from Blanca.
 
 ### 2.3 Convergence across seeds
 
@@ -212,8 +212,11 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   production seeds the weight on the correct solution ranged 0.47–0.70 and log Z by up to 0.6
   against a quoted 0.08. These fits dropped none of the posterior. One galaxy so far; 13 more
   galaxies flagged in the M5 refit are assumed to be seed noise, unchecked.
-- **Owner:** none. **Next:** measure how common it is; it bears on any single-seed check and
-  on the solution-weight criterion of Gate B (plan R4, R5). Private
+- **Owner:** thread "NSS seed noise on two-solution galaxies" (started 2026-12-08).
+  **Next:** measure how common it is, first from the fits that exist (the 21 × 20 convergence
+  runs, the Z1 fits), then with a seed-repeat run on Blanca that the thread prepares for Wren;
+  it bears on any single-seed check and on the solution-weight criterion of Gate B (plan R4,
+  R5). Private
   `benchmark/v45/m5/evidence/seed_repeats_cosmos2264892/`.
 
 ### 3.3 Restart test not passed on queue workers
@@ -231,8 +234,9 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
 - **Not exercised yet:** the time-limit signal and the watchdog on real Slurm.
 - **Owner:** thread "NSS restart test on queue workers".
-- **Next:** Wren starts the Blanca run (one element, 20 task lines, 5 cores on CASA's own
-  node, about 1.75–2 h); then the thread's commit and its merge. Plan O5, step 2.
+- **Next:** the Blanca run (one element, 20 task lines, 5 cores on CASA's own node, about
+  1.75–2 h) was started by Wren on 2026-12-08; then the check of its result, the thread's
+  commit and its merge. Plan O5, step 2.
 
 ### 3.4 S5 adopted but not wired in
 - **What:** asynchronous slice chains (`lockstep_strategy.async_strategy`) run the same
@@ -267,9 +271,18 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   spec-z sample but not the catalogue: total S/N < 20 is 58% of the catalogue and 6% of the
   set; log M < 8 is 64% against 17% (M5 thread). So stage 2 says little about faint, low-mass
   galaxies; that is stage 3's job.
+- **Stage 3, the random photometric sample (M5 thread's design, not checked by the
+  coordinator):** 1,611 `use_phot = 1` galaxies without a spec-z, 50 per cell of F444W × eazy
+  redshift, plus 100 with no F444W flux and 50 where eazy failed. Each carries a weight back
+  to the catalogue; weighted, the sample has the catalogue's medians (F444W 28.2, S/N 16,
+  log M 7.6) and its shares of S/N < 20 (59% against 58%) and log M < 8 (66% against 64%).
+  There is no truth: it measures how far each prior moves the answers for faint, low-mass
+  galaxies, against the seed-to-seed scatter. 8,375 fits (five priors at seed 0; production
+  at seed 1 on 320 galaxies), about 1.2k core-hours (estimate). Stages 2 and 3 together:
+  32,670 fits, about 4.6k core-hours, about 5.5–8 days of wall time at the Z1 run's pace
+  (estimate).
 - **Owner:** the M5 thread. **Next:** run stage 2 on the merged code with the fix of §3.1; Wren
-  starts it on Blanca. Not yet decided: whether stage 3, a random `use_phot = 1` sample of about
-  1,500 galaxies × 5 priors (about 1k core-hours, estimate), goes in the same submission. Then
+  starts it on Blanca, with stage 3 in the same submission (Wren, 2026-12-08). Then
   the damping-wing refits and the effect on mass posteriors. Plan Z3, Z4, M4.
 
 ### 3.6 NSS reads high at z ≥ 9

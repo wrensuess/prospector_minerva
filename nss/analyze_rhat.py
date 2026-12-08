@@ -10,7 +10,7 @@ Per parameter:
   bulk    R-hat of the rank-normalized draws: all draws of all fits ranked together, ranks
           mapped to normal scores. Insensitive to skew, heavy tails and prior edges.
   folded  the same for |theta - pooled median|: do the fits agree on the width/tails?
-  R-hat   max(bulk, folded). Accept < 1.01 (STATUS.md section 5); warn above 1.04
+  R-hat   max(bulk, folded). Accept < 1.01 (PRODUCTION_PLAN.md §3); warn above 1.04
           (scatter twice the accepted level: sqrt(1 + 0.28^2)).
 
 Redshift solutions: the main solution is zref +- 0.3 (1 + zref), zref = the pooled median

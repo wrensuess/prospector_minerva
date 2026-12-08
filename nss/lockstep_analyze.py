@@ -19,7 +19,7 @@ Per fit:
      the measured shares, for M = 1..8, against the async strategy.
 Expected one-core speed-up of a whole fit: sampling time is taken as proportional to the
 evaluations computed, plus a fixed part (prior start, compile, mass draws, postprocessing)
-worth 8.6 inner steps of 32 (STATUS section 4, "cost per fit proportional to k + 8.6",
+worth 8.6 inner steps of 32 (STATUS.md §2.3, cost per fit proportional to k + 8.6,
 measured on Blanca): speed-up = 1 / (f0 + (1 - f0) / r), f0 = 8.6 / 40.6.
 """
 import argparse

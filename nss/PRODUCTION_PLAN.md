@@ -10,12 +10,12 @@
   step 3's refits are judged; S5 wired into the fitter (the S5 thread); the stage-2 refits of
   step 3 (the M5 thread; galaxy set approved by Wren 2026-12-08; run once R8's fix is in);
   then the rest of §6.
-- **Waiting on Wren:** starting the restart test, R8's refit and the stage-2 refits on Blanca
-  once each is prepared; whether the random photometric sample (stage 3) goes in the same
-  submission as stage 2; S4's default; her look at M1's `show` output;
+- **Waiting on Wren:** the restart test's result (she started it on Blanca on 2026-12-08);
+  starting R8's refit and the stage-2 and stage-3 refits on Blanca once each is prepared;
+  S4's default; her look at M1's `show` output;
   sending the two notes to Joel (J1), or confirming they were sent.
 - **Waiting on others:** Joel's retrained emulator, needed at Gate A (D7), not by steps 2–5.
-- **No owner:** seed noise on two-solution galaxies (STATUS §3.2).
+- **New thread, 2026-12-08:** seed noise on two-solution galaxies (STATUS §3.2).
 - **Measurements** are in `STATUS.md`; each task row names the STATUS section.
 
 `STATUS.md`, `HANDOFF.md` and this plan are committed with every code commit. **Editing rule
@@ -62,7 +62,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
   not change between runs is not refit (D4, S7): 719,808 + 521,861 + 385,802.
 - **Cost (planning estimate):** at the weekend run's median of 8.2 min per fit over all allowed
   CPU types, ~220k core-hours; ~135k at the fast types' ~5 min. With S5's measured 1.65×, roughly
-  135k and 80k. Not yet rescaled for S2+S3 (STATUS §2.2).
+  135k and 80k. Not yet rescaled for S2+S3 (STATUS §2.2); see the decision of 2026-12-08 in §3.
 - **Throughput:** 2,000 preemptable cores per user (D6) = ~95 jobs of 21 cores (20 fits and the
   load balancer), ~14,000 fits per hour at 8.2 min: ~5 days of continuous full-cap running for
   1.63M fits, more with preemptions and queue waits. Not yet rescaled for S2+S3 or S5.
@@ -148,6 +148,9 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-08 | Wren | R8's fix is the weighted resample (chosen from four options; keeping all 10⁶ draws was ruled out at 2.1× the time and ~10 GB per fit). |
 | 2026-12-08 | Wren | Stage-2 priors: production; Leja+20 flat below 10⁹; Leja+20 flat below the knee; Leja+20 × galaxy counts; uniform log M; the set must span redshift. |
 | 2026-12-08 | Wren | Prospector-β proper is obtained by re-weighting the Leja+20 × galaxy counts fits, not refitted. |
+| 2026-12-08 | Wren | The random photometric sample (stage 3) goes in the same submission as the stage-2 refits. |
+| 2026-12-08 | Wren | The planning numbers of §1 are rescaled for S2+S3 and S5 only when results with the new code are back from Blanca. |
+| 2026-12-08 | Wren | Seed noise on two-solution galaxies goes to a new thread. |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
 galaxies and report by z bin; MIRI only in the MIRI run; never commit to Joel's or Emily's
@@ -242,8 +245,9 @@ the confirmation half. **Stage 2:** the five priors Wren chose (§3) on 4,362 ga
 the tuning half; 199 confirmation-half galaxies for the vetoes only), 24,295 fits, ~3.4k
 core-hours (estimate; from the M5 thread's report); Prospector-β by re-weighting, checked by the
 M5 thread. Wren approved the set on 2026-12-08, keeping the full tuning half rather than a set
-flat in redshift. Then a random photometric sample with faint low-z galaxies (stage 3, ~1,500
-galaxies × 5 priors, ~1k core-hours, estimate; not yet decided whether it runs with stage 2),
+flat in redshift. With it, a random photometric sample with faint low-z galaxies (stage 3,
+1,611 galaxies, 8,375 fits, ~1.2k core-hours, estimate; in the same submission as stage 2, Wren
+2026-12-08; both stages 32,670 fits, ~4.6k core-hours, ~5.5–8 days, estimate; STATUS §3.5),
 before anything is adopted (M4).
 
 **Note J1.** Asked for: one mixture component drawn from the Prospector-β SFH prior; coverage
@@ -287,7 +291,7 @@ preemption loses at most part of one fit per core).
 | O2 | The driver `nss_run.py`: `init`, `submit`, `status`, `collect`, `reweight`, `qa`; no hand-edited lists or array ranges [M–L] | a field launched, interrupted and finished with only `submit` and `status` | todo (step 5) | — |
 | O3 | Node-local writing, one shard per element, readers on shard indexes; copy to `/pl/active`; space check [M–L] | status of a 230k run in seconds; thousands of files per field-run; nothing under `/projects`; ≥ 100-element load test at quiet cost | doing: built, two Blanca runs passed (`20b31e2`); copy and space check not built | STATUS §2.5, §3.9 |
 | O4 | Bundle and provenance in every JSON and product [S] | no "unknown" code version in any Blanca product | ✓ done (`8442ac2`); RSS units unchecked | STATUS §4 "Restart logic" |
-| O5 | Chaos test on O3's layout on `preemptable` [M + Blanca] | `RESULT: PASS` on Blanca; see note O5 | doing: one-element test ported to queue workers and passing on the Mac (restart-test thread, not committed); Blanca run waiting on Wren (step 2); multi-element todo (step 5) | STATUS §3.3 |
+| O5 | Chaos test on O3's layout on `preemptable` [M + Blanca] | `RESULT: PASS` on Blanca; see note O5 | doing: one-element test ported to queue workers and passing on the Mac (restart-test thread, not committed); Blanca run started by Wren 2026-12-08, result pending (step 2); multi-element todo (step 5) | STATUS §3.3 |
 | O6 | Runbook (one page, exact commands) and a dry run [S] | the postdoc runs the pilot from the runbook alone | todo (step 5) | — |
 | O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type [S + Blanca] | both recorded in STATUS §5 | doing: (b) most types probed; (a) todo (step 2) | STATUS §3.9 |
 | O10 | A time-limit requeue that cannot get stuck: long steps in the background, a watchdog [S] | a chaos case with a status scan stalled across the signal ends REQUEUED | doing: built (`20b31e2`), Mac rehearsal passes; real Slurm in O5 | STATUS §4 "Slowdown on the shared filesystem" |
@@ -363,7 +367,7 @@ the fit changed.
   and re-weighting of an affected fit are wrong while its log Z is right, and its status does
   not show it. The fix's cost is estimated, not measured. STATUS §3.1.
 - **Seed noise on two-solution galaxies** may exceed the quoted errors (one galaxy so far); it
-  bears on Gate B's solution-weight criterion. No owner. blackjax's bias on a curved toy at 32
+  bears on Gate B's solution-weight criterion. A thread started on 2026-12-08 measures it. blackjax's bias on a curved toy at 32
   steps is a related caution. STATUS §3.2, §3.11.
 - **Small model changes change the sampling problem.** A free `afe` adds a dimension the 32
   steps were not tuned for, and what `logzsol` means with `afe` ≠ 0 is Joel's to confirm; a

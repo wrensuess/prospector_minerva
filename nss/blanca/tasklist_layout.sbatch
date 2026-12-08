@@ -146,7 +146,7 @@
 #SBATCH --signal=B:USR1@600
 #SBATCH --constraint="epyc9354|gold5418y|5418y|milan|icelake|rome|cascadelake"
 # DEFAULT (Wren, 2026-11-13): every CPU type within ~1.35x of the fastest per NSS iteration
-# (STATUS.md section 6 item 13): EPYC 9354, Gold 5418Y, EPYC 7413 (`milan` is only the two 7413
+# (STATUS.md §2.2 and §3.10): EPYC 9354, Gold 5418Y, EPYC 7413 (`milan` is only the two 7413
 # nodes; the EPYC 7713 nodes carry epyc7713/epyc7713p), Gold 6342 (`icelake`, three nodes plus one
 # untimed 32-core node), and EPYC 7452 (`rome`) and Gold 6230 (`cascadelake`), ~1.35x slower but
 # many more nodes. `rome`/`cascadelake` also cover some untimed models (the 128- and 256-core Rome

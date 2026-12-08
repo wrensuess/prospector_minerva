@@ -19,9 +19,10 @@ its own process. Fits made before prior files (2026-11-23) store no prior and ne
 FILE. Kriek & Conroy dust (dust_type 4), dust emission,
 nebular emission, AGN torus (fagn normalisation), IGM. Luminosity distances: COSMO (WMAP9,
 E-FSPS's default when the training set was made; it matches the emulator better than
-Planck18, but still leaves ~0.02-0.04 mag; the exact training settings are to be confirmed by
-Joel, STATUS.md). Spectra are computed at the network's reference mass (10^10 Msun formed) and
-scaled by 10^(logmass - 10) x mu per draw, as the photometric model is.
+Planck18, but still leaves ~0.02-0.04 mag; Joel confirmed that this setup reproduces the
+training spectra to <= 0.002 mag, so what is left is the network's own error; STATUS.md §4,
+"Spectra fainter than the network"). Spectra are computed at the network's reference mass
+(10^10 Msun formed) and scaled by 10^(logmass - 10) x mu per draw, as the photometric model is.
 
 Products, per galaxy, from its 1,000 equal-weight draws and its best fit:
   spectra/wavelength_rest (n_pix,)   rest-frame wavelength, A (the library grid)

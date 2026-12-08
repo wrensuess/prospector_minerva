@@ -431,7 +431,7 @@ Checks the shared filesystem at scale: 100 elements packing into their shards at
 status by hand of the whole run, the pack timings. 2,000 quick fits (the first 2,000 of the
 1052 spec-z galaxies with seeds 0 and 1, production prior, 200 live points), 20 per element, so
 100 elements of 21 cores each (20 fits and the task master), i.e. 2,100 cores: about 95 run at once under the 2,000-core limit and the last few start as others end. Measured 2026-12-07 (job 30165525): each element 4-10 min once it has its node (median 6.5),
-the whole test 36 min; results in "Second run" below and in STATUS §6 item 22. The shards: ~0.9 MB per fit with spectra, ~2 GB in all. Every command with `<curc-user>` runs on the Mac, the others on
+the whole test 36 min; results in "Second run" below and in STATUS §2.5. The shards: ~0.9 MB per fit with spectra, ~2 GB in all. Every command with `<curc-user>` runs on the Mac, the others on
 Blanca (`module load slurm/blanca` first).
 
 1. Mac, the bundle (~1 min) and its copy (~1 min, Duo push):
@@ -495,4 +495,4 @@ exit 0, no warning line in any log; whole run 32 min (up to 57 elements at once)
 11.8 min median (max 30.7); postprocessing 2.7 s per fit median; one pack 1.0 s median (max
 4.3); the last element had a real time limit and was not requeued; no spectra process crashed;
 job memory peak 26.6 GB median, 28.6 max of the 40 GB; 3 elements really preempted, requeued
-by Slurm and finished (nothing had been packed yet). Details: STATUS §6 item 22.
+by Slurm and finished (nothing had been packed yet). Details: STATUS §2.5 and §4, "The load test's three problems".

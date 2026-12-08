@@ -1,5 +1,5 @@
 #!/bin/bash -l
-# Memory diagnostic for NSS fits (STATUS.md section 6 item 7). Fits at the production defaults
+# Memory diagnostic for NSS fits (STATUS.md §4, "Memory per fit"). Fits at the production defaults
 # (nss_jax.py: k=32, 1e6 prior start, mass integrated out), one physical core each, all at once
 # on ONE node, so speeds compare directly between variants of the same galaxy and seed.
 # Each fit runs under memprof.py (memory timeline; fit code unchanged) and /usr/bin/time -v.

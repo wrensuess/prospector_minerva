@@ -11,7 +11,7 @@
 3. Mass integral with the penalty against brute force (0.0005-dex grid over the whole range), at
    prior draws and at constructed trap-like points (z ~ 0.15-0.3, dust2 1-2.5, low mass): the
    error the penalty ADDS (fast and brute force, each with minus without the penalty); the existing
-   integral error without the penalty is reported alongside (STATUS.md section 6, item A1).
+   integral error without the penalty is reported alongside (STATUS.md §4, "Mass integral wrong").
 4. ln C = ln E_prior[w] from prior draws (the global constant in logZ), and the fraction of
    prior volume penalised.
 5. The cap travels with the model: MassMarginal(model) applies the cap of the prior the model was
@@ -149,7 +149,7 @@ def main():
                     err0.append(abs(l0_ - lb0))                    # existing integral error
                     dpen.append(lf - l0_)
                     # deep mass-prior tail at the peak (as in test_mass_marginal.py): the existing
-                    # error there is larger, up to ~0.3 nats (STATUS.md section 6, item A1)
+                    # error there is larger, up to ~0.3 nats (STATUS.md §4, "Mass integral wrong")
                     tail.append(float(q[jnp.nanargmax(q + l)] - jnp.max(q)) < -100)
             err, err0, dpen, tail = np.array(err), np.array(err0), np.array(dpen), np.array(tail, bool)
             e0 = err0[~tail] if len(err0) else err0

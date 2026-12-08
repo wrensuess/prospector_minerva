@@ -5,7 +5,8 @@ inverse CDF, so the prior is uniform in the cube. For logmass, the inverse CDF o
 mass-function prior p(logM | z) squeezes real galaxies, which sit in its high-mass tail, into
 a sliver next to u = 1 (1 - u ~ 1e-4; logmass grows like log(1 - u)). Mass correlates with
 almost every parameter, so near-linear degeneracies in theta become strongly curved in u and
-the slice chains barely move (diagnose_nss.py, STATUS.md section 4).
+the slice chains barely move (diagnose_nss.py; STATUS.md §4, "Parameters disagreed between
+seeds").
 
 Here the logmass coordinate is instead linear between the prior bounds,
     logmass = lo + (hi - lo) x_m,     x_m in [0, 1],

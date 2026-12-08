@@ -37,10 +37,10 @@ What is computed, and from what
     own network, and its weighted percentiles.
   - K = 1000 equal-weight draws (multinomial resample, seeded by the fit seed), with every
     parameter, the derived quantities, the 10 per-bin SFRs and loglike.
-  - NOT YET: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
-    library the w256 emulator was trained on (c3k_a-mist-chabrier does not reproduce it;
-    STATUS.md). The file says so in attrs["spectra"], and the catalogue leaves those
-    columns out.
+  - NOT HERE: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
+    library and are added afterwards by spectra_nss.py, a separate restartable pass (STATUS.md
+    §4, "Spectra fainter than the network"). Until then the file says so in attrs["spectra"],
+    and the catalogue leaves those columns out.
 
 Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
   attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples, percents,
