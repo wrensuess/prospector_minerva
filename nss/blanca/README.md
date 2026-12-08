@@ -59,13 +59,22 @@ rest-frame colours, added to each `_post.h5` by `spectra_nss.py`) in the same po
 as its fits: "drains" (`spectra_nss.py --queue`) spread through the task list take every galaxy
 whose fit has finished, at most `SPEC_WIDTH` (default 4) computing at once, because one takes
 ~2.8 GB (measured on Blanca, load test job 30165525, 2026-12-07: max RSS 2.8 GB median, 3.2 GB
-max; a fit 1.40 GB median, 1.57 GB max). Worst case on paper, 4 spectra and 16 fits at their
-peaks at once: 4 x 3.2 + 16 x 1.57 = 37.8 GB, so the job asks for `--mem=40G` (from 2026-12-07;
-it was 32 GB: no out-of-memory in the load test, as peaks rarely coincide and RSS counts shared
-pages twice, but no margin on paper). The other option was `SPEC_WIDTH=2` (2 x 3.2 + 18 x 1.57 =
-34.7 GB, still over 32 GB on paper, and spectra twice as slow). Each element prints the job's
-real peak memory as its cgroup saw it (`memory: the job's peak ...` in the `.out`, at its end and
-before each self-requeue): check it after the next run. One Blanca core: 7.6 s per galaxy on EPYC 9354, 16.4 s on Gold 6230, plus ~26 s to
+max; a fit 1.40 GB median, 1.57 GB max, when each fit was its own process). Worst case on paper,
+4 spectra and 16 fits at their peaks at once: 4 x 3.2 + 16 x 1.57 = 37.8 GB, so the job asks for
+`--mem=40G` (from 2026-12-07; it was 32 GB: no out-of-memory in the load test, as peaks rarely
+coincide and RSS counts shared pages twice, but no margin on paper). The other option was
+`SPEC_WIDTH=2` (2 x 3.2 + 18 x 1.57 = 34.7 GB, still over 32 GB on paper, and spectra twice as
+slow). Each element prints the job's real peak memory as its cgroup saw it (`memory: the job's
+peak ...` in the `.out`, at its end and before each self-requeue): check it after the next run,
+and again after the first run with fit workers (see "Restarts and retries"), which keep their
+compiled model and prior draws from one fit to the next (each fit's log ends with its peak
+memory). Spectra and fit workers share the pool in task-list order (lb starts each line when a
+core frees up), so spectra keep pace with the fits this way: the first 20 worker lines of a pass
+take staggered numbers of fits (worker k: max(1, round(`WORKER_FITS` k / 20)), i.e. 1, 1, 2, 2,
+..., 10, 10), so they end spread through the pass, and after them drain and worker lines
+alternate, so a drain gets a core each time a worker ends (about every `WORKER_FITS` x fit time /
+20, ~4 min in production). A drain that finds no galaxy waiting ends at once without starting
+python. One Blanca core: 7.6 s per galaxy on EPYC 9354, 16.4 s on Gold 6230, plus ~26 s to
 start each process (2026-11-16), paid once per drain, not per galaxy. The stellar library
 (241 MB) is copied to the node's local disk once per run. It needs the efsps env (step 6) and
 the two inputs below; without them the job runs the fits only, says so at the top of its `.out`
@@ -95,8 +104,11 @@ gives an Lmod error.
 11. **Production-style runs: `tasklist_layout.sbatch`**, a job array over a task list
     (`CATALOG ID PRIOR SEED` per line; PRIOR names the prior file `priors/<PRIOR>.toml`), 20 fits
     and spectra at a time per node, 8 h per run; each element retries and requeues until its
-    fits are done (see "Restarts and retries"). Settings and defaults are at the top of the
-    script. Every per-fit file is written to the node's own disk; finished fits are packed into
+    fits are done (see "Restarts and retries"). The fits are run by fit workers
+    (`nss_jax.py --worker`): one process per core compiles once and takes fits from the pass's
+    queue one after another, at most `WORKER_FITS` (default 10) each (the first 20 of a pass
+    fewer, staggered: see "Spectra inputs"). Settings and defaults are
+    at the top of the script. Every per-fit file is written to the node's own disk; finished fits are packed into
     the element's one shard, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar` (with its index
     `.idx.json`; see "Where results go"). The default `RESULTS_ROOT` is `nss_test/results` (so
     older runs are found where they are), but production runs must set it to scratch, since
@@ -128,8 +140,8 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
 ## Where results go (tasklist_layout.sbatch)
 
 - While an element runs, every per-fit file (json, log, `_post.h5`, `_draws.npz`, work lists,
-  exit codes, temporary copies) and the spectra are on the node's own disk,
-  `$SLURM_SCRATCH/nss_<arrayjob>_<i>_r<restart>`. Where `$SLURM_SCRATCH` is unset or unusable it
+  exit codes, the fit queue, the fit workers' own logs, temporary copies) and the spectra are on
+  the node's own disk, `$SLURM_SCRATCH/nss_<arrayjob>_<i>_r<restart>`. Where `$SLURM_SCRATCH` is unset or unusable it
   uses `/dev/shm/$USER/...` (memory: it counts against the job's 40 GB; with the 37.8 GB worst
   case on paper that leaves ~2 GB, while an element's files there are ~0.25 GB of stellar library
   plus ~1 MB per fit, so it fits; an element should not live there long) and says so with a `!!`
@@ -145,7 +157,11 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
   pack killed half way leaves only junk after the committed length, which the next pack cuts
   off; the index never names bytes that are not on disk. A fit is packed once fitted (spectra
   or not) and again when its spectra are added; the index keeps the newer entry. Logs of fits
-  given up go in as `failed_logs/<arrayjob>_<i>/`, spectra logs as `spectra_logs/`.
+  given up go in as `failed_logs/<arrayjob>_<i>/`, spectra logs as `spectra_logs/`, the fit
+  workers' own logs (`work/<pass>/worker<k>.log` on the node: what each worker took, one line per
+  fit with its exit code, status, time, engine reused or compiled, peak memory; packed once the
+  worker's line has ended) as `worker_logs/<arrayjob>_<i>/<pass>.worker<k>.log`. Each fit's own
+  log stays `<PRIOR>/<stem>.log`.
 - A requeue (preemption, time limit) loses only what finished since the last pack and the fits
   in flight; the next run reads its own shard's index and redoes the rest.
 - `RESULTS_ROOT/<RUN>/.state/`: the element's lock, its requeue and breaker counters, failure
@@ -183,11 +199,12 @@ Results stay in the private folder (MINERVA results never go in this public repo
   `1 physical core(s)`. The `.out` ends with a table of logZ, z, logM, wall, RSS and CPU%
   per fit, plus the logZ scatter across the 20 seeds.
 - Task-list job: the first line of each fit's log (in the shard: `tar -xOf shards/<shard>.tar
-  <PRIOR>/<stem>.log | head -1`) must say `1 physical core(s)`; the `.out` ends with the
-  element's final state (`pipeline_status: DONE n, ...`, `===== done` and `===== <date> exit 0`).
-  Each `pack:` line gives the read, write, fsync and index times of an append; each fit's log
-  gives the postprocessing's compute, write, fsync and rename times, each spectra log the same
-  per galaxy.
+  <PRIOR>/<stem>.log | head -1`) must say `1 physical core(s)` (the worker that ran it prints its
+  affinity there); the `.out` ends with the element's final state (`pipeline_status: DONE n,
+  ...`, `===== done` and `===== <date> exit 0`). Each `pack:` line gives the read, write, fsync
+  and index times of an append; each fit's log gives the postprocessing's compute, write, fsync
+  and rename times and ends with the fit's peak memory (`[worker] peak memory this fit`), each
+  spectra log the same times per galaxy; each worker's log (`worker_logs/`) one line per fit.
 
 ## Why Slurm, not XLA_FLAGS
 
@@ -195,7 +212,9 @@ XLA sizes its CPU thread pool from the process's CPU affinity. The flags usually
 cap it, `--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1`, are ignored by
 jax 0.6.1 and 0.10.2 (tested 2026-10-08). The prospector session measured on Blanca
 (OpenMPI 4.1.1):
-- nodes without hyperthreading: `mpirun lb` binds each fit to one core;
+- nodes without hyperthreading: `mpirun lb` binds each task to one core (in
+  `tasklist_layout.sbatch` a task is a fit worker, which runs its fits one after another on that
+  core, a postprocessing rerun or a spectra drain);
 - hyperthreaded nodes (Xeon Gold 6130): 21 tasks get 11 physical cores and fits aren't
   bound (~2× slower) unless the job sets `#SBATCH --hint=nomultithread`. All jobs here do.
 
@@ -231,11 +250,21 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
 - Before each pass the status removes stale temporary files and the old json, `_post.h5`,
   `.npz` and `_draws.npz` of every fit it schedules for a refit (the old log is kept as
   `.log.prev<k>`), so a fit killed half way can never leave an old json next to a new `_post.h5`.
-- Every task line writes its own exit code (`<stem>.rc` in the pass's work folder) after its
-  process ends. A fit counts as failed only if it ended without its output (exit code there and
-  still undone, or a json with status `timed_out`, `capped` or `nonfinite`); a fit with no exit
-  code was killed (preemption, requeue, `mpirun` dying), which never counts. The `mpirun lb`
-  exit status is printed, and processes of a pass still alive after it are killed.
+- Fit workers: each pass writes one queue item per fit to its work folder (`fitq/`), and the task
+  list has ceil(fits / `WORKER_FITS`) worker lines, plus what the shorter first wave lacks (9
+  for `WORKER_FITS` 10, see "Spectra inputs"), plus 20 spare ones (they find the queue empty and
+  end at once, or take over the fits of a worker that died). A worker takes one fit at a time
+  (an atomic rename; noted in `worker<k>.claimed`), fits it, and writes that fit's exit code
+  (`<stem>.rc` in the pass's work folder); an exception in a fit is that fit's failure only, and
+  the worker goes on. If the worker itself dies (out of memory, a signal), its line writes the
+  worker's exit code for the fit it was on: that fit is charged one failure; the fits it had not
+  taken stay in the queue for the other workers. Postprocessing reruns and spectra drains write
+  their exit codes after their process ends. A fit counts as failed only if it ended without its
+  output (exit code there and still undone, or a json with status `timed_out`, `capped` or
+  `nonfinite`); a fit with no exit code was killed with the whole job (preemption, requeue,
+  `mpirun` dying) or never taken from the queue, which never counts. A worker that ends badly is
+  named in the `.out` (`!! fit worker<k> of pass <n> exited <code> (...)`: its last line). The
+  `mpirun lb` exit status is printed, and processes of a pass still alive after it are killed.
 - Spectra: `spectra_nss.py --progress` records each galaxy as it starts; when a spectra process
   ends badly, only the galaxy it was working on and any it finished without spectra are
   charged; galaxies it never reached are not. A spectra process that ends badly is named in the
@@ -245,8 +274,9 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
   there under a fixed temporary name, and drains starting together raced on it and died at
   import (load test 2026-12-07, 8 drains; their galaxies were done by the next ones).
 - Circuit breaker: if at least `BREAKER_MIN` (5) and at least `BREAKER_FRAC` (50%) of the fits
-  of a pass that ended (counting only fits that had not failed before) failed, or every spectra
-  process failed before its first galaxy, the node or setup is at fault: no failures are
+  of a pass that ended (counting only fits that had not failed before) failed, or every fit worker
+  that ended failed before taking its first fit (e.g. a broken env: an import error), or every
+  spectra process failed before its first galaxy, the node or setup is at fault: no failures are
   recorded, the `.out` shows `!! CIRCUIT BREAKER` with the first error lines of the logs, and the
   element requeues itself once (it may land on another node). A second trip in a row stops it
   (exit 6): fix the setup (missing catalogue, broken env, full disk) and resubmit.
@@ -256,8 +286,9 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
 - Preempted: Slurm requeues it (`--requeue`); on its SIGTERM the element packs what is finished
   (at most 60 s), and the next run continues from the shard.
 - Time limit (8 h): no fit starts later than `FIT_BUDGET_S` (1800 s, ~3x the slowest CPU type's
-  median fit; a setting) before the time-limit signal: such a line skips itself, never a
-  failure. Slurm signals USR1 10 min before the limit; the element packs (at most
+  median fit; a setting) before the time-limit signal: a worker checks before each fit and marks
+  the fit skipped instead (as does a worker line that starts that late, for every fit left in the
+  queue; a postprocessing rerun line skips itself), never a failure. Slurm signals USR1 10 min before the limit; the element packs (at most
   `TRAP_PACK_S`, 180 s) and requeues itself. The job shell never waits on anything but
   background work (every step that can touch the shared filesystem runs in the background or
   with a timeout), so it acts on the signal at once even if a status scan or pack hangs; and a
@@ -342,13 +373,15 @@ fits 0.9 s; each `_post.h5` checked adds ~30 ms).
 
 Proves that an element ends with everything done and packed, and that only real failures are
 charged, although it is interrupted every way it can be. `blanca/chaos_monkey.sh` (only with
-`CHAOS=1`), by restart: 0, every fit of a pass fails at once (expect the circuit breaker: no
-failures, one requeue); 1, a requeue once 3 fits are packed and more have finished unpacked (a
+`CHAOS=1`), by restart: 0, every fit worker of a pass fails before taking a fit, as with a
+broken setup (expect the circuit breaker: no failures, one requeue); 1, a requeue once 3 fits are packed and more have finished unpacked (a
 preemption between two packs: packed fits are never redone, the fits it kills have no
 failures); 2, junk written after the shard's committed length (a pack killed mid-append: cut
 off) and half of one packed `_post.h5` zeroed inside the tar (found by crc32, redone); then a
-running fit SIGKILLed (one counted failure) and `mpirun lb` itself (the fits in flight: killed,
-no failures); then, on the node's disk, a truncated json, a deleted `_post.h5` (with and without
+fit worker SIGKILLed in the middle of a fit (that fit: one counted failure, refitted; fits still in
+the queue then are taken by the other workers, no failures; with 10 fits on 20 cores the queue
+is usually empty by then on Blanca, while the Mac rehearsal's 4 cores have some) and `mpirun lb`
+itself (the fits in flight: killed, no failures); then, on the node's disk, a truncated json, a deleted `_post.h5` (with and without
 its full `.npz`), stale temporary files and a `_post.h5` cut to 70% and padded with zeros;
 then a spectra drain SIGKILLed while it computes and, once the refits have ended, the
 time-limit signal (pack, requeue); 3, the status scan hangs and the time-limit signal arrives
@@ -367,10 +400,13 @@ When `squeue` no longer lists it (~1 min plus the wait for a slot):
 `cd .. && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python blanca/check_restart_test.py --root . --run restart_test --tasklist blanca/restart_test_tasks.txt --results-root /scratch/alpine/$USER/nss_results --out blanca/nss_tasklist_<jobid>_0.out`
 It must end `RESULT: PASS`. The per-file version of this test passed on Blanca 2026-11-16 (job
 29641695, bgpu-casa1, 18/18, ~35 min); this version (shards, node-local disk, watchdog) passed
-the local rehearsal below on 2026-12-07; Blanca not yet run. The pure-logic cases (every
+the local rehearsal below on 2026-12-07, and again with fit workers (faked) the same day; Blanca
+not yet run. The pure-logic cases (every
 damaged-file state, json statuses, failure attribution, circuit breaker, exit codes, the shard
 file killed mid-append, cut short, zero-filled or without its index, a requeue between two
-packs, the spectra drains, the status of a 230,000-fit run) are in `test_pipeline_status.py`,
+packs, the spectra drains, the fit workers (a worker dying charges only its fit; every worker
+failing before its first fit trips the breaker; their logs packed), the status of a 230,000-fit
+run) are in `test_pipeline_status.py`,
 which runs anywhere (~1 min), with the shard under read errors (retried; if they persist nothing
 dropped or cut), zeroed blocks, a re-packed fit's damaged copy, a second writer, overlapping
 shards and a 720,000-line task list. The lock under a race (8 jobs at once, a stale lock, a slow
@@ -380,12 +416,14 @@ everything it started) and requeue counter (an unreadable one never resets the b
 
 **Local rehearsal** (the Mac, ~4 min): the real job script, `pipeline_status.py`, `shards.py` and
 the spectra queue, with Slurm (`scontrol`, `squeue`, USR1, SIGTERM then SIGKILL on a requeue),
-`mpirun lb`, the fits and the spectra computation faked (`blanca/rehearsal/`). It plays the whole
+`mpirun lb`, the fits (the fit workers too: 4 lb slots there, `LB_SLOTS=4`, `WORKER_FITS=4`) and the spectra
+computation faked (`blanca/rehearsal/`). It plays the whole
 sequence above, plus a duplicate submission (exit 7) and a run with no usable node-local folder
 at all (requeued away from the node, uncounted), then runs `check_restart_test.py`:
 `cd /Users/wren/Projects/minerva/prospector_minerva_nss/nss && /Users/wren/envs/nss/bin/python blanca/rehearsal/rehearse.py --work /private/tmp/nss_rehearsal`
 It must end `REHEARSAL RESULT: PASS`. `--mode load -n 8 -k 12` runs 8 elements at once without
-chaos; `--mode real --tasklist T` runs real fits and spectra (only Slurm and loadbalance faked).
+chaos; `--mode real --tasklist T` runs real fits (real fit workers) and spectra (only Slurm and
+loadbalance faked).
 
 ## Load test (100 elements: enough to fill the 2,000-core preemptable limit)
 

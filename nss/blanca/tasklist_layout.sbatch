@@ -35,20 +35,30 @@
 #     older run's per-file folder count as done.
 #   - passes: pipeline_status.py says what is missing (on local disk) and removes the stale
 #     outputs of what it schedules; fits, postprocessing reruns and spectra all run in one
-#     `mpirun lb` pool of 20: spectra "drains" (spectra_nss.py --queue) are spread through the
-#     list and take each galaxy whose fit has finished; at most SPEC_WIDTH compute at once
-#     (memory). Then again, until nothing is left (at most MAX_PASSES passes per run of the job).
-#   - each task line writes its own exit code (<pass dir>/<stem>.rc) after its process ends. A
-#     fit is charged a failure only if it ended (exit code there, or a json saying timed_out /
-#     capped / nonfinite) without its output; a fit with no exit code was killed (preemption,
-#     requeue, mpirun's death), never a failure. lb's own exit status is printed, and leftover
-#     processes of a pass are killed before the next one.
-#   - no fit starts that could not finish before the time limit: a fit line that starts later
-#     than FIT_BUDGET_S before the time-limit signal skips itself (never a failure).
+#     `mpirun lb` pool of 20. The pass's fits go into a queue folder (<pass dir>/fitq, one item
+#     per fit); fit "workers" (nss_jax.py --worker, one lb line each) each compile once and take
+#     fits from it one at a time, at most WORKER_FITS each (fewer, staggered, in the first wave),
+#     until it is empty (lines that find it empty end at once; see "Chunk size" for how many lines).
+#     Spectra "drains" (spectra_nss.py --queue), one after each worker line past the first wave,
+#     take each galaxy whose fit has finished; at most SPEC_WIDTH compute at once (memory). Then again, until nothing is left (at most MAX_PASSES passes per
+#     run of the job).
+#   - every fit has its own exit code (<pass dir>/<stem>.rc), written after it ends by its worker,
+#     or by the worker's lb line if the worker died during it (each worker notes in
+#     <pass dir>/<worker>.claimed which fit it took); postprocessing reruns and drains write theirs
+#     after their process ends. A fit is charged a failure only if it ended (exit code there, or a
+#     json saying timed_out / capped / nonfinite) without its output: a worker killed (OOM, a
+#     signal) charges the one fit it was on; the fits it had not taken yet stay in the queue for
+#     the other workers. A fit with no exit code was killed with the whole job (preemption,
+#     requeue, mpirun's death) or never taken, never a failure. lb's own exit status is printed,
+#     and leftover processes of a pass are killed before the next one.
+#   - no fit starts that could not finish before the time limit: a worker takes no fit later than
+#     FIT_BUDGET_S before the time-limit signal (it marks the fits it would have taken skipped;
+#     never a failure).
 #   - circuit breaker: if most fits of a pass fail (>= BREAKER_FRAC and >= BREAKER_MIN of the fits
-#     that ended and had not failed before), the node or setup is at fault: no failures are
-#     recorded, a diagnosis is printed, the element requeues itself once (it may land on another
-#     node); a second trip in a row stops it (exit 6).
+#     that ended and had not failed before), or every fit worker (or every spectra drain) that
+#     ended failed before taking its first fit (galaxy), the node or setup is at fault: no failures
+#     are recorded, a diagnosis is printed, the element requeues itself once (it may land on
+#     another node); a second trip in a row stops it (exit 6).
 #   - preemption: Slurm requeues the element (--requeue); on its SIGTERM the element packs what
 #     is finished (at most 60 s); the next run starts from the shard.
 #   - time limit: Slurm signals USR1 USR1_LEAD s before it; the element packs (at most TRAP_PACK_S)
@@ -91,7 +101,11 @@
 #              the log, _post.h5 and _draws.npz are written, not the ~14 MB full sample file)
 #   SPECTRA    1 (default) spectra are part of "done"; 0 skips them
 #   SPEC_WIDTH spectra processes computing at once, at most (default 4; memory: see --mem below)
-#   SPEC_EVERY a spectra drain after every this many fit lines in the pool (default 20)
+#   WORKER_FITS fits one worker process takes at most (default 10): it compiles once for them (the
+#              first LB_SLOTS workers of a pass take fewer, staggered, see "Chunk size" below)
+#   SPEC_EVERY drains at the start: one per SPEC_EVERY galaxies already waiting for spectra (at
+#              most SPEC_WIDTH); and one after every SPEC_EVERY postprocessing reruns (default 20)
+#   LB_SLOTS   lines lb runs at once (default 20: --ntasks minus lb's own task; testing)
 #   FIT_BUDGET_S time one fit may need, conservatively (default 1800 s, ~3x the slowest CPU type's
 #              median fit); no fit starts later than this before the time-limit signal
 #   PACK_EVERY seconds between packs while fits run       (default 600)
@@ -107,9 +121,17 @@
 #              the least time after the start squeue's answer must give to be believed (testing)
 #   CHAOS      1: inject kills, corruption and requeues (blanca/chaos_monkey.sh), for the restart
 #              test only (blanca/README.md, "Restart test"). Never in production.
-# Chunk size: lb hands each worker a new line as soon as it finishes one, so an element of CHUNK fits
-# keeps its 20 cores busy until the list runs out; the idle tail is about one fit per worker. Bigger
-# chunks waste less (production uses 200).
+# Chunk size: a fit worker takes the next fit from the queue as soon as it finishes one, so an element
+# of CHUNK fits keeps its 20 cores busy until the queue runs out; the idle tail is about half a fit
+# per core. Bigger chunks waste less (production uses 200).
+# Spectra keep pace with the fits: lb hands out lines in order, one per free core, so a drain gets a
+# core only when a line before it ends. The first wave of worker lines (one per lb slot) has staggered
+# --max-fits (worker k of 20: max(1, round(WORKER_FITS k / 20)), i.e. 1, 1, 2, 2, ... 10, 10 fits
+# for WORKER_FITS 10), so its workers end spread through the pass; after it, drain and worker lines
+# alternate, so each worker that ends is followed by a drain (about every WORKER_FITS x fit time / 20,
+# ~4 min in production). A drain that finds no galaxy waiting ends at once without starting python.
+# Worker lines per pass: ceil(fits / WORKER_FITS), plus what the shorter first wave lacks,
+# ceil((20 WORKER_FITS - its sum) / WORKER_FITS) (9 lines for WORKER_FITS 10), plus 20 spare.
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
 #   sbatch --array=0-28 tasklist_layout.sbatch
 # Output: RESULTS_ROOT/$RUN/shards/<first>-<last>.tar with, per fit, <PRIOR>/<ID>_<PRIOR>_seed<S>.json,
@@ -164,6 +186,8 @@ EXTRA=${EXTRA---no-full-npz}     # set EXTRA= (empty) to also write the full .np
 SPECTRA=${SPECTRA:-1}
 SPEC_WIDTH=${SPEC_WIDTH:-4}
 SPEC_EVERY=${SPEC_EVERY:-20}
+WORKER_FITS=${WORKER_FITS:-10}
+LB_SLOTS=${LB_SLOTS:-20}            # lines lb runs at once: the job's tasks minus lb's own
 FIT_BUDGET_S=${FIT_BUDGET_S:-1800}
 PACK_EVERY=${PACK_EVERY:-600}
 MAX_FAILS=${MAX_FAILS:-3}
@@ -329,7 +353,10 @@ peak_mem() {        # the job's peak memory as its cgroup saw it (cgroup v2 memo
 finish() {          # $1: exit status; the element ends for good (no requeue): give the lock back
     : > "$L/finished" 2> /dev/null
     peak_mem
-    kill $WD_PID $PL_PID 2> /dev/null
+    # the pack loop, with a pack it may have started after the final one (it then has nothing
+    # new to pack, as nothing runs any more; killing it mid-pack is safe anyway) so that nothing
+    # is printed after the exit line
+    kill $WD_PID $PL_PID $( [ -n "$PL_PID" ] && descendants "$PL_PID") 2> /dev/null
     if [ "$HAVE_LOCK" = 1 ] && [ "$(lock_holder)" = "$JOBID" ]; then shared rm -f "$LOCK"; fi
     cleanup_local
     echo "===== $(date) exit $1"
@@ -613,8 +640,8 @@ if [ "$SPECTRA" = 1 ]; then
     fi
 fi
 
-kill_leftovers() {  # $1: pass dir. Anything of this pass still alive after lb returned
-    local p all=""
+kill_leftovers() {  # $1: pass dir. Anything of this pass still alive after lb returned (every line,
+    local p all=""  # and every worker's own command line, names the pass dir)
     for p in $(pgrep -f -- "$1/"); do all="$all $p $(descendants "$p")"; done
     [ -n "${all// /}" ] || return 0
     echo "!! $(echo $all | wc -w | tr -d ' ') leftover process(es) of this pass still running after lb ended: killing them"
@@ -656,6 +683,7 @@ after_record() {    # $1: exit status of --record-failures
 # 2 s first, so a task killed together with the whole job never leaves one). Uses $rc.
 rc_write() { echo "[ \$rc -eq 0 ] || sleep 2; echo \$rc > $1.tmp && mv $1.tmp $1"; }
 
+# the affinity of a process; printed at the top of each worker's log, and (by the worker) of each fit's
 AFF="python -u -c 'import os; a = sorted(os.sched_getaffinity(0)); c = {open(f\"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list\").read().strip() for i in a}; print(\"affinity\", a, \"=\", len(c), \"physical core(s)\", flush=True)'"
 RC=10
 for PASS in $(seq 1 $MAX_PASSES); do
@@ -664,9 +692,10 @@ for PASS in $(seq 1 $MAX_PASSES); do
         break
     fi
     echo "===== $(date) pass $PASS"
-    PD=$L/work/r${RESTART}_p${PASS}                # this pass's work lists, exit codes, spectra queue
-    Q=$PD/queue
-    rm -rf "$PD"; mkdir -p "$Q"
+    PD=$L/work/r${RESTART}_p${PASS}                # this pass's work lists, exit codes, queues, worker logs
+    Q=$PD/queue                                    # spectra queue: one item per fitted galaxy
+    FQ=$PD/fitq                                    # fit queue: one item per fit, taken by the workers
+    rm -rf "$PD"; mkdir -p "$Q" "$FQ/.taken"
     echo "$PD" > "$L/current_pass"
     chaos before_pass $PASS
     t0=$(date +%s)
@@ -687,7 +716,46 @@ for PASS in $(seq 1 $MAX_PASSES); do
         # together on a shared ~/.cache raced on it and died at import; matplotlib keeps its font
         # cache there. XDG_* is what platformdirs (arviz) uses on Linux, MPLCONFIGDIR matplotlib's.
         local C=$L/cache/$(basename "$PD").drain$DR
-        echo "cd $NSS_ROOT && mkdir -p $C/mpl && XDG_CACHE_HOME=$C XDG_CONFIG_HOME=$C MPLCONFIGDIR=$C/mpl EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u spectra_nss.py --libdir $LIB --queue $Q --slots $SPEC_WIDTH --claimed $PD/drain$DR --progress $PD/drain$DR.started $1 > $L/spectra_logs/$(basename "$PD").drain$DR.log 2>&1; rc=\$?; $(rc_write "$PD/drain$DR.rc")"
+        local R="mkdir -p $C/mpl && XDG_CACHE_HOME=$C XDG_CONFIG_HOME=$C MPLCONFIGDIR=$C/mpl EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u spectra_nss.py --libdir $LIB --queue $Q --slots $SPEC_WIDTH --claimed $PD/drain$DR --progress $PD/drain$DR.started $1 > $L/spectra_logs/$(basename "$PD").drain$DR.log 2>&1; rc=\$?"
+        # a drain that would not wait (no --wait-pass) and finds the queue empty starts no python
+        # (~26 s to start): it ends at once with exit code 0, claiming nothing, as a drain with
+        # nothing to do does
+        [ -n "$1" ] || R="if [ -z \"\$(ls -A $Q | grep -v '^\.')\" ]; then rc=0; else $R; fi"
+        echo "cd $NSS_ROOT && $R; $(rc_write "$PD/drain$DR.rc")"
+    }
+    # the fit queue: one item per fit of the pass, "CATALOG ID PRIOR SEED OUTDIR", written atomically
+    # (workers ignore names starting with '.'); the workers' names go to $PD/workers
+    NF=0
+    while read -r CAT ID PRIOR SEED; do
+        OUT=$L/res/$PRIOR; mkdir -p "$OUT"; STEM=${ID}_${PRIOR}_seed${SEED}
+        echo "$CAT $ID $PRIOR $SEED $OUT" > "$FQ/.$STEM" && mv "$FQ/.$STEM" "$FQ/$STEM"
+        NF=$((NF + 1))
+    done < "$PD/w.fit"
+    # worker lines: the first wave (one per lb slot) gets staggered --max-fits, worker k of LB_SLOTS
+    # max(1, round(WORKER_FITS k / LB_SLOTS)), so that the first workers end spread through the
+    # pass; every later one WORKER_FITS. How many: ceil(NF / WORKER_FITS), plus what the shorter
+    # first wave lacks, ceil((LB_SLOTS WORKER_FITS - its sum) / WORKER_FITS), plus 20 spare lines (a
+    # worker that dies leaves its fits to the next ones; lines that find the queue empty end at once)
+    MF=(); MSUM=0
+    for ((k = 1; k <= LB_SLOTS; k++)); do
+        m=$(( (2 * WORKER_FITS * k + LB_SLOTS) / (2 * LB_SLOTS) )); [ $m -ge 1 ] || m=1   # rounded half up
+        MF[$k]=$m; MSUM=$((MSUM + m))
+    done
+    NW=0
+    [ $NF -gt 0 ] && NW=$(( (NF + WORKER_FITS - 1) / WORKER_FITS + (LB_SLOTS * WORKER_FITS - MSUM + WORKER_FITS - 1) / WORKER_FITS + 20 ))
+    : > "$PD/workers"
+    for ((k = 1; k <= NW; k++)); do echo "worker$k" >> "$PD/workers"; done
+    WCMD="python -u nss_jax.py --worker --queue $FQ --pass-dir $PD --latest-start $LATEST_START"
+    [ "$SPECTRA" = 1 ] && WCMD="$WCMD --spec-queue $Q"
+    worker_line() { # one fit worker, $1 its name, $2 its --max-fits. Past LATEST_START: every fit left in the queue is
+        # taken and marked skipped; an empty queue: nothing to do; else the worker runs, and if it
+        # ends badly the fit it was on (the last in its .claimed, if that has no exit code or skip
+        # mark yet) gets the worker's exit code, after 2 s (a job-wide kill leaves none). Every line
+        # ends with <name>.rc (the worker's exit code; 0 for a line that ran none); <name>.claimed
+        # exists only for a line that ran its worker.
+        local nm=$1 W="$WCMD --worker-id $1 --max-fits $2 --save-draws 4000 $EXTRA"
+        if [ $BREAK_ALL = 1 ]; then W="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit worker fails before taking a fit')\""; fi
+        echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then for f in $FQ/*; do [ -e \"\$f\" ] || continue; s=\${f##*/}; mv \"\$f\" $FQ/.taken/\$s 2> /dev/null && : > $PD/\$s.skip; done; rc=0; elif [ -z \"\$(ls -A $FQ | grep -v '^\.')\" ]; then rc=0; else : >> $PD/$nm.claimed; { $AFF; $TIMEV $W; } > $PD/$nm.log 2>&1; rc=\$?; if [ \$rc -ne 0 ]; then sleep 2; s=\$(tail -n 1 $PD/$nm.claimed); if [ -n \"\$s\" ] && [ ! -e $PD/\$s.rc ] && [ ! -e $PD/\$s.skip ]; then echo \$rc > $PD/\$s.rc.tmp && mv $PD/\$s.rc.tmp $PD/\$s.rc; fi; fi; fi; echo \$rc > $PD/$nm.rc.tmp && mv $PD/$nm.rc.tmp $PD/$nm.rc"
     }
     TASKS=$PD/tasks
     {
@@ -695,32 +763,40 @@ for PASS in $(seq 1 $MAX_PASSES); do
             NB=$(( ($(wc -l < "$PD/w.spec") + SPEC_EVERY - 1) / SPEC_EVERY )); [ $NB -le $SPEC_WIDTH ] || NB=$SPEC_WIDTH
             for ((k = 0; k < NB; k++)); do drain_line ""; done
         fi
-        N=0
-        while read -r CAT ID PRIOR SEED; do
-            OUT=$L/res/$PRIOR; mkdir -p "$OUT"; STEM=${ID}_${PRIOR}_seed${SEED}
-            FITCMD="python -u nss_jax.py --catalog $CAT --id $ID --tag ${PRIOR}_seed${SEED} --seed $SEED --priors priors/$PRIOR.toml --save-draws 4000 $EXTRA --out $OUT"
-            if [ $BREAK_ALL = 1 ]; then FITCMD="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit fails at once')\""; fi
-            [ "$SPECTRA" = 1 ] && ENQ="[ -s $OUT/$STEM.json ] && [ -f $OUT/${STEM}_post.h5 ] && echo $OUT/${STEM}_post.h5 > $Q/.$STEM && mv $Q/.$STEM $Q/$STEM;"
-            echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else { $AFF; $TIMEV $FITCMD; } > $OUT/${STEM}.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
-            N=$((N + 1))
-            if [ "$SPECTRA" = 1 ] && [ $((N % SPEC_EVERY)) = 0 ]; then drain_line ""; fi
-        done < "$PD/w.fit"
-        while read -r CAT ID PRIOR SEED; do
+        N=0                                  # a drain after every SPEC_EVERY postprocessing reruns
+        while read -r CAT ID PRIOR SEED; do  # postprocessing reruns (short) before the workers
             OUT=$L/res/$PRIOR; STEM=${ID}_${PRIOR}_seed${SEED}
             [ "$SPECTRA" = 1 ] && ENQ="[ -f $OUT/${STEM}_post.h5 ] && echo $OUT/${STEM}_post.h5 > $Q/.$STEM && mv $Q/.$STEM $Q/$STEM;"
             echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else $TIMEV python -u postprocess_nss.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
             N=$((N + 1))
             if [ "$SPECTRA" = 1 ] && [ $((N % SPEC_EVERY)) = 0 ]; then drain_line ""; fi
         done < "$PD/w.post"
+        for ((k = 1; k <= NW; k++)); do     # the first wave, then drain, worker, drain, worker, ...:
+            if [ $k -le $LB_SLOTS ]; then   # each time a worker ends, the next line is a drain
+                worker_line "worker$k" "${MF[$k]}"
+            else
+                [ "$SPECTRA" = 1 ] && drain_line ""
+                worker_line "worker$k" "$WORKER_FITS"
+            fi
+        done
         if [ "$SPECTRA" = 1 ]; then          # the last drains wait for the pass's last fits
             for ((k = 0; k < SPEC_WIDTH; k++)); do drain_line "--wait-pass $PD --wait-until $((LATEST_START + FIT_BUDGET_S))"; done
         fi
     } > "$TASKS"
-    echo "$(wc -l < "$PD/w.fit" | tr -d ' ') fits, $(wc -l < "$PD/w.post" | tr -d ' ') postprocessing reruns, $(wc -l < "$PD/w.spec" | tr -d ' ') galaxies waiting for spectra; $DR spectra drains (at most $SPEC_WIDTH computing at once)"
+    echo "$NF fits ($NW fit worker lines: the first $LB_SLOTS at most ${MF[1]}..${MF[$LB_SLOTS]} fits, the rest $WORKER_FITS), $(wc -l < "$PD/w.post" | tr -d ' ') postprocessing reruns, $(wc -l < "$PD/w.spec" | tr -d ' ') galaxies waiting for spectra; $DR spectra drains (at most $SPEC_WIDTH computing at once)"
     chaos during_pass $PASS
     run_lb "$TASKS"
     rm -f "$L/current_pass"                         # nothing of this pass runs any more
     echo "===== $(date) pass $PASS done"
+    NBAD=0
+    for f in "$PD"/worker*.rc; do                   # a fit worker that ended badly: say why, here
+        [ -e "$f" ] || continue                     # (the first 5; the rest counted)
+        rc=$(cat "$f" 2> /dev/null); [ "$rc" = 0 ] && continue
+        NBAD=$((NBAD + 1)); [ $NBAD -le 5 ] || continue
+        w=$(basename "$f" .rc); s=$(tail -n 1 "$PD/$w.claimed" 2> /dev/null)
+        echo "!! fit $w of pass $PASS exited $rc ($( [ -n "$s" ] && echo "last fit taken: $s" || echo "before taking any fit")): $(awk '/Command (being timed|exited with)/ {exit} NF {last = $0} END {print last}' "$PD/$w.log" 2> /dev/null | cut -c1-300) (log: work/$(basename "$PD")/$w.log, packed in the shard as worker_logs/$JOBREF/$(basename "$PD").$w.log)"
+    done
+    [ $NBAD -le 5 ] || echo "!! ... and $((NBAD - 5)) more fit worker(s) of pass $PASS exited non-zero (their logs: work/$(basename "$PD")/worker*.log, packed under worker_logs/)"
     if [ -s "$PD/w.fit" ] || [ -s "$PD/w.post" ]; then
         bg_wait status --record-failures fits "$PD/w.fit" "$PD/w.post" --rc-dir "$PD"; after_record $?
     fi

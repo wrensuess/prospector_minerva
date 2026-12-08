@@ -1,6 +1,9 @@
 """Local rehearsal of blanca/tasklist_layout.sbatch: the real job script, pipeline_status.py,
 shards.py and spectra_nss.py's queue logic, on this machine, with Slurm, loadbalance, the fits and
-the spectra computation faked (fake_fit.py, stub_spectra.py, bin/mpirun, bin/scontrol, bin/squeue).
+the spectra computation faked (fake_fit.py, which also plays the fit workers, nss_jax.py --worker;
+stub_spectra.py, bin/mpirun, bin/scontrol, bin/squeue). Workers take at most WORKER_FITS = 4 fits
+each here, and fake lb runs LB_SLOTS = 4 lines at once (the job script's first wave of staggered
+workers is 4 lines), so that several workers take turns on one pass's queue.
 It plays Slurm's part: starts the element, sends USR1 before the time limit to the job shell only
 (as --signal=B:USR1), and on a `scontrol requeue` sends SIGTERM to every process of the run, then
 SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (same job id).
@@ -13,8 +16,8 @@ SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (
       About 5 min.
   --mode load: N elements of K fits at once, no chaos; then the status by hand, timed.
 
-  --mode real: the same as load, with --tasklist's fits run by the real nss_jax.py and
-      spectra_nss.py (only Slurm and loadbalance faked).
+  --mode real: the same as load, with --tasklist's fits run by the real nss_jax.py (its fit
+      workers, --worker) and spectra_nss.py (only Slurm and loadbalance faked).
 
     python blanca/rehearsal/rehearse.py --work /path/to/empty/scratch/folder [--mode load -n 8 -k 12]
 Ends RESULT: PASS or RESULT: FAIL. Nothing is written outside --work.
@@ -76,7 +79,7 @@ def base_env(work, tl, run, chunk):
         "FAKE_SLURM": f"{work}/slurm", "TIMEV": " ", "EXTRA": "", "TASKLIST": tl, "RUN": run,
         "RESULTS_ROOT": f"{work}/results", "CHUNK": str(chunk), "LOCAL_BASE": f"{work}/node_local",
         "SHM_BASE": f"{work}/shm", "SLURM_ARRAY_JOB_ID": ARRAY,
-        "LB_WORKERS": "4", "FAKE_SPEC_S": "1.5", "POLL_S": "1",
+        "LB_WORKERS": "4", "FAKE_SPEC_S": "1.5", "POLL_S": "1", "WORKER_FITS": "4", "LB_SLOTS": "4",
         "USR1_LEAD": "30", "WATCHDOG_LEAD": "15", "FIT_BUDGET_S": "10", "PACK_EVERY": "8",
         "TRAP_PACK_S": "30", "MIN_RUN_S": "30", "PACK_TIMEOUT": "60", "SHARED_TIMEOUT": "20", "PREPARE_TIMEOUT": "60",
     })
@@ -243,7 +246,7 @@ def run_load(a):
         a.n, a.k = -(-n_lines // a.k), a.k
         env.update(TASKLIST=tl, NSS_ENV=a.nss_env, EFSPS_ENV=a.efsps_env, EFSPS_SRC=a.efsps_src,
                    EFSPS_LIB=a.efsps_lib, EFSPS_PARENT=a.efsps_parent, EXTRA=a.extra, FIT_BUDGET_S="600",
-                   LB_WORKERS=str(a.workers))
+                   LB_WORKERS=str(a.workers), LB_SLOTS=str(a.workers))
     crash = f"{work}/slurm/crash_first_drain"
     if a.mode == "load":                       # element 0's first spectra drain dies at import
         open(crash, "w").close()

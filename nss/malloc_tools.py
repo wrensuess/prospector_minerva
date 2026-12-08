@@ -10,6 +10,10 @@ theta) then grow the heap further, to a per-fit peak of ~1.85 GB.
 - mmap_large_allocations(): from then on, allocations >= 1 MiB get their own mmap, which is
   returned when freed. Used only after the NSS loop: making it permanent (the env variable
   MALLOC_MMAP_THRESHOLD_) slowed fits by ~5%.
+- default_allocations(): undoes it before the next fit of a process that fits many galaxies
+  (nss_jax.py --worker): the threshold goes to glibc's dynamic maximum (32 MiB on 64-bit), the
+  value glibc's own dynamic threshold grows towards once large blocks have been freed (glibc
+  cannot be put back into its dynamic mode).
 
 Off on non-glibc systems (e.g. macOS) and when the environment sets NSS_MALLOC_TUNING=0.
 """
@@ -41,7 +45,25 @@ def release_free_memory():
         _libc.malloc_trim(0)
 
 
+_mmap_rule_on = False
+
+
 def mmap_large_allocations(threshold=1 << 20):
     """Serve allocations >= threshold bytes by mmap from now on; no-op when disabled."""
+    global _mmap_rule_on
     if _libc is not None:
         _libc.mallopt(M_MMAP_THRESHOLD, int(threshold))
+        _mmap_rule_on = True
+
+
+#: glibc's DEFAULT_MMAP_THRESHOLD_MAX on 64-bit systems (4 * 1024 * 1024 * sizeof(long))
+GLIBC_MMAP_THRESHOLD_MAX = 32 * 1024 * 1024
+
+
+def default_allocations():
+    """Before another fit in the same process: allocations below 32 MiB from the heap again
+    (see the module doc); no-op when disabled or when mmap_large_allocations was not called."""
+    global _mmap_rule_on
+    if _libc is not None and _mmap_rule_on:
+        _libc.mallopt(M_MMAP_THRESHOLD, GLIBC_MMAP_THRESHOLD_MAX)
+        _mmap_rule_on = False

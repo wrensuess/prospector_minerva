@@ -17,7 +17,9 @@ crashed or half-written process can leave, and the bookkeeping the job script re
     status timed_out -> failure noted "timed_out"; BAD_INPUT never; MAX_FAILS gives up, give-ups
     survive across runs;
  5. circuit breaker: most fits of a pass fail -> exit 12, NOTHING recorded, diagnosis with log
-    lines; a few failures -> recorded; fits that had already failed don't trip it;
+    lines; a few failures -> recorded; fits that had already failed don't trip it; every fit
+    worker that ended failed before taking a fit -> exit 12 (fits never taken from the queue are
+    not charged); one worker that took a fit -> no trip, only its fit charged;
  6. spectra attribution: only galaxies a process that ended had started are charged; a killed
     process (no exit code) charges nothing; every process failing before its first galaxy trips
     the breaker;
@@ -34,10 +36,10 @@ crashed or half-written process can leave, and the bookkeeping the job script re
 12. in a job (--local): prepare, PACK, pack (fits whose task has not ended are left), a second
     packer waits and gives up, a requeue between two packs (packed fits not redone, nothing
     charged), failures written to the shared .state and the node-local mirror, older per-file
-    results counted as done;
+    results counted as done; a fit worker's own log packed once its line has ended;
 13. spectra drains: every queued galaxy done once with at most --slots computing; the final
-    drains wait for the pass's fits; a drain without a slot takes nothing; a SpecModel setup
-    failure starts no galaxy;
+    drains wait for the pass's fits, but not for fits no worker is left to take; a drain without
+    a slot takes nothing; a SpecModel setup failure starts no galaxy;
 14. the status by hand of a 230,000-fit run in 1,150 shards takes seconds.
 15. shard robustness: a lasting read error stops repair and rebuild with nothing dropped or cut;
     a passing one is retried; rebuild finds the fits after a zeroed block; a re-packed fit whose
@@ -358,6 +360,39 @@ check("5e the same 4 failing again (already failed before) don't trip the breake
 rc, out = run(broot, "--record-failures", "fits", *bl, "--rc-dir", brc, "--breaker-min", "2",
               "--breaker-frac", "0.3")
 check("5f still exit 0 with lower thresholds: only fresh fits are judged", rc == 0, f"exit {rc}")
+# fit workers (the job script's queue): every worker that ran failed before taking a fit
+wroot = tempfile.mkdtemp()
+os.makedirs(os.path.join(wroot, "results", "t", "mass"))
+wpd = os.path.join(wroot, "pd")
+os.makedirs(os.path.join(wpd, "fitq", ".taken"))
+with open(os.path.join(wroot, "tasks.txt"), "w") as fh:
+    for i in range(10):
+        fh.write(f"cat.fits w{i} mass 0\n")
+        open(os.path.join(wpd, "fitq", f"w{i}_mass_seed0"), "w").write(f"cat.fits w{i} mass 0 /x\n")
+shutil.copy(os.path.join(wroot, "tasks.txt"), os.path.join(wpd, "w.fit"))
+open(os.path.join(wpd, "workers"), "w").write("worker1\nworker2\nworker3\n")
+for w in ("worker1", "worker2"):
+    open(os.path.join(wpd, w + ".claimed"), "w").close()
+    open(os.path.join(wpd, w + ".rc"), "w").write("1\n")
+    open(os.path.join(wpd, w + ".log"), "w").write("affinity ...\nModuleNotFoundError: No module named 'jax'\n")
+open(os.path.join(wpd, "worker3.rc"), "w").write("0\n")          # a line that found nothing to do
+wl = [os.path.join(wpd, "w.fit")]
+rc, out = run(wroot, "--record-failures", "fits", *wl, "--rc-dir", wpd)
+check("5g every fit worker that ended failed before taking a fit: exit 12 (breaker), nothing recorded",
+      rc == 12 and "every fit worker that ended (2) failed before starting any fit" in out
+      and "No module named" in out and not os.path.exists(os.path.join(wroot, "results", "t", ".state")),
+      f"exit {rc}: {out.strip()[:200]}")
+check("5h ... and the fits left in the queue are reported as never taken, not charged",
+      "10 never taken from the queue" in out, [l for l in out.splitlines() if "pass:" in l])
+os.rename(os.path.join(wpd, "fitq", "w0_mass_seed0"), os.path.join(wpd, "fitq", ".taken", "w0_mass_seed0"))
+open(os.path.join(wpd, "worker2.claimed"), "w").write("w0_mass_seed0\n")   # worker2 died during w0:
+open(os.path.join(wpd, "w0_mass_seed0.rc"), "w").write("137\n")             # its line charged w0
+rc, out = run(wroot, "--record-failures", "fits", *wl, "--rc-dir", wpd)
+rw = PS.Run(wroot, "t", "tasks.txt", waits=())
+check("5i one worker took a fit and died on it: no breaker, only that fit charged",
+      rc == 0 and rw.fails(os.path.join(wroot, "results", "t", "mass", "w0_mass_seed0")).get("fits") == 1
+      and "1 fits failure(s) recorded" in out and "9 never taken" in out, out.strip().splitlines()[-1])
+shutil.rmtree(wroot, ignore_errors=True)
 
 # 6. spectra attribution
 sroot = tempfile.mkdtemp()
@@ -713,6 +748,17 @@ rc, out = jrun(L4, "--pack")
 rc, out = run(jr, "--spectra", "0", run="j", tasks="t5.txt")
 check("12m then packed: by hand DONE 5 (4 in the shard, 1 in the old per-file layout)", "DONE 5" in out and rc == 0,
       out.splitlines()[0][:110])
+# a fit worker's own log: packed once its line has ended (<name>.rc), not while it runs
+wpd4 = os.path.join(L4, "work", "r0_p1")
+os.makedirs(wpd4)
+for w in ("worker1", "worker2"):
+    open(os.path.join(wpd4, w + ".log"), "w").write(f"{w}: 3 fits\n")
+open(os.path.join(wpd4, "worker1.rc"), "w").write("0\n")
+rc, out = jrun(L4, "--pack")
+ext = SH.read_index(SH.paths(os.path.join(jr, "results", "j", "shards"), SH.shard_name(1, 5))[1])["extra"]
+wl4 = sorted(m for m in ext if m.startswith("worker_logs/"))
+check("12n a fit worker's log is packed (worker_logs/<job>/<pass>.<worker>.log) once its line ended, not before",
+      rc == 0 and wl4 == ["worker_logs/9_0/r0_p1.worker1.log"], f"{wl4}; {out.strip()[:120]}")
 
 # 13. spectra drains: queue claims, slots, waiting for the pass's fits
 import spectra_nss as SPN                                          # noqa: E402
@@ -771,6 +817,22 @@ open(os.path.join(pdw, "77_mass_seed0.rc"), "w").write("0\n")
 t.join(5)
 check("13b a final drain waits while the pass's fits run, takes the late galaxy, then ends",
       waiting and not t.is_alive() and done == ["/x/g77_post.h5"])
+# fit workers: a fit without an exit code is waited for only while a worker line has not ended
+pdx = os.path.join(sh_root, "px")
+os.makedirs(pdx)
+open(os.path.join(pdx, "w.fit"), "w").write("cat.fits 79 mass 0\n")     # never taken by any worker
+open(os.path.join(pdx, "workers"), "w").write("worker1\nworker2\n")
+open(os.path.join(pdx, "worker1.rc"), "w").write("1\n")
+done.clear()
+t = threading.Thread(target=SPN.drain, args=(A(wait_pass=pdx),),
+                     kwargs=dict(process_fn=fake_process, make_model=lambda f: object()))
+t.start()
+time.sleep(0.4)
+waiting = t.is_alive()
+open(os.path.join(pdx, "worker2.rc"), "w").write("0\n")
+t.join(5)
+check("13e with fit workers: a final drain waits while a worker line runs, and stops once every one has "
+      "ended though a fit has no exit code (no worker left to take it)", waiting and not t.is_alive())
 # a drain with no free slot leaves the queue to the next one (no --wait-pass)
 for i in range(3):
     open(os.path.join(qd, f"h{i}"), "w").write(f"/x/h{i}_post.h5\n")
