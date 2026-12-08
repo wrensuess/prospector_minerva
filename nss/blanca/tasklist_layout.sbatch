@@ -6,7 +6,8 @@
 # (fit_config.py; e.g. production): the fit runs with nss_jax.py --priors priors/<PRIOR>.toml and
 # stores that prior; a PRIOR without its file stops the element (exit 9) before any work.
 # Production settings otherwise (nss_jax.py defaults): n_live 1000, num_delete 100, 32 inner steps,
-# tabulated mass prior, mass integrated out, 1e6 prior start, no MIRI.
+# tabulated mass prior, mass integrated out, 1e6 prior start, async slice chains (--strategy;
+# EXTRA="--no-full-npz --strategy blackjax" for blackjax's own), no MIRI.
 #
 # Where things are written (blanca/README.md, "Where results go"):
 #   - every per-fit file (json, log, _post.h5, _draws.npz, work lists, exit codes, temporary

@@ -29,6 +29,13 @@ The header prints the affinity (must be ONE PHYSICAL core: 1 CPU, or the 2 hyper
 one core on a hyperthreaded node with --hint=nomultithread) and the process's OS thread
 count; every timing line prints CPU/wall (~1.00 on one core without hyperthreads). On macOS there is no affinity, so Mac
 numbers are multi-threaded and do not stand in for one core.
+
+--strategy async: every run uses the fit's async update strategy (fit_engine.nss_algorithm,
+strategy "async") instead of blackjax's own; section A's per-chain counts then come from its
+recorder (blackjax's update_info is None for it): expansions = n_left + n_right - 2 per chain
+and slice step where both bracket ends were evaluated (async skips an end it never expands),
+and A also prints the evaluations the async chains used and the lanes it computed (passes x
+batch width), which with the n_live initial points (init) must equal the counted lanes.
 """
 import argparse
 import json
@@ -158,9 +165,16 @@ class Counter:
         return np.zeros(u.shape[:-1])
 
 
-def run(loglike_fn, d, n_it, collect=False):
-    algo = blackjax.nss(logprior_fn=logprior, loglikelihood_fn=loglike_fn,
-                        num_inner_steps=N_INNER, num_delete=N_DELETE)
+def run(loglike_fn, d, n_it, collect=False, strategy="blackjax"):
+    recs = []
+    if strategy == "async":
+        from fit_engine import nss_algorithm
+        rec = (lambda i: recs.append(jax.tree.map(np.asarray, i))) if collect else None
+        algo = nss_algorithm(logprior, loglike_fn, N_INNER, N_DELETE, strategy="async",
+                             recorder=rec)
+    else:
+        algo = blackjax.nss(logprior_fn=logprior, loglikelihood_fn=loglike_fn,
+                            num_inner_steps=N_INNER, num_delete=N_DELETE)
     key = jax.random.PRNGKey(SEED)
     key, k0 = jax.random.split(key)
     state = jax.jit(algo.init)(jax.random.uniform(k0, (N_LIVE, d), dtype=jnp.float64))
@@ -173,13 +187,24 @@ def run(loglike_fn, d, n_it, collect=False):
     for _ in range(n_it):
         key, sub = jax.random.split(key)
         state, info = step(sub, state)
-        if collect:
+        if collect and strategy != "async":
             ui = info.update_info
             infos.append((np.asarray(ui.num_expansions), np.asarray(ui.num_shrink)))
     jax.block_until_ready(state)
     wall, cpu = time.perf_counter() - t0, time.process_time() - c0
+    extra = {}
+    if collect and strategy == "async":
+        jax.effects_barrier()                    # every recorder callback has run
+        for c in recs:
+            # blackjax's num_expansions (initial bracket ends not counted): an end async
+            # never evaluated (count 0) had no expansions either
+            infos.append((np.maximum(c["n_left"] - 1, 0) + np.maximum(c["n_right"] - 1, 0),
+                          c["n_shrink"]))
+        extra = dict(async_used=int(sum(c["n_left"].sum() + c["n_right"].sum()
+                                        + c["n_shrink"].sum() for c in recs)),
+                     async_computed=int(sum((c["passes"] * c["widths"]).sum() for c in recs)))
     return dict(wall=wall, cpu=cpu, compile=compile_s, logZ=float(state.integrator.logZ),
-                infos=infos)
+                infos=infos, **extra)
 
 
 def micro(ll, model, rng, n=100, reps=400):
@@ -231,6 +256,9 @@ def main():
     ap.add_argument("--skip-counts", action="store_true",
                     help="skip section A (identical on every machine: 46564 calls in 60 iterations)")
     ap.add_argument("--out", default=os.path.join(HERE, "results/profile_58858.json"))
+    ap.add_argument("--strategy", choices=["blackjax", "async"], default="blackjax",
+                    help="update strategy of every run (fit_engine.nss_algorithm); async: "
+                         "section A's counts from its recorder")
     args = ap.parse_args()
     phot = read_photometry(args.catalog, [args.id])[0]
     model = build(phot)
@@ -239,7 +267,8 @@ def main():
     aff = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
     jax.block_until_ready(ll.batch(jnp.full((4, d), 0.5)))      # start XLA's thread pools
     ncore = physical_cores(aff)
-    out = {"n_it": args.n_it, "jax": jax.__version__, "blackjax": blackjax.__version__,
+    out = {"n_it": args.n_it, "strategy": args.strategy,
+           "jax": jax.__version__, "blackjax": blackjax.__version__,
            "affinity": aff, "physical_cores": ncore, "cpu_count": os.cpu_count(),
            "cpu_model": cpu_model(),
            "os_threads_after_first_jit": os_threads(), "host": os.uname().nodename,
@@ -269,11 +298,13 @@ def main():
         out["micro"] = mc
 
     if args.skip_counts:
-        c = {"calls": 46564 if args.id == "58858" else float("nan")}  # 58858: same everywhere
+        c = {"calls": 46564 if args.id == "58858" and args.strategy == "blackjax"
+             else float("nan")}                  # 58858 with blackjax: same everywhere
     else:
         print(f"\n== A. counts over the first {args.n_it} iterations", flush=True)
         cnt = Counter()
-        r = run(make_loglike(ll, counter=cnt), d, args.n_it, collect=True)
+        r = run(make_loglike(ll, counter=cnt), d, args.n_it, collect=True,
+                strategy=args.strategy)
         exps = np.stack([e for e, _ in r["infos"]])          # (n_it, n_delete, n_inner)
         shr = np.stack([s for _, s in r["infos"]])
         needed = int(np.sum(2 + exps + shr))
@@ -289,17 +320,27 @@ def main():
               f"({100 * needed / cnt.rows:.1f}% of computed); per chain-step mean expansions "
               f"{c['mean_expansions']:.2f}, shrinks {c['mean_shrinks']:.2f} "
               f"(max {c['max_expansions']}, {c['max_shrinks']})", flush=True)
+        if "async_computed" in r:
+            c.update(async_used=r["async_used"], async_computed=r["async_computed"])
+            print(f"  async: evaluations the chains used {r['async_used']} "
+                  f"({100 * r['async_used'] / cnt.rows:.1f}% of computed); lanes computed "
+                  f"(passes x width) {r['async_computed']} + {N_LIVE} initial live points "
+                  f"{'=' if r['async_computed'] + N_LIVE == cnt.rows else '!='} counted lanes",
+                  flush=True)
 
     print(f"\n== B. in-context timing, {args.n_it} iterations per variant", flush=True)
     out["variants"] = []
     for v in args.variants:
         if v == "tabulated":
             from tabulated_mass_prior import use_tabulated_mass_prior
-            r = run(make_loglike(JaxLogLike(use_tabulated_mass_prior(build(phot)))), d, args.n_it)
+            r = run(make_loglike(JaxLogLike(use_tabulated_mass_prior(build(phot)))), d, args.n_it,
+                    strategy=args.strategy)
         elif v.startswith("fix_"):
-            r = run(make_loglike(apply_fix(JaxLogLike(model), v)), d, args.n_it)
+            r = run(make_loglike(apply_fix(JaxLogLike(model), v)), d, args.n_it,
+                    strategy=args.strategy)
         else:
-            r = run(make_loglike(ll, extra=None if v == "baseline" else v), d, args.n_it)
+            r = run(make_loglike(ll, extra=None if v == "baseline" else v), d, args.n_it,
+                    strategy=args.strategy)
         out["variants"].append(dict(name=v, wall=r["wall"], cpu=r["cpu"], logZ=r["logZ"],
                                     compile=r["compile"]))
         print(f"  {v:10s} wall {r['wall']:7.1f} s  cpu/wall {r['cpu'] / r['wall']:.2f}  "

@@ -4,7 +4,7 @@ strategies in place of blackjax's, and record what every slice chain did.
   python lockstep_fit.py --strategy async --levels 100 50 25 -- \\
       --catalog minerva_uds_test15.fits --id 1197855 --tag async --out <dir> [nss_jax args]
 
---strategy blackjax   nss_jax.py exactly as in production (no recording): the reference
+--strategy blackjax   nss_jax.py with blackjax's own update (no recording): the reference
 --strategy lockstep   lockstep_strategy.lockstep_strategy: blackjax's algorithm, copied, with
                       per-chain counters (--slice-grid N also measures the share of each
                       first slice step's bracket inside the slice, for costing other schemes)
@@ -12,7 +12,9 @@ strategies in place of blackjax's, and record what every slice chain did.
                       widths for packing the last chains; default 100 50 25)
 
 Everything after "--" goes to nss_jax.py's own argument parser, so the fit (prior file,
-prior start, mass integrated out, postprocessing, the summary JSON) is the production one.
+prior start, mass integrated out, postprocessing, the summary JSON) is the production one,
+except that nss_jax.py's --strategy is set to blackjax unless given there (the strategies
+above are injected into blackjax.nss; nss_jax.py's own default is async).
 Writes <out>/<id>_<tag>_counts.npz next to the fit's files (not for blackjax):
   n_left, n_right, n_shrink   (iterations, num_delete, inner steps) evaluations per chain
                               and slice step: left / right stepping out (initial end
@@ -48,7 +50,15 @@ def main():
     fp.add_argument("--id")
     fp.add_argument("--out", default="results")
     fp.add_argument("--tag", default="jax")
+    fp.add_argument("--strategy", default=None)
     f, _ = fp.parse_known_args(rest)
+    if f.strategy is None:                       # nss_jax.py defaults to async: pin blackjax
+        rest = rest + ["--strategy", "blackjax"]
+        f.strategy = "blackjax"
+    if a.strategy != "blackjax" and f.strategy != "blackjax":
+        raise SystemExit("lockstep_fit.py injects its own strategy into blackjax.nss: leave "
+                         "nss_jax.py's --strategy at blackjax (or run nss_jax.py --strategy "
+                         "async directly)")
 
     import blackjax
     import nss_jax
