@@ -39,6 +39,14 @@ L(m, x) q(m; x) for each posterior sample (sample_logmass).
     mm.theta(x, logmass)                  # -> 26-d theta
     mm.sample_logmass(key, x)             # one posterior draw of logmass given x
 
+Photometry as an argument (jax_model.PhotArgs; nss_jax.py compiles once per process for every
+galaxy with the same band list and prior): mm.loglike_p(x, phot), mm.logprior_and_loglike_p,
+mm.sample_logmass_p(key, x, phot), mm.log_like_m_p(x, m, phot). The methods above are these with
+the model's own photometry (mm.phot). For the prior start, the emulator output does not depend on
+the galaxy (logmass is not a network input): mm.features(x) -> f (flux per 1e10 Msun in every band
+of the band list), then mm.logprior_and_loglike_f(x, f, phot) is the same number as
+mm.logprior_and_loglike_p(x, phot) (the same arithmetic, the network run elsewhere).
+
 The A_V cap (dust_prior.py) comes with the model: by default MassMarginal(model) applies the cap
 of the prior the model was built from (model.nss_prior_config.dust_cap(), the prior file's
 av_cap), so every caller fits the same prior. dust_cap="none" turns it off explicitly (tests
@@ -53,7 +61,7 @@ import numpy as np
 from jax.scipy.special import ndtr
 
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, REF_LOGMASS
-from jax_model import JaxLogLike
+from jax_model import JaxLogLike, PhotArgs, phot_args          # noqa: F401 (re-exported)
 from jax_prior import truncated_t2_ppf, truncnorm_ppf, uniform_ppf, loguniform_ppf, simple_ppf
 
 COARSE_DX = 0.05        # dex: the coarse grid over the whole prior range, for the prior integral
@@ -121,11 +129,13 @@ class MassMarginal:
             n_coarse = int(round((self.m_hi - self.m_lo) / COARSE_DX)) + 1
         self.mc = jnp.linspace(self.m_lo, self.m_hi, n_coarse)
         self.wc = self._trap_w(self.mc)
-        # outside the window, log L as a quadratic in the amplitude A (see _fine): its constant,
-        # and A on the coarse grid
-        fv, vo = np.asarray(self.ll._fv), np.asarray(self.ll._var_obs)
-        self._logl0 = float(-0.5 * np.sum(fv ** 2 / vo + np.log(2.0 * np.pi * vo)))
-        self._A_c = jnp.asarray(10.0 ** (np.asarray(self.mc) - REF_LOGMASS) * self.ll.mu)
+        # outside the window, log L as a quadratic in the amplitude A (see _fine): its constant
+        # (PhotArgs.logl0), and A on the coarse grid, 10^(m - REF) (galaxy-independent, numpy)
+        # times mu (the galaxy's)
+        self.phot = self.ll.phot                               # the model's own photometry
+        self._logl0 = float(self.phot.logl0)
+        self._A_c_unit = jnp.asarray(10.0 ** (np.asarray(self.mc) - REF_LOGMASS))
+        self._A_c = self._A_c_unit * self.phot.mu
         self.n_fine = int(n_fine)
         self.log_jac = float(np.log(self.zsol_hi - self.zsol_lo)
                              + np.sum(np.log(np.asarray(self.y_hi - self.y_lo))))
@@ -263,14 +273,61 @@ class MassMarginal:
 
     def log_like_m(self, x, m):
         """log L(m, x) on a vector of m: one emulator call."""
-        ll = self.ll
+        return self.log_like_m_p(x, m, self.phot)
+
+    def log_like_m_p(self, x, m, phot):
+        """log L(m, x) on a vector of m for the galaxy of phot (PhotArgs)."""
         th = self.theta(x, jnp.asarray(REF_LOGMASS, dtype=x.dtype))
-        f = ll.f_net(th)[ll._valid]
-        sig0 = (ll._sigma_mag / ARSINH_A) * jnp.sqrt(f ** 2 + 4.0 * ARSINH_B ** 2)
-        scale = (10.0 ** (m - REF_LOGMASS) * ll.mu)[:, None]
-        var = ll._var_obs[None, :] + (sig0[None, :] * scale) ** 2
-        r2 = (ll._fv[None, :] - f[None, :] * scale) ** 2 / var
-        return -0.5 * jnp.sum(r2 + jnp.log(2.0 * np.pi * var), axis=1)
+        fs, cs = self._scaled(self.ll.f_net(th), phot)
+        return self._band_logl(fs, cs, 10.0 ** (m - REF_LOGMASS) * phot.mu, phot)
+
+    def _scaled(self, f, phot):
+        """The network flux f (B,) in units of the observed error, fs = f / sqrt(var_obs), and the
+        emulator variance per unit amplitude A in units of var_obs, cs = sig0^2 / var_obs, with
+        sig0 = (sigma_mag / ARSINH_A) sqrt(f^2 + 4 ARSINH_B^2): the model flux at amplitude A
+        is f A, its variance sig0^2 A^2. Both are 0 on the bands the galaxy does not use (f is
+        set to 0 there, so not even an inf output of an unused band enters)."""
+        f = jnp.where(phot.mask, f, 0.0)
+        cs = (self.ll._sigma_mag_all / ARSINH_A) ** 2 * (f ** 2 + 4.0 * ARSINH_B ** 2) * phot.isig ** 2
+        return f * phot.isig, cs
+
+    @staticmethod
+    def _band_logl(fs, cs, A, phot):
+        """log L at amplitudes A (n,) (A = 10^(m - REF) mu), from _scaled's fs and cs (B,):
+        -1/2 sum over the used bands of r^2/var + ln(2 pi var), var = var_obs + sig0^2 A^2,
+        r = fv - f A. (n,)
+
+        In units of the observed error: phot.lognorm - 1/2 sum of t/d + ln d, with
+        t = (snr - fs A)^2 = r^2 / var_obs and d = 1 + cs A^2 = var / var_obs; an unused band has
+        t = 0 and d = 1, exact zeros without a mask. The bands go in groups of 4 (bands k,
+        k + K, k + 2K, k + 3K; K = B/4 rounded up, padded with t = 0, d = 1), each with one
+        division and one log: t1/d1 + ... + t4/d4 = [(t1 d2 + t2 d1) d34 + (t3 d4 + t4 d3) d12]
+        / (d12 d34) and ln d1 + ... + ln d4 = ln(d12 d34), d12 = d1 d2, d34 = d3 d4 (d >= 1; no
+        overflow below d ~ 1e77). The same sums to rounding (~1e-15 relative), with a quarter of
+        the divisions and logs, which dominate the cost of this grid. With no mask, XLA fuses
+        the divisions and logs into the band-sum reduction, as it did for the code before
+        PhotArgs; with a jnp.where mask over the padded bands it computed them in a separate
+        pass over all B bands (the per-iteration slowdown of the first compile-once version)."""
+        A = A[:, None]
+        t = (phot.snr[None, :] - fs[None, :] * A) ** 2
+        d = 1.0 + cs[None, :] * A ** 2
+        pad = (-d.shape[1]) % 4
+        if pad:
+            t = jnp.concatenate([t, jnp.zeros((t.shape[0], pad), t.dtype)], axis=1)
+            d = jnp.concatenate([d, jnp.ones((d.shape[0], pad), d.dtype)], axis=1)
+        k = d.shape[1] // 4
+        t1, t2, t3, t4 = (t[:, i * k:(i + 1) * k] for i in range(4))
+        d1, d2, d3, d4 = (d[:, i * k:(i + 1) * k] for i in range(4))
+        d12, d34 = d1 * d2, d3 * d4
+        p = d12 * d34
+        num = (t1 * d2 + t2 * d1) * d34 + (t3 * d4 + t4 * d3) * d12
+        return phot.lognorm - 0.5 * jnp.sum(num / p + jnp.log(p), axis=1)
+
+    def features(self, x):
+        """The galaxy-independent part of the likelihood at x: the network's flux per 1e10 Msun
+        in every band of the band list, at theta(clip(x), REF_LOGMASS); (B,)."""
+        xc = jnp.clip(x, 0.0, 1.0)
+        return self.ll.f_net(self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype)))
 
     # ------------------------------------------------------------------ fast path
     def _log_q_given(self, x, z, m, exp_r):
@@ -300,7 +357,7 @@ class MassMarginal:
         log_g = jax.scipy.special.logsumexp(lq_c + jnp.log(self.wc))
         return z, exp_c, log_g, lq_c
 
-    def _fine(self, xc, z, exp_c, lq_c):
+    def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
         """log(L q) on a fine grid of n_fine masses over +-N_SIG sigma around the likelihood's
         peak in mass, found analytically: the model flux is linear in A = 10^(m - REF) mu,
         so A is the weighted least-squares amplitude (two passes, the emulator variance
@@ -316,20 +373,31 @@ class MassMarginal:
         the noise, so the emulator's variance term is dropped and
             log L = logl0 + A S_fy - A^2 S_ff / 2,  S_fy = sum f d / v, S_ff = sum f^2 / v
         (the same band sums as A0 below). Exact as A -> 0, where faint galaxies' integrals live;
-        above the window it decays faster than the exact L, where L q is negligible anyway."""
+        above the window it decays faster than the exact L, where L q is negligible anyway.
+
+        phot: the galaxy (PhotArgs: its isig and snr are 0 on the bands it does not use, and f is
+        set to 0 there, so those bands add exact zeros to every band sum, with no mask in the
+        sums); None means this model's own galaxy (self.phot).
+        f: the network output at theta(xc, REF_LOGMASS) (features), if already computed."""
         ll = self.ll
+        if phot is None:
+            phot = self.phot
         th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
-        f = ll.f_net(th)[ll._valid]
-        sig0 = (ll._sigma_mag / ARSINH_A) * jnp.sqrt(f ** 2 + 4.0 * ARSINH_B ** 2)
-        S_fy = jnp.sum(f * ll._fv / ll._var_obs)
-        S_ff = jnp.sum(f ** 2 / ll._var_obs)
+        if f is None:
+            f = ll.f_net(th)
+        # the band sums in units of the observed error (_scaled; exact zeros on unused bands):
+        # with q = var_obs / var = 1 / (1 + cs A^2), f^2/var = fs^2 q and f fv/var = fs snr q
+        mu = phot.mu
+        fs, cs = self._scaled(f, phot)
+        S_fy = jnp.sum(fs * phot.snr)
+        S_ff = jnp.sum(fs ** 2)
         A0 = S_fy / S_ff
-        var1 = ll._var_obs + (sig0 * jnp.abs(A0)) ** 2
-        info = jnp.sum(f ** 2 / var1)
-        A1 = jnp.sum(f * ll._fv / var1) / info
+        q1 = 1.0 / (1.0 + cs * A0 ** 2)
+        info = jnp.sum(fs ** 2 * q1)
+        A1 = jnp.sum(fs * phot.snr * q1) / info
         ok = A1 > 0
         A1s = jnp.where(ok, A1, 1.0)
-        m_pk = jnp.log10(A1s / ll.mu) + REF_LOGMASS
+        m_pk = jnp.log10(A1s / mu) + REF_LOGMASS
         s_m = 1.0 / (jnp.sqrt(info) * A1s * np.log(10.0))
         # the prior can be steep where L peaks (deep in the mass-function tail): centre on
         # L q with one Newton step, shift = s_m^2 d log q / dm, and widen by the shift
@@ -344,10 +412,10 @@ class MassMarginal:
         b = jnp.where(ok, jnp.clip(centre + half, self.m_lo, self.m_hi), self.m_hi)
         # peak beyond a bound: the integrand falls from the bound at rate k = |d log(L q)/dm|
         lo_out, hi_out = ok & (centre < self.m_lo), ok & (centre > self.m_hi)
-        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * ll.mu
-        v_e = ll._var_obs + (sig0 * s_e) ** 2
-        r_e = ll._fv - f * s_e
-        dlogl = np.log(10.0) * s_e * jnp.sum(f * r_e / v_e + sig0 ** 2 * s_e * (r_e ** 2 / v_e - 1.0) / v_e)
+        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * mu
+        q_e = 1.0 / (1.0 + cs * s_e ** 2)                   # var_obs / v_e
+        rho = phot.snr - fs * s_e                           # r_e / sqrt(var_obs)
+        dlogl = np.log(10.0) * s_e * jnp.sum(q_e * (fs * rho + cs * s_e * (rho ** 2 * q_e - 1.0)))
         k = jnp.where(lo_out, -1.0, 1.0) * (dlogl + jnp.where(lo_out, slope_c[0], slope_c[-1]))
         w_edge = jnp.where(k > 0, jnp.clip(EDGE_NATS / jnp.maximum(k, 1e-30), 1e-7, 2.0 * half), 2.0 * half)
         a = jnp.where(lo_out, self.m_lo, jnp.where(hi_out, jnp.maximum(self.m_hi - w_edge, self.m_lo), a))
@@ -357,13 +425,11 @@ class MassMarginal:
         wf = self._trap_w(mf)
         # from the s table at the fine masses themselves (delta_t_dex has kinks at m = 9, 12)
         exp_f = self.exp_ratios_tab(self.log10_age(z), mf)
-        scale = (10.0 ** (mf - REF_LOGMASS) * ll.mu)[:, None]
-        var = ll._var_obs[None, :] + (sig0[None, :] * scale) ** 2
-        r2 = (ll._fv[None, :] - f[None, :] * scale) ** 2 / var
-        l_f = -0.5 * jnp.sum(r2 + jnp.log(2.0 * np.pi * var), axis=1)
+        l_f = self._band_logl(fs, cs, 10.0 ** (mf - REF_LOGMASS) * mu, phot)
         tot = l_f + self._log_q_given(xc, z, mf, exp_f)
         # the rest of the range, on the coarse grid (q is already there from the prior part)
-        tc = lq_c + self._logl0 + self._A_c * S_fy - 0.5 * self._A_c ** 2 * S_ff
+        A_c = self._A_c_unit * mu
+        tc = lq_c + phot.logl0 + A_c * S_fy - 0.5 * A_c ** 2 * S_ff
         if self.dust_cap is not None:
             tot = tot + self.dust_lnw(th, mf)
             tc = tc + self.dust_lnw(th, self.mc)
@@ -397,10 +463,19 @@ class MassMarginal:
         return self._dpr.lnw_jax(th[self.c_dust2], m, self.dust_cap)
 
     def logprior_and_loglike(self, x):
+        return self.logprior_and_loglike_p(x, self.phot)
+
+    def logprior_and_loglike_p(self, x, phot):
+        """(log g, log L') at x for the galaxy of phot (PhotArgs)."""
+        return self.logprior_and_loglike_f(x, None, phot)
+
+    def logprior_and_loglike_f(self, x, f, phot):
+        """logprior_and_loglike_p with the network output f = features(x) given (None: run
+        the network here)."""
         inside = jnp.all((x >= 0.0) & (x <= 1.0))
         xc = jnp.clip(x, 0.0, 1.0)
         z, exp_c, log_g, lq_c = self._prior_part(xc)
-        mf, wf, tot, rest = self._fine(xc, z, exp_c, lq_c)
+        mf, wf, tot, rest = self._fine(xc, z, exp_c, lq_c, phot, f)
         log_i = jax.scipy.special.logsumexp(
             jnp.concatenate([tot + jnp.log(wf)] + [self._cells(m, t, True)[2] for m, t in rest]))
         lp = jnp.where(inside & jnp.isfinite(log_g), log_g, -jnp.inf)
@@ -416,12 +491,19 @@ class MassMarginal:
     def loglike(self, x):
         return self.logprior_and_loglike(x)[1]
 
+    def loglike_p(self, x, phot):
+        return self.logprior_and_loglike_p(x, phot)[1]
+
     def sample_logmass(self, key, x):
         """One draw of logmass from L(m, x) q(m; x): a cell (window or the rest of the range) by
         its integral, then uniform within the cell."""
+        return self.sample_logmass_p(key, x, self.phot)
+
+    def sample_logmass_p(self, key, x, phot):
+        """sample_logmass for the galaxy of phot (PhotArgs)."""
         xc = jnp.clip(x, 0.0, 1.0)
         z, exp_c, _, lq_c = self._prior_part(xc)
-        mf, _, tot, rest = self._fine(xc, z, exp_c, lq_c)
+        mf, _, tot, rest = self._fine(xc, z, exp_c, lq_c, phot)
         left, width, lw = (jnp.concatenate(v) for v in
                            zip(*[self._cells(mf, tot)] + [self._cells(m, t, True) for m, t in rest]))
         k1, k2 = jax.random.split(key)

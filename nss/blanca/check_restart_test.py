@@ -1,7 +1,7 @@
 """Checks the outcome of the restart test (blanca/README.md, "Restart test"): a task-list job run
-with CHAOS=1 (blanca/chaos_monkey.sh), i.e. a pass where every fit fails at once, a preemption
-between two packs, a shard damaged as a crash could, a fit, `mpirun lb` and a spectra drain
-killed, finished fits damaged on local disk, a time-limit requeue, a status scan stalled across
+with CHAOS=1 (blanca/chaos_monkey.sh), i.e. a pass where every fit fails at once (every fit worker
+fails before taking a fit), a preemption between two packs, a shard damaged as a crash could, a fit
+worker in the middle of a fit, `mpirun lb` and a spectra drain killed, finished fits damaged on local disk, a time-limit requeue, a status scan stalled across
 the time-limit signal, a shell that does not act on it (the watchdog), and no node-local folder.
 Passes if the job nevertheless ended with every fit cleanly fitted, postprocessed, with spectra
 and in its shard, and no failure charged that was not a real one:
@@ -9,15 +9,16 @@ and in its shard, and no failure charged that was not a real one:
  1. every fit of the task list is DONE (pipeline_status.py, from the shard: fitted json, valid
     _post.h5 of the current format matching it, spectra) or BAD_INPUT (at least
     --expect-bad-input of them), nothing given up;
- 2. the shard is consistent (every member's crc32, nothing after its committed length) and no
-    temporary file is left in the run folder;
+ 2. the shard is consistent (every member's crc32, nothing after its committed length), no
+    temporary file is left in the run folder, and the fit workers' own logs are in the shard;
  3. every packed json is complete and records no unresolved postprocessing error; every packed
     _post.h5 opens and its draws and spectrum are finite;
  4. each damage in chaos_expect.txt had its expected outcome: the breaker tripped (and recorded
     nothing); fits packed before the preemption were never redone; the killed append was cut off;
     the zeroed member was found and its fit redone; locally damaged fits were refitted (their
-    earlier log is packed as .log.prev1) or rerun (rerun_standalone in the json); the killed fit
-    has exactly one counted failure; fits killed by the preemption or by mpirun's death have none;
+    earlier log is packed as .log.prev1) or rerun (rerun_standalone in the json); the fit its
+    worker was killed on has exactly one counted failure; the fits still in the queue then (taken
+    by other workers) and fits killed by the preemption or by mpirun's death have none;
     the stalled scan ended in a requeue by the trap and the stuck shell in one by the watchdog;
  5. failure counts overall: no fit has a fits failure except the SIGKILLed one; at most one
     spectra failure in all; the BAD_INPUT task has none;
@@ -96,6 +97,9 @@ def main():
     tmps = [f for pat in ("*.tmp.*", "*.spectra_tmp.*", "*.cut")
             for f in glob.glob(os.path.join(res, "**", pat), recursive=True)]
     check("2c no temporary files left in the run folder", not tmps, ", ".join(os.path.basename(t) for t in tmps[:5]))
+    wlogs = [m for name in SH.list_shards(sdir) for m in SH.read_index(SH.paths(sdir, name)[1])["extra"]
+             if m.startswith("worker_logs/")]
+    check("2d the fit workers' own logs are packed in the shard (worker_logs/)", wlogs, f"{len(wlogs)} log(s)")
 
     def member(f, suffix):
         e, name = r.packed[os.path.basename(f.stem)]
@@ -187,7 +191,7 @@ def main():
         if f is None:
             check(f"4 {base} {what}", False, "not in the task list")
             continue
-        if f.state != "DONE":
+        if f.state != "DONE" and not (outcome == "zero_fails" and f.state == "BAD_INPUT"):
             check(f"4 {base} {what}", False, f"not DONE ({f.state})")
             continue
         e_, _ = r.packed[base]
@@ -213,10 +217,12 @@ def main():
         elif outcome == "zero_fails":
             n = fails[base].get("fits", 0) - killed.get(base, 0)
             note = f" (its {killed[base]} SIGKILL failure set aside)" if base in killed else ""
-            check(f"4 {base} {what} -> killed, not failed (zero failures{note})", n == 0, f"fails {fails[base]}")
+            how = "left to the other workers, not charged" if what == "queued_at_worker_kill" else "killed, not failed"
+            check(f"4 {base} {what} -> {how} (zero failures{note})", n == 0, f"fails {fails[base]}")
         if what == "killed_fit":
             n = fails[base].get("fits", 0)
-            check(f"4 {base} killed fit counted as exactly one failure", n == killed[base], f"fails {fails[base]}")
+            check(f"4 {base} the fit its worker was SIGKILLed on counted as exactly one failure",
+                  n == killed[base], f"fails {fails[base]}")
 
     # 5. failure counts overall
     extra = {b: s.get("fits", 0) for b, s in fails.items() if s.get("fits", 0) != killed.get(b, 0)}

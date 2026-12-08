@@ -21,12 +21,25 @@ Termination uses the NSS-phase evidence alone, which is stricter than the total
 (the total also includes the discard phase).
 Only the best `keep_discards` discarded points keep their positions; the summary records
 the posterior weight of the rest, which must be negligible.
+
+Compile once per process (fit_engine.py): the photometry is an argument of every compiled
+function, and an engine per (band list, prior, settings) holds them, so a process fitting many
+galaxies compiles once. With --mass-coord marginal, the prior start's network outputs are reused
+by later galaxies on the same engine and seed. The one-galaxy command line is unchanged.
+
+Worker mode (--worker; the job scripts' fit lines, contract in blanca/README.md): fits queue items
+`Q/<ID>_<PRIOR>_seed<SEED>` (one line `CATALOG ID PRIOR SEED OUTDIR`) until --max-fits fits have
+started or the queue is empty; each fit as `nss_jax.py --catalog CATALOG --id ID --tag
+PRIOR_seedSEED --seed SEED --priors priors/PRIOR.toml --out OUTDIR <the worker's per-fit
+options>` would run it, with its own log OUTDIR/<stem>.log, its rc in PD/<stem>.rc and its
+_post.h5 queued for spectra (--spec-queue). See worker_main.
 """
 import argparse
 import os
 import resource
 import sys
 import time
+import traceback
 
 _T_PROCESS0 = time.time()        # for the summary's process_elapsed_s (from the imports on)
 
@@ -37,18 +50,19 @@ import jax
 import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
-import blackjax
-from blackjax.ns.utils import finalise, log_weights
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nss_efsps import build, summarise
 from efsps_photfit import config as C
 from efsps_photfit.catalog import CatalogRefusal, _norm_id
 from photometry import read_photometry
-from jax_model import JaxLogLike
+from jax_model import JaxLogLike, phot_args                     # noqa: F401 (JaxLogLike: API)
 from tabulated_mass_prior import use_tabulated_mass_prior
 from provenance import provenance, write_json_atomic
 import malloc_tools
+import fit_engine
+from fit_engine import (ENGINES, EMULATORS, COMPILES, nss_algorithm, cube_logprior,
+                        log_weights_fixed, finalise_np, logsumexp_np, PeakMemory)
 
 #: Fit status in the summary JSON ("status"). Only "ok" is a finished fit whose posterior is
 #: complete; pipeline_status.py treats "bad_input" as final (never retried) and anything
@@ -73,9 +87,12 @@ def _log1mexp(x):
     return np.where(x > -0.693, np.log(-np.expm1(x)), np.log1p(-np.exp(x)))
 
 
-def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discards=10000):
+def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discards=10000,
+                batch_eval=None):
     """Evaluate n_total prior draws; return the best n_live as the first live set, plus
-    the bookkeeping of the n_total - n_live points deleted without replacement."""
+    the bookkeeping of the n_total - n_live points deleted without replacement.
+    Batch b is u = uniform(fold_in(key, b), (batch, d)), ranked by loglike_batch(u), or by
+    batch_eval(b, u) if given (fit_engine: the batch index finds cached network outputs)."""
     n_batches = -(-n_total // batch)
     all_l = np.empty(n_total)
     m_keep = n_live + keep_discards
@@ -84,7 +101,7 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
     for b in range(n_batches):
         m = min(batch, n_total - b * batch)
         u = jax.random.uniform(jax.random.fold_in(key, b), (batch, d), dtype=jnp.float64)
-        lb = np.asarray(loglike_batch(u))[:m]
+        lb = np.asarray(loglike_batch(u) if batch_eval is None else batch_eval(b, u))[:m]
         u = np.asarray(u)[:m]
         all_l[b * batch:b * batch + m] = lb
         cu, cl = np.concatenate([buf_u, u]), np.concatenate([buf_l, lb])
@@ -132,48 +149,95 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
 
 def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                 max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
-                keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None):
+                keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None,
+                engines=None, phot=None):
     """dust_cap: None (default) = the A_V cap of the prior the model was built from
     (model.nss_prior_config, the prior file's av_cap); "none" = no cap; a dict (dust2 units)
     replaces it (mass_marginal.model_dust_cap). The cap lives in the mass integral, so
-    mass_coord "cdf" refuses a prior whose av_cap is on."""
+    mass_coord "cdf" refuses a prior whose av_cap is on.
+
+    The compiled functions come from an engine (fit_engine.py) of `engines` (default the
+    process's fit_engine.ENGINES), built on first use and reused by every later call with the
+    same band list, prior side and settings; phot (jax_model.PhotArgs) defaults to the model's
+    own photometry. res["engine"] says whether the engine was reused and what this call
+    compiled."""
     from mass_marginal import model_dust_cap
     if model_dust_cap(model, dust_cap) is not None and mass_coord != "marginal":
         raise ValueError("the prior's A_V cap (av_cap) is applied only with --mass-coord "
                          f"marginal, not {mass_coord}; use a prior file with av_cap = \"none\"")
-    if mass_coord == "cdf":
-        ll = JaxLogLike(model)
-        res = run_nss_core(ll, model.n_dim, n_live, num_delete,
-                           num_inner_steps, seed, termination, max_seconds, log_every,
-                           n_prior_start, prior_batch, keep_discards,
-                           max_iterations=max_iterations)
-        res["emu_dtype"] = getattr(ll, "emu_dtype", "float64")
-        return res
-    if mass_coord != "marginal":
+    if mass_coord not in ("cdf", "marginal"):
         raise ValueError(f"unknown mass coordinate {mass_coord!r}")
-    # mass integrated out of the likelihood (mass_marginal.py): 25 sampled parameters;
-    # prior draws in the standard 26-d cube, mapped to the sampled coordinates
-    from mass_marginal import MassMarginal
-    mm = MassMarginal(model, dust_cap=dust_cap)
-    res = run_nss_core(mm.loglike, mm.n_dim, n_live, num_delete, num_inner_steps, seed,
-                       termination, max_seconds, log_every, n_prior_start, prior_batch,
-                       keep_discards, logprior=mm.logprior, d_u=model.n_dim,
-                       loglike_u=lambda u: mm.loglike(mm._x_from_u(u)[0]),
-                       to_x=lambda U: mm.x_from_u(U)[0], max_iterations=max_iterations)
-    res["emu_dtype"] = getattr(mm.ll, "emu_dtype", "float64")
-    res["mass_marginal"] = mm
-    if res["status"] == "nonfinite":
-        return res                     # no usable weights: no mass draws (summary only)
-    # the mass posterior: one draw of logmass from L(m, x) q(m; x) per sample
-    x = jnp.asarray(res["u"])
-    draw = jax.jit(jax.vmap(mm.sample_logmass))
-    keys = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(seed), 7), x.shape[0])
-    m = np.concatenate([np.asarray(draw(keys[i:i + 5000], x[i:i + 5000]))
-                        for i in range(0, x.shape[0], 5000)])
-    res["theta"] = np.concatenate([np.asarray(mm.batch_theta(x[i:i + 5000], jnp.asarray(m[i:i + 5000])))
-                                   for i in range(0, x.shape[0], 5000)])
-    res["logmass_draws"] = m
+    engines = ENGINES if engines is None else engines
+    c0 = COMPILES.snapshot()
+    eng, how = engines.get(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
+                           dust_cap=dust_cap)
+    eng_compile0 = eng.compile_s
+    phot = phot_args(model) if phot is None else phot
+    sampler = eng.sampler(phot)
+    res = _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
+                   prior_batch, keep_discards, max_iterations)
+    res["emu_dtype"] = eng.emu_dtype
+    if mass_coord == "marginal":
+        res["mass_marginal"] = eng.mm
+        if res["status"] != "nonfinite":       # no usable weights: no mass draws (summary only)
+            # the mass posterior: one draw of logmass from L(m, x) q(m; x) per sample
+            m = eng.mass_draws(res["u"], seed, phot)
+            res["theta"] = eng.theta(res["u"], m)
+            res["logmass_draws"] = m
+    eng.n_fits += 1
+    c1 = COMPILES.snapshot()
+    res["engine"] = {
+        "reused": how == "reused", "how": how,
+        "key": {"bands": len(eng.key[0]), "prior_sha256": eng.key[1], "emulator_md5": eng.key[2],
+                "mass_coord": eng.key[3], "mass_prior": eng.key[4], "n_live": eng.key[5],
+                "num_delete": eng.key[6], "num_inner_steps": eng.key[7],
+                "prior_batch": eng.key[8], "emu_dtype": eng.key[9]},
+        "prior_fingerprint": eng.fingerprint,
+        "build_s": eng.build_s if how != "reused" else 0.0,
+        "compile_once_s": eng.compile_s,
+        "compile_s_this_fit": eng.compile_s - eng_compile0 + (eng.build_s if how != "reused" else 0.0),
+        "prior_draw_cache": sampler.cache_info.get("cache", "off"),
+        "prior_draw_cache_mb": eng.cache_mb(),
+        "fits_on_engine": eng.n_fits,
+        "engines_built_in_process": engines.n_built,
+        # XLA compiles: of this call (sampling, mass draws, theta), then (fit_one) of the whole
+        # fit from the model's build to the json, and of the process so far
+        "xla_compiles_run": c1[0] - c0[0],
+        "xla_compiles_this_fit": c1[0] - c0[0],
+        "xla_compile_s_this_fit": c1[1] - c0[1],
+        "xla_compiles_process": c1[0],
+        "xla_compile_s_process": c1[1]}
     return res
+
+
+class _PlainSampler:
+    """run_nss_core's functions of u, compiled for this call (no photometry argument)."""
+
+    def __init__(self, loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x):
+        self.loglike_u = loglike_u
+        self.d, self.d_u = d, d_u
+        self.other = to_x is not None
+        self._to_x = to_x
+        self.algo = nss_algorithm(logprior, loglike, num_inner_steps, num_delete)
+        self.cache_info = {"cache": "off"}
+
+    def prior_evaluator(self, k0, n_total, batch):
+        t0 = time.time()
+        f = jax.jit(jax.vmap(self.loglike_u)).lower(
+            jnp.zeros((batch, self.d_u), jnp.float64)).compile()
+        return (lambda b, u: f(u)), time.time() - t0
+
+    def prior_done(self):
+        pass
+
+    def to_x(self, U):
+        return self._to_x(U)
+
+    def init(self, live0):
+        return jax.jit(self.algo.init)(live0)
+
+    def compile_step(self, key, state):
+        return jax.jit(self.algo.step).lower(key, state).compile()
 
 
 def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
@@ -192,29 +256,36 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
     Other sampling coordinates (mass_marginal.MassMarginal): logprior is their prior
     log-density; prior draws (standard start and prior start) are made in the standard
     d_u-dimensional cube, ranked with loglike_u, and mapped with to_x. With all four left
-    at None this is the standard run, unchanged."""
+    at None this is the standard run, unchanged.
+
+    Compiles everything for this call (fits use run_nss_jax, whose engine compiles once per
+    process); the loop is the same (_nss_run)."""
     if logprior is None:
-        def logprior(u):
-            return jnp.where(jnp.all((u >= 0.0) & (u <= 1.0)), 0.0, -jnp.inf)
-    other = to_x is not None
+        logprior = cube_logprior
     d_u = d if d_u is None else d_u
     loglike_u = loglike if loglike_u is None else loglike_u
+    sampler = _PlainSampler(loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x)
+    return _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
+                    prior_batch, keep_discards, max_iterations)
 
-    algo = blackjax.nss(logprior_fn=logprior, loglikelihood_fn=loglike,
-                        num_inner_steps=num_inner_steps, num_delete=num_delete)
+
+def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_every=50,
+             n_prior_start=None, prior_batch=20000, keep_discards=10000, max_iterations=None):
+    """The NSS run of run_nss_core / run_nss_jax, driving `sampler` (prior_evaluator, to_x,
+    init, compile_step: fit_engine.EngineSampler or _PlainSampler)."""
+    d, d_u, other = sampler.d, sampler.d_u, sampler.other
     key = jax.random.PRNGKey(seed)
     key, k0 = jax.random.split(key)
     ps = None
     t_c = time.time()
     if n_prior_start is not None and n_prior_start > n_live:
-        batch_fn = jax.jit(jax.vmap(loglike_u)).lower(
-            jnp.zeros((prior_batch, d_u), jnp.float64)).compile()
-        compile_prior_s = time.time() - t_c
-        ps = prior_start(batch_fn, d_u, n_live, int(n_prior_start), k0, prior_batch,
-                         keep_discards)
+        batch_eval, compile_prior_s = sampler.prior_evaluator(k0, int(n_prior_start), prior_batch)
+        ps = prior_start(None, d_u, n_live, int(n_prior_start), k0, prior_batch,
+                         keep_discards, batch_eval=batch_eval)
+        sampler.prior_done()
         if other:
-            ps["live_u"] = to_x(ps["live_u"])
-            ps["kept_u"] = to_x(ps["kept_u"]) if len(ps["kept_u"]) else np.empty((0, d))
+            ps["live_u"] = sampler.to_x(ps["live_u"])
+            ps["kept_u"] = sampler.to_x(ps["kept_u"]) if len(ps["kept_u"]) else np.empty((0, d))
         malloc_tools.release_free_memory()       # memory only (malloc_tools.py)
         print(f"  prior start: {ps['n_total']} draws in {ps['eval_s']:.1f} s; threshold "
               f"log L {ps['threshold']:.2f}; E[log X] at handover {ps['logx_expected']:.3f}",
@@ -225,9 +296,9 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
         compile_prior_s = 0.0
         live0 = jax.random.uniform(k0, (n_live, d_u), dtype=jnp.float64)
         if other:
-            live0 = jnp.asarray(to_x(np.asarray(live0)))
-    state = jax.jit(algo.init)(live0)
-    step = jax.jit(algo.step).lower(key, state).compile()
+            live0 = jnp.asarray(sampler.to_x(np.asarray(live0)))
+    state = sampler.init(live0)
+    step = sampler.compile_step(key, state)
     compile_s = time.time() - t_c + compile_prior_s
     # the compile's ~0.8 GB, freed but kept by glibc (memory only; malloc_tools.py)
     malloc_tools.release_free_memory()
@@ -274,11 +345,11 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
     # back to the system when freed, instead of growing the heap (memory only; malloc_tools.py)
     malloc_tools.mmap_large_allocations()
 
-    final = finalise(state, dead, update_info=False)
+    # finalise and log_weights as blackjax's, with fixed shapes (fit_engine: no compile per
+    # number of dead points)
+    u_out, logl_out, logl_birth = finalise_np(state, dead)
     key, kw = jax.random.split(key)
-    logw = np.asarray(log_weights(kw, final, shape=100))
-    u_out = np.asarray(final.particles.position)
-    logl_out = np.asarray(final.particles.loglikelihood)
+    logw = log_weights_fixed(kw, logl_out, logl_birth, shape=100)
     extra = {}
     if ps is not None:
         # Scale the NSS phase by the handover volume: the contour of the last deleted
@@ -289,7 +360,7 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
         log_xh = np.log(np.asarray(jax.random.beta(
             kb, n_live + 1, ps["n_total"] - n_live, shape=(logw.shape[1],), dtype=jnp.float64)))
         logw = logw + log_xh[None, :]
-        logz_nss = np.asarray(jax.scipy.special.logsumexp(logw, axis=0))
+        logz_nss = logsumexp_np(logw, axis=0)
         logz_draws = np.logaddexp(logz_nss, ps["logz_disc"])
         kept = np.repeat(ps["kept_logw"][:, None], logw.shape[1], axis=1)
         logw = np.concatenate([kept, logw])
@@ -308,7 +379,7 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
             "eval_s": ps["eval_s"]}}
         wall += ps["eval_s"]
     else:
-        logz_draws = np.asarray(jax.scipy.special.logsumexp(logw, axis=0))
+        logz_draws = logsumexp_np(logw, axis=0)
     lw = logw.mean(axis=1)
     with np.errstate(invalid="ignore"):            # all -inf gives NaN weights: "nonfinite"
         lw -= lw.max()
@@ -321,12 +392,14 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
                 status=status, cb=_NoCounts(), **extra)
 
 
-def main():
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--catalog", required=True)
-    p.add_argument("--id", required=True)
-    p.add_argument("--out", default="results")
-    p.add_argument("--tag", default="jax")
+    # --catalog/--id are required, and --catalog/--id/--out/--tag/--seed/--priors are refused with
+    # --worker (each queue item gives them); their defaults are applied in main
+    p.add_argument("--catalog", default=None, help="the catalogue (required)")
+    p.add_argument("--id", default=None, help="the galaxy's id (required)")
+    p.add_argument("--out", default=None, help="output folder (default results)")
+    p.add_argument("--tag", default=None, help="output name tag (default jax)")
     # defaults = the production setting validated on Blanca (STATUS.md section 5)
     p.add_argument("--n-live", type=int, default=1000)
     p.add_argument("--num-delete", type=int, default=100)
@@ -334,7 +407,7 @@ def main():
                    help="slice steps per new point. Default 32 with --mass-coord marginal "
                         "(chosen 2026-11-11 from 20-seed Blanca tests at 16-78 on 21 galaxies), "
                         "130 with --mass-coord cdf (the earlier standard)")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=None, help="random seed (default 0)")
     p.add_argument("--termination", type=float, default=-3.0)
     p.add_argument("--max-seconds", type=float, default=5400.0,
                    help="stop sampling after this many seconds (prior start not counted); the "
@@ -374,7 +447,60 @@ def main():
     p.add_argument("--include-miri", action="store_true",
                    help="fit MIRI bands too. Off by default: MIRI is fitted only when "
                         "explicitly asked for")
-    args = p.parse_args()
+    w = p.add_argument_group("worker mode (fit queue items until --max-fits or the queue is empty; "
+                             "see worker_main)")
+    w.add_argument("--worker", action="store_true",
+                   help="fit queue items (files Q/<ID>_<PRIOR>_seed<SEED>, one line CATALOG ID "
+                        "PRIOR SEED OUTDIR) in this one process, compiling once")
+    w.add_argument("--queue", default=None, metavar="Q", help="the queue folder")
+    w.add_argument("--pass-dir", default=None, metavar="PD",
+                   help="folder of the rc, skip and claimed files")
+    w.add_argument("--worker-id", default=None, metavar="NAME",
+                   help="this worker's name (PD/NAME.claimed)")
+    w.add_argument("--max-fits", type=int, default=10,
+                   help="stop after this many fits have started (skips not counted); default 10")
+    w.add_argument("--latest-start", type=float, default=None, metavar="EPOCH",
+                   help="claims after this time (seconds since 1970) are skipped (PD/STEM.skip)")
+    w.add_argument("--spec-queue", default=None, metavar="QS",
+                   help="queue each finished fit's _post.h5 for spectra here")
+    return p
+
+
+#: per-fit options that a queue item gives, refused with --worker
+ITEM_OPTIONS = ("catalog", "id", "out", "tag", "seed", "priors")
+
+
+def main(argv=None):
+    p = build_parser()
+    args = p.parse_args(argv)
+    if args.worker:
+        given = [o for o in ITEM_OPTIONS if getattr(args, o) is not None]
+        if given:
+            p.error("with --worker, " + ", ".join("--" + o for o in given) + " come from each "
+                    "queue item and must not be given")
+        missing = [o for o in ("queue", "pass_dir", "worker_id") if getattr(args, o) is None]
+        if missing:
+            p.error("--worker needs " + ", ".join("--" + o.replace("_", "-") for o in missing))
+        return worker_main(args)
+    if args.catalog is None or args.id is None:
+        p.error("the following arguments are required: "
+                + ", ".join(o for o, v in (("--catalog", args.catalog), ("--id", args.id)) if v is None))
+    args.out = "results" if args.out is None else args.out
+    args.tag = "jax" if args.tag is None else args.tag
+    args.seed = 0 if args.seed is None else args.seed
+    pm = PeakMemory()
+    pm.start()
+    fit_one(args, t_fit0=_T_PROCESS0, elapsed_from="process start (imports included)", peak=pm)
+
+
+def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
+    """One galaxy's fit, exactly as the one-galaxy command line runs it (args: the parsed
+    options with --catalog/--id/--out/--tag/--seed/--priors set). Writes <out>/<id>_<tag>.json
+    (and .npz, _draws.npz, _post.h5 as asked) and returns the summary written (None if
+    nothing was written). Raises (SystemExit for refusals) on anything that is not this
+    galaxy's deterministic input failure. t_fit0: the time process_elapsed_s counts from
+    (elapsed_from says which); peak: a started PeakMemory for this fit's peak memory."""
+    c_fit0 = COMPILES.snapshot()
     args.n_prior_start = int(args.n_prior_start)
     import fit_config
     # the prior file: a setup error (not this galaxy's), so it fails loudly, before any work
@@ -400,17 +526,20 @@ def main():
     except CatalogRefusal as e:
         if not _per_object_refusal(e):
             raise                      # the catalogue itself is unreadable: not this galaxy's
-        return write_bad_input(args, str(e))
+        return write_bad_input(args, str(e), t_fit0, elapsed_from)
     try:                               # zred from the catalogue: this galaxy's value, or bad_input
         cfg = cfg.resolve_redshift(args.catalog, phot.id)
     except fit_config.BadRedshift as e:
-        return write_bad_input(args, str(e))
+        return write_bad_input(args, str(e), t_fit0, elapsed_from)
     try:
-        model = build(phot, priors=cfg)
+        # the emulator of this band list, if this process has loaded it (nss_efsps.build checks it)
+        model = build(phot, priors=cfg, emu=EMULATORS.get(phot.bands))
+        EMULATORS.put(model.emu)
     except ValueError as e:
         if str(e) != NO_VALID_PHOTOMETRY:
             raise
-        return write_bad_input(args, f"{args.catalog}: object {phot.id}: {e}")
+        return write_bad_input(args, f"{args.catalog}: object {phot.id}: {e}", t_fit0,
+                               elapsed_from)
     if args.mass_prior == "tabulated":
         use_tabulated_mass_prior(model)
     if args.num_inner_steps is None:
@@ -427,7 +556,7 @@ def main():
     res = run_nss_jax(model, args.n_live, args.num_delete, args.num_inner_steps, args.seed,
                       args.termination, args.max_seconds, n_prior_start=args.n_prior_start,
                       keep_discards=args.keep_discards, mass_coord=args.mass_coord,
-                      max_iterations=args.max_iterations)
+                      max_iterations=args.max_iterations, engines=engines)
     summary, theta = summarise(model, res, phot, args, args.tag)
     status = res["status"]
     if status != "nonfinite" and not (np.isfinite(summary["logZ"]) and np.isfinite(summary["logZ_err"])
@@ -444,6 +573,7 @@ def main():
                              "logl/max_logL are the mass-marginal L', logZ is the same evidence")
     summary["mass_coord"] = args.mass_coord
     summary["compile_s"] = res["compile_s"]
+    summary["engine"] = res["engine"]
     summary["mass_prior"] = args.mass_prior
     summary["malloc_tuning"] = malloc_tools.ENABLED
     summary["xla_flags"] = os.environ.get("XLA_FLAGS", "")
@@ -499,8 +629,29 @@ def main():
                 # keep the posterior, so postprocess_nss.py can be rerun on it standalone
                 save_full_npz()
                 summary["postprocess"]["full_npz_saved_for_rerun"] = True
-    summary["process_elapsed_s"] = time.time() - _T_PROCESS0
-    summary["peak_rss_mb"] = peak_rss_mb()
+    c_fit1 = COMPILES.snapshot()          # every XLA compile of this fit, build to here
+    summary["engine"]["xla_compiles_this_fit"] = c_fit1[0] - c_fit0[0]
+    summary["engine"]["xla_compile_s_this_fit"] = c_fit1[1] - c_fit0[1]
+    summary["engine"]["xla_compiles_process"] = c_fit1[0]
+    summary["engine"]["xla_compile_s_process"] = c_fit1[1]
+    summary["process_elapsed_s"] = time.time() - t_fit0
+    summary["process_elapsed_from"] = elapsed_from
+    if peak is not None:
+        summary["peak_memory_mb"], summary["peak_memory_how"] = peak.peak_mb()
+    if getattr(args, "worker", False):
+        # a worker runs many fits: the process's lifetime RSS peak is not this fit's. Linux:
+        # VmHWM after the per-fit reset (= peak_memory_mb); macOS: none (RSS keeps freed pages)
+        per_fit = (peak is not None and sys.platform.startswith("linux")
+                   and "reset per fit" in (summary.get("peak_memory_how") or ""))
+        summary["peak_rss_mb"] = summary["peak_memory_mb"] if per_fit else None
+        summary["peak_rss_how"] = ("worker mode: VmHWM this fit (reset at its start)" if per_fit
+                                   else "worker mode: no per-fit RSS peak on this system "
+                                        "(see peak_memory_mb)")
+    else:
+        summary["peak_rss_mb"] = peak_rss_mb()
+        summary["peak_rss_how"] = ("ru_maxrss: peak resident set of this one-fit process"
+                                   + (" (macOS: overstates, freed pages stay counted)"
+                                      if sys.platform == "darwin" else ""))
     # atomically (tmp + fsync + replace): job scripts take a valid json as "this fit is
     # finished", so a fit killed while writing it must not leave a truncated one behind.
     # Non-finite numbers are written as null (JSON has no NaN).
@@ -520,6 +671,264 @@ def main():
     if "z_weight_by_bin" in s:
         print(f"[{phot.id}] z weight by bin: {s['z_weight_by_bin']}; z at max logL "
               f"{s['z_at_max_logL']:.3f}")
+    e = s["engine"]
+    print(f"[{phot.id}] engine {'reused' if e['reused'] else 'new'}, prior-draw cache "
+          f"{e['prior_draw_cache']}, {e['xla_compiles_this_fit']} XLA compiles this fit "
+          f"({e['xla_compiles_process']} in the process)", flush=True)
+    return summary
+
+
+
+
+# ------------------------------------------------------------------ worker mode
+def _affinity_line():
+    """The job script's AFF line: the CPUs this process may run on and how many physical cores
+    they are."""
+    if not hasattr(os, "sched_getaffinity"):
+        return f"affinity: not available on this system ({sys.platform})"
+    a = sorted(os.sched_getaffinity(0))
+    try:
+        c = {open(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list").read().strip()
+             for i in a}
+        return f"affinity {a} = {len(c)} physical core(s)"
+    except OSError as e:
+        return f"affinity {a} = ? physical core(s) ({e})"
+
+
+def _read_item(path):
+    """CATALOG ID PRIOR SEED OUTDIR of a queue file, or None if it is gone or malformed."""
+    try:
+        with open(path) as fh:
+            f = fh.read().split()
+    except OSError:
+        return None
+    if len(f) != 5:
+        return None
+    return f
+
+
+def _claim(q, current):
+    """Claim the next queue item: rename Q/STEM to Q/.taken/STEM (a rename failing because the
+    item is gone means another worker took it; any other failure raises, see _rename_claim). Items with the CATALOG and PRIOR of `current` (the worker's engine) first,
+    by name; then any, by name. -> (stem, fields or None if malformed) or None (queue empty)."""
+    taken = os.path.join(q, ".taken")
+    os.makedirs(taken, exist_ok=True)
+    while True:
+        names = sorted(n for n in os.listdir(q) if not n.startswith("."))
+        if not names:
+            return None
+        items = [(n, _read_item(os.path.join(q, n))) for n in names]
+        if current is not None:
+            items = ([it for it in items if it[1] and (it[1][0], it[1][2]) == current]
+                     + [it for it in items if not (it[1] and (it[1][0], it[1][2]) == current)])
+        for n, f in items:
+            try:
+                _rename_claim(q, n, taken)
+            except FileNotFoundError:
+                if not os.path.exists(os.path.join(q, n)):
+                    continue                 # the item is gone: another worker took it
+                raise
+            if f is None:                    # read before the rename failed: read the claimed copy
+                f = _read_item(os.path.join(taken, n))
+            return n, f
+        # every rename failed: the queue changed under us; look again
+
+
+def _rename_claim(q, n, taken):
+    """os.rename(Q/n, Q/.taken/n). Only the item's own disappearance (ENOENT, the item gone)
+    means another worker took it; anything else (Q/.taken missing, EACCES, ...) is not
+    retried in a loop: Q/.taken is recreated once and the rename tried again, then it raises
+    (the worker exits non-zero instead of spinning)."""
+    src, dst = os.path.join(q, n), os.path.join(taken, n)
+    try:
+        os.rename(src, dst)
+        return
+    except FileNotFoundError:
+        if not os.path.exists(src):
+            raise                            # the item is gone (another worker): the caller skips it
+        err = sys.exc_info()[1]
+    except OSError as e:
+        err = e
+    print(f"[worker] claiming {n}: {err!r}; recreating {taken} and trying once more", flush=True)
+    os.makedirs(taken, exist_ok=True)
+    try:
+        os.rename(src, dst)
+    except FileNotFoundError as e:
+        if not os.path.exists(src):
+            raise                            # taken meanwhile
+        raise OSError(f"cannot claim {src}: {e!r} (after recreating {taken})") from e
+
+
+def _write_atomic(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+class _FdRedirect:
+    """fd-level redirect of stdout and stderr (C-level output included) to a file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.fh = open(self.path, "w")
+        try:
+            self.saved = os.dup(1), os.dup(2)
+        except OSError:
+            self.fh.close()
+            raise
+        os.dup2(self.fh.fileno(), 1)
+        os.dup2(self.fh.fileno(), 2)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os.dup2(self.saved[0], 1)
+            os.dup2(self.saved[1], 2)
+            os.close(self.saved[0])
+            os.close(self.saved[1])
+            self.fh.close()
+        return False
+
+
+def worker_main(args):
+    """--worker: claim queue items one at a time and fit each in this process (contract:
+    the job script blanca/tasklist_layout.sbatch). Per item STEM = <ID>_<PRIOR>_seed<SEED>:
+    after a successful claim, STEM is appended to PD/NAME.claimed. Past --latest-start the item
+    is skipped (empty PD/STEM.skip, not counted towards --max-fits). Otherwise stdout and stderr
+    go to OUTDIR/STEM.log (the affinity line, the fit's own output, then the peak-memory line),
+    the fit runs as the one-galaxy command line would (fit_one), rc = 0 for a fit that ended
+    normally (any status, bad_input included), 1 for an exception, a SystemExit's non-zero int
+    code otherwise 1; the worker goes on. Then: with --spec-queue, rc 0, a non-empty json and a
+    _post.h5, the _post.h5 path is queued (QS/.STEM then renamed to QS/STEM; a failure there is
+    logged and leaves rc 0); a fit log that cannot be opened is rc 1; if rc != 0, a 2 s
+    pause; PD/STEM.rc written atomically; one line to the worker's own stdout. Exit 0 after
+    --max-fits fits have started or when the queue is empty."""
+    q, pd, name = args.queue, args.pass_dir, args.worker_id
+    os.makedirs(pd, exist_ok=True)
+    claimed_path = os.path.join(pd, f"{name}.claimed")
+    n_started, current, t_w0 = 0, None, time.time()
+    print(f"[worker {name}] queue {q}, pass dir {pd}, at most {args.max_fits} fits"
+          + (f", latest start {args.latest_start:.0f}" if args.latest_start is not None else "")
+          + f"; {_affinity_line()}", flush=True)
+    while n_started < args.max_fits:
+        got = _claim(q, current)
+        if got is None:
+            print(f"[worker {name}] queue empty", flush=True)
+            break
+        stem, fields = got
+        with open(claimed_path, "a") as fh:
+            fh.write(stem + "\n")
+            fh.flush()
+        if args.latest_start is not None and time.time() > args.latest_start:
+            open(os.path.join(pd, f"{stem}.skip"), "w").close()
+            print(f"[worker {name}] {stem} skipped (past --latest-start)", flush=True)
+            continue
+        n_started += 1
+        rc, info = _run_item(args, stem, fields)
+        if fields is not None:
+            current = (fields[0], fields[2])
+        if (rc == 0 and args.spec_queue and fields is not None):
+            _queue_spectra(args.spec_queue, stem, fields[4], info)
+        if rc != 0:
+            time.sleep(2)
+        _write_atomic(os.path.join(pd, f"{stem}.rc"), f"{rc}\n")
+        pk = info.get("peak_mb")
+        print(f"[worker {name}] {stem} rc {rc} status {info.get('status', '-')} "
+              f"{info.get('seconds', 0.0):.0f} s, engine {info.get('engine', '-')}, prior-draw cache "
+              f"{info.get('cache', '-')}, XLA compiles {info.get('compiles', '-')}, peak "
+              f"{'n/a' if pk is None else f'{pk:.0f}'} MB" + (", spectra queued" if info.get("spectra") else "")
+              + (f"; {info['error']}" if info.get("error") else ""), flush=True)
+    print(f"[worker {name}] done: {n_started} fit(s) started in {time.time() - t_w0:.0f} s; "
+          f"{ENGINES.n_built} engine(s) built, {COMPILES.count} XLA compiles "
+          f"({COMPILES.seconds:.1f} s) in the process", flush=True)
+    return 0
+
+
+def _queue_spectra(qs, stem, out, info):
+    """After a fit with rc 0: if OUT/STEM.json is non-empty and OUT/STEM_post.h5 exists, queue
+    the _post.h5 path (QS/.STEM, renamed to QS/STEM). A failure here is printed (traceback) to
+    the worker's log and noted in info; it never changes the fit's rc."""
+    js, post = os.path.join(out, f"{stem}.json"), os.path.join(out, f"{stem}_post.h5")
+    try:
+        if os.path.exists(js) and os.path.getsize(js) > 0 and os.path.exists(post):
+            os.makedirs(qs, exist_ok=True)
+            tmp = os.path.join(qs, "." + stem)
+            with open(tmp, "w") as fh:
+                fh.write(post + "\n")
+            os.rename(tmp, os.path.join(qs, stem))
+            info["spectra"] = "queued"
+    except Exception as e:                     # noqa: BLE001
+        traceback.print_exc()
+        sys.stderr.flush()
+        info["error"] = f"spectra queue entry not written: {e!r}"[:200]
+
+
+def _run_item(args, stem, fields):
+    """One claimed item: its log, its fit (fit_one) and its rc. -> (rc, info for the log line)."""
+    t0 = time.time()
+    c0 = COMPILES.count
+    info = {}
+    if fields is None:
+        info["error"] = "queue item missing or malformed (want: CATALOG ID PRIOR SEED OUTDIR)"
+        return 1, info
+    catalog, gid, prior, seed, outdir = fields
+    try:                                       # the fit's log: failing to open it is this
+        os.makedirs(outdir, exist_ok=True)     # fit's rc 1 (traceback to the worker's log)
+        red = _FdRedirect(os.path.join(outdir, f"{stem}.log"))
+        red.__enter__()
+    except OSError as e:
+        traceback.print_exc()
+        sys.stderr.flush()
+        info["error"] = f"cannot open the fit's log: {e!r}"
+        info["seconds"] = time.time() - t0
+        return 1, info
+    rc = 0
+    pm = PeakMemory()
+    try:
+        print(_affinity_line(), flush=True)
+        try:
+            fa = argparse.Namespace(**vars(args))
+            fa.catalog, fa.id, fa.priors, fa.out = catalog, gid, f"priors/{prior}.toml", outdir
+            fa.tag, fa.seed = f"{prior}_seed{seed}", int(seed)
+            malloc_tools.default_allocations()     # memory only: undo the last fit's mmap rule
+            pm.start()
+            summary = fit_one(fa, t_fit0=t0, elapsed_from="this fit's start (worker mode)",
+                              peak=pm)
+            if summary is not None:
+                info["status"] = summary.get("status")
+                e = summary.get("engine") or {}
+                if e:
+                    info["engine"] = "reused" if e.get("reused") else "new"
+                    info["cache"] = e.get("prior_draw_cache")
+        except SystemExit as e:
+            code = e.code
+            rc = code if isinstance(code, int) and code != 0 else 1
+            if not isinstance(code, int) and code is not None:
+                print(code, file=sys.stderr, flush=True)
+            traceback.print_exc()
+            info["error"] = f"SystemExit({code!r})"
+        except Exception as e:                     # noqa: BLE001 (a fit's failure never stops the worker)
+            traceback.print_exc()
+            rc = 1
+            info["error"] = repr(e)[:200]
+        finally:
+            mb, how = pm.peak_mb()
+            info["peak_mb"] = mb
+            print(f"[worker] peak memory this fit: {'n/a' if mb is None else f'{mb:.0f}'} MB ({how})",
+                  flush=True)
+    finally:
+        red.__exit__(None, None, None)
+    info["seconds"] = time.time() - t0
+    info["compiles"] = COMPILES.count - c0
+    return rc, info
 
 
 #: FitModel's message when no band of the object is usable (efsps_photfit/model.py)
@@ -541,20 +950,22 @@ def peak_rss_mb():
     return r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10
 
 
-def write_bad_input(args, reason):
+def write_bad_input(args, reason, t_fit0=None, elapsed_from="process start (imports included)"):
     """<out>/<id>_<tag>.json = {"status": "bad_input", "reason", "id", "tag", "catalog",
     "provenance"}, with no logZ; returns from main() (exit code 0)."""
+    t_fit0 = _T_PROCESS0 if t_fit0 is None else t_fit0
     from nss_efsps import EMULATOR
     os.makedirs(args.out, exist_ok=True)
     gid = _norm_id(args.id)
     out = {"status": "bad_input", "reason": reason, "id": gid, "tag": args.tag,
            "catalog": os.path.abspath(args.catalog),
            "provenance": provenance(catalog=args.catalog, emulator={"path": EMULATOR}),
-           "process_elapsed_s": time.time() - _T_PROCESS0}
+           "process_elapsed_s": time.time() - t_fit0, "process_elapsed_from": elapsed_from}
     path = os.path.join(args.out, f"{gid}_{args.tag}.json")
     write_json_atomic(path, out)
     print(f"[{gid}] BAD INPUT (not retried): {reason} -> {path}", flush=True)
+    return out
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -4,9 +4,9 @@
 # folder), WORK, RUN, RESTART, SHARD set.
 #   chaos_monkey.sh before_prepare 0 | before_pass PASS | during_pass PASS | after_pass PASS
 # What it does, by restart (Slurm's SLURM_RESTART_COUNT):
-#   restart 0, pass 1   make every fit of the pass fail at once (the job script swaps each fit for
-#                       a command that exits 1: a broken setup) -> expect the circuit breaker: no
-#                       failure recorded, a diagnosis, one self-requeue
+#   restart 0, pass 1   make every fit worker of the pass fail before it takes a fit (the job script
+#                       swaps the worker for a command that exits 1: a broken setup) -> expect the
+#                       circuit breaker: no failure recorded, a diagnosis, one self-requeue
 #   restart 1, pass 1   once CHAOS_N_PACKED (default 3) fits are in the shard and 2 more have
 #                       finished on local disk but are not packed yet: `scontrol requeue` (a
 #                       preemption between two packs) -> the packed fits must never be redone, the
@@ -14,10 +14,12 @@
 #   restart 2, before   damage the shard as a crash could: junk after its committed length (an
 #              prepare  append killed half way -> cut off) and zeros over the second half of one
 #                       packed fit's _post.h5 (the tar still opens -> found by crc32, redone)
-#   restart 2, pass 1   SIGKILL one running fit CHAOS_KILL_AFTER s (60) into it, preferring one the
-#                       preemption did not kill (-> one counted failure, refitted), and
-#                       CHAOS_LB_AFTER s (30) later `mpirun lb` itself (-> the fits in flight killed,
-#                       not failed: zero failures)
+#   restart 2, pass 1   SIGKILL one fit worker CHAOS_KILL_AFTER s (60) after the first one started,
+#                       in the middle of a fit, preferring a fit the preemption did not kill (the
+#                       worker is stopped first, so the fit it is on cannot change; -> that fit has
+#                       one counted failure and is refitted; the fits still in the queue are taken by
+#                       the other workers, not charged), and CHAOS_LB_AFTER s (30) later `mpirun lb`
+#                       itself (-> the fits in flight killed, not failed: zero failures)
 #   restart 2, after    with the packer held off: damage finished, unpacked fits on local disk:
 #              pass 1   truncate a json (-> refit), delete a _post.h5 with the full .npz kept (->
 #                       postprocessing rerun; needs EXTRA= so the .npz exists, else a refit), delete
@@ -44,7 +46,7 @@ KILL_AFTER=${CHAOS_KILL_AFTER:-60}
 LB_AFTER=${CHAOS_LB_AFTER:-30}
 USR1_AFTER=${CHAOS_USR1_AFTER:-20}
 say() { echo "CHAOS [restart $RESTART pass $PASS $EVENT] $*"; }
-FIT_PAT="^[^ ]*python[0-9.]* .*nss_jax\.py .*--out $L/res/"
+FIT_PAT="^[^ ]*python[0-9.]* .*nss_jax\.py --worker .*--pass-dir $WORK/"     # a fit worker
 SPEC_PAT="^[^ ]*python[0-9.]* .*spectra_nss\.py .*--queue $WORK/"
 LB_PAT="mpirun lb $WORK/"
 EXP=$RES/chaos_expect.txt
@@ -52,20 +54,31 @@ TAR=$RES/shards/$SHARD.tar
 IDX=$RES/shards/$SHARD.idx.json
 expect() { echo "$1 $2 $3 $(date +%s) ${4:-}" >> "$EXP"; }     # stem what outcome time [detail]
 
-running_fits() {    # id_tag of every fit running now
-    for p in $(pgrep -f "$FIT_PAT"); do
-        ps -o command= -p "$p" | grep -o -- '--id [^ ]* --tag [^ ]*' | awk '{print $2"_"$4}'
-    done | sort -u
+in_flight() {       # $1 pid of a fit worker: the fit (stem) it is on now, i.e. the last one in its
+    local c pd w s      # .claimed if that has no exit code and no skip mark yet; else nothing
+    c=$(ps -o command= -p "$1" 2> /dev/null)
+    pd=$(echo "$c" | grep -o -- '--pass-dir [^ ]*' | awk '{print $2}')
+    w=$(echo "$c" | grep -o -- '--worker-id [^ ]*' | awk '{print $2}')
+    [ -n "$pd" ] && [ -n "$w" ] || return 0
+    s=$(tail -n 1 "$pd/$w.claimed" 2> /dev/null)
+    if [ -n "$s" ] && [ ! -e "$pd/$s.rc" ] && [ ! -e "$pd/$s.skip" ]; then echo "$s"; fi
 }
-pick_fit() {        # pid of a running fit, preferring one the simulated preemption did not kill
-    local p k first=""      # (so each fit's failure count has one cause)
-    for p in $(pgrep -f "$FIT_PAT"); do
-        k=$(ps -o command= -p "$p" | grep -o -- '--id [^ ]* --tag [^ ]*' | awk '{print $2"_"$4}')
-        [ -n "$k" ] || continue
-        [ -n "$first" ] || first=$p
-        if ! grep -q "^$k preempted " "$EXP" 2>/dev/null; then echo "$p"; return; fi
+running_fits() {    # stem of every fit running now (the fit each worker is on)
+    for p in $(pgrep -f "$FIT_PAT"); do in_flight "$p"; done | sort -u
+}
+stop_one_fit() {    # SIGSTOP a fit worker that is in the middle of a fit, preferring a fit the
+    local p s round     # simulated preemption did not kill (so each fit's failure count has one
+    for round in 1 2; do    # cause); prints "pid stem", the worker left stopped. Stopped, it cannot
+        for p in $(pgrep -f "$FIT_PAT"); do     # finish that fit or take another
+            kill -STOP "$p" 2> /dev/null || continue
+            s=$(in_flight "$p")
+            if [ -n "$s" ] && { [ $round = 2 ] || ! grep -q "^$s preempted " "$EXP" 2> /dev/null; }; then
+                echo "$p $s"; return 0
+            fi
+            kill -CONT "$p" 2> /dev/null
+        done
     done
-    echo "$first"
+    return 1
 }
 # python helpers on the shard and the local files; print "stem what outcome" lines to record
 PYHELP='
@@ -134,8 +147,13 @@ elif mode == "local":                    # damage finished, unpacked local fits,
         print(b(st[4]), "truncated_openable_post", "redone_post")
 '
 helper() { python -c "$PYHELP" "$1" "$L" "$IDX" "$TAR"; }
-pass_running() {    # fit and postprocessing tasks of a pass folder not ended yet (no .rc, no .skip)
-    cat "$1/w.fit" "$1/w.post" 2> /dev/null | while read -r _ id prior seed; do
+pass_running() {    # fits and postprocessing reruns of a pass folder not ended yet (no .rc, no .skip;
+    local lists="$1/w.fit $1/w.post" w      # the fits not waited for once every worker line ended)
+    if [ -f "$1/workers" ]; then
+        lists="$1/w.post"
+        while read -r w; do [ -e "$1/$w.rc" ] || { lists="$1/w.fit $1/w.post"; break; }; done < "$1/workers"
+    fi
+    cat $lists 2> /dev/null | while read -r _ id prior seed; do
         b=${id}_${prior}_seed$seed
         [ -f "$1/$b.rc" ] || [ -f "$1/$b.skip" ] || echo "$b"
     done | wc -l | tr -d ' '
@@ -145,7 +163,7 @@ record() { while read -r s w o; do [ -n "$s" ] && expect "$s" "$w" "$o" && say "
 if [ "$RESTART" = 0 ] && [ "$EVENT" = before_pass ] && [ "$PASS" = 1 ]; then
     : > "$EXP"
     touch "$L/.chaos_break_all"
-    say "every fit of this pass will fail at once (simulated broken setup) -> expect the circuit breaker, no failures recorded, one requeue"
+    say "every fit of this pass will fail at once (simulated broken setup: every fit worker fails before taking a fit) -> expect the circuit breaker, no failures recorded, one requeue"
     expect - all_fits_fail breaker
 fi
 
@@ -181,12 +199,13 @@ if [ "$RESTART" = 2 ] && [ "$EVENT" = during_pass ] && [ "$PASS" = 1 ]; then
         for _ in $(seq 1 360); do                                   # at most 30 min
             if [ -n "$(pgrep -n -f "$FIT_PAT")" ]; then
                 sleep "$KILL_AFTER"
-                pid=$(pick_fit)
-                [ -n "$pid" ] || { say "no fit running any more to kill"; exit 0; }
-                cmd=$(ps -o command= -p "$pid" | grep -o -- '--id [^ ]* --tag [^ ]*')
-                k=$(echo "$cmd" | awk '{print $2"_"$4}')
-                say "SIGKILL fit pid $pid ($cmd) mid-run -> expect one counted failure and a refit"
+                read -r pid k < <(stop_one_fit)
+                [ -n "$pid" ] || { say "no fit worker in the middle of a fit any more to kill"; exit 0; }
+                w=$(ps -o command= -p "$pid" | grep -o -- '--worker-id [^ ]*' | awk '{print $2}')
+                q=$(ls "$WORK/r${RESTART}_p$PASS/fitq" 2> /dev/null)
+                say "SIGKILL fit worker pid $pid ($w) in the middle of fit $k, $(echo $q | wc -w | tr -d ' ') fit(s) still in the queue -> expect one counted failure for $k and a refit; the queued fits taken by other workers, not charged"
                 expect "$k" killed_fit refit
+                for x in $q; do expect "$x" queued_at_worker_kill zero_fails; done
                 kill -KILL "$pid"
                 sleep "$LB_AFTER"
                 R=$(running_fits | grep -vx "$k")

@@ -1,11 +1,11 @@
 # MINERVA SED fitting: project status report
 
-**As of 2026-12-07.** This is the whole-project picture: both fitting paths, what they cost,
+**As of 2026-12-08.** This is the whole-project picture: both fitting paths, what they cost,
 how robust they are, and what has been measured and decided. For setup, the code map and
 pitfalls, read [`HANDOFF.md`](HANDOFF.md); a new user starts with the user guide
 [`README.md`](README.md) (draft). **What is left to do before and during production, in what
 order, with Wren's decisions, is in [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md)** (order
-re-stated 2026-12-07); §6 below keeps the measurements behind it. Update
+re-stated 2026-12-07, updated 2026-12-08); §6 below keeps the measurements behind it. Update
 this file when the picture changes, keep the date current, and keep the whole file consistent:
 a change in one place is carried through every section it touches (Wren, 2026-11-16).
 
@@ -13,9 +13,71 @@ a change in one place is carried through every section it touches (Wren, 2026-11
 Mac; two Blanca runs of 100 elements the same day, made from the then uncommitted code: the
 load test, job 30165525, with short fits, found three problems, fixed; the second run, job
 30166511, with production-length fits, passed with the fixes), `check_setup.py` (the set-up
-check of README §2) and today's document updates. Wren chose to test on Blanca before
-committing (§5) and gave the go-ahead once both runs had passed. **Next:** the restart test
-on Blanca (~2.5–3 h), then the order of PRODUCTION_PLAN §6.
+check of README §2) and that day's document updates. Wren chose to test on Blanca before
+committing (§5) and gave the go-ahead once both runs had passed.
+
+**Merged into `nss-efsps` 2026-12-08 in one merge commit, each tested (on Blanca) and committed
+first on its own branch:**
+- **S5, the lockstep waste** (`12b3803`; §6 item 17): asynchronous slice chains, the same
+  blackjax slice algorithm with the same random numbers, run so each chain moves on as soon as
+  it is ready. Same fits (all 420 same-seed pairs of a 21 × 20 Blanca run agree), 2.63× fewer
+  likelihood evaluations, 1.81× faster whole fits on one EPYC 9354 core and 1.65× less total
+  core time in the production layout. **Adopted by Wren, 2026-12-08**; not yet wired into the
+  fitter: it runs only through the wrapper `lockstep_fit.py` (§6 item 17).
+- **M5, mass and redshift prior options** (`c455cf8`; §6 item 6c): the COSMOS2020 mass
+  function, a mass function flat below a break, and a redshift prior weighted by galaxy counts,
+  with eleven prior files; the production prior is unchanged. **Wren chose the priors for the
+  stage-2 refits** (2026-12-08; §6 item 6c).
+- **S2+S3, compile once per worker process** (`aebc1fc`; §6 item 10): fits now run as queue
+  workers, each process taking galaxies one after another and keeping its compiled fitter and
+  the emulator outputs of its 10⁶ prior draws; the one-galaxy command line is unchanged. On one
+  EPYC 9354 node, 114 paired fits: identical results, 0.83 of the old process time per fit
+  (about 0.79 expected at production's 10 fits per worker, an estimate). On 21 galaxies × 20
+  seeds all 420 same-seed pairs are identical, so convergence is unchanged. Job memory peak
+  31.9 GB of the 40 GB with spectra.
+
+Tests re-run on the merged code before the merge commit, 2026-12-08 (Mac): `check_setup`,
+`test_fit_config`, `test_mass_prior_kinds`, `test_nss_priors`, `test_tabulated_mass_prior`,
+`test_dust_prior`, `test_lockstep`, `test_pipeline_status`, `test_fit_guards` and the prior and
+likelihood numerics on UNCOVER 58858 and UDS 1212906 all PASS. The one combination neither
+branch had tested, S5's strategy with M5's priors: four galaxies at z 0.14, 2.1, 4.0 and 8.5
+with `cosmos2020_counts_flat_below_completeness.toml`, same seed with blackjax and with the
+asynchronous strategy, give the same iterations and log Z and percentiles within 8e-14 of the
+posterior width, with 2.55× fewer evaluations. The brute-force mass-integral test with two of
+M5's prior files on four galaxies (z 0.14–6.1): 7 of 8 runs PASS; the eighth had no point to
+test in one of its checks (PRODUCTION_PLAN M5's row). No file is changed by more than one
+of the three branches. Logs are private:
+`nss_private_handoff/results/merge_s5_m5_20261208/`.
+
+Tests on all three branches merged together, 2026-12-08 (Mac), before the merge commit: the
+suites above and `test_compile_once.py` all PASS (14 runs). Four galaxies at z 0.14, 2.1, 4.0
+and 8.5 under `cosmos2020_counts_flat_below_completeness.toml`, one galaxy per process, give
+the same fits as in the S5 and M5 test above (same iterations, log Z within 1.1e-13 nats,
+percentiles within 4e-14 of the posterior width), with blackjax and with the asynchronous
+strategy: compile-once changes nothing under an M5 prior, and S5's strategy works through the
+new engine (same fits as blackjax, 2.4–2.7× fewer evaluations). One queue worker over seven fits
+(those four, and UDS 1212906 under `leja20_flat_below_knee`, `leja20_flat_below_completeness`
+and `production`): every fit equals its one-galaxy-per-process fit exactly (same iterations,
+log Z and every percentile identical). The worker reused its compiled engine and its prior
+draws' outputs for galaxies with the same prior and band list (0–1 compiles) and built a new
+engine at each change of prior or band list. Logs are private:
+`nss_private_handoff/results/merge_s2s3_s5_m5_20261208/` (`compare.txt`).
+
+**Found 2026-12-07/08, open:** the stored draws of some fits leave out part of the posterior
+(§4 item 4, §6 item 4b; Wren chose the fix, a weighted resample, being built by the S2+S3 thread); seed noise on a
+two-solution galaxy larger than the quoted evidence error (§4 item 2, §6 item 4c); smaller
+items (§4 item 5, §6 item 4d). **The Blanca restart test has not passed on the code as
+merged** (§6 item 22): the newer chaos monkey, written by another session for one fit per
+process and not committed, has to be ported to queue workers first; owner since 2026-12-08:
+a new thread, "NSS restart test on queue workers" (Wren, 2026-12-08; branch cut from `aebc1fc`).
+
+**Next:** the restart-test thread ports the chaos monkey to queue workers (~half a day of agent
+work), rehearses on the Mac and prepares the Blanca run on the merged code (~1–1.5 h on
+bgpu-casa1) for Wren to start; the S2+S3 thread builds the dropped-posterior fix Wren chose,
+the weighted resample (§6 item 4b), then its Blanca refit of the 368 affected Z1 fits, which she
+starts; the S5 thread, after the merge commit, wires the asynchronous slice chains into the
+fitter (§6 item 17); the M5 thread designs the stage-2 refits with the five priors Wren chose
+(§6 item 6c); then the order of PRODUCTION_PLAN §6.
 
 This repo is public. MINERVA catalogue ids are fine here (Wren, 2026-11-09). MINERVA
 photometry and per-fit result files stay in the private handoff folder, which also has the
@@ -58,7 +120,7 @@ detailed per-galaxy numbers (`PRIVATE_STATUS.md`).
 | Model | production Prospector-beta model, Parrot emulator, 18 free parameters, AGN pinned off | efsps-photfit model (Joel Leja), E-FSPS emulator (w256), Prospector-beta priors (z, mass and dust-emission priors matched to production since 2026-11-13, §6 item 6b), 26 free parameters, AGN free |
 | Sampler | dynesty (rwalk, multi-ellipsoid) | blackjax nested slice sampling (NSS), pure JAX |
 | Where | `prospector_minerva`, branch `speedup-dynesty` (pushed, 6c08ce9); production is `dev_curc` | `prospector_minerva`, branch `nss-efsps`, folder `nss/` |
-| Status | exact speed-ups done; robustness at production settings is poor | main effort; redshift discovery and convergence solved on the test sets (§4); photo-z on the Z1 benchmark 10.3% outliers against eazy's 6.7%, the gap entirely in multi-solution posteriors, with levers found by re-weighting that refits must confirm (§6 item 6c); the prior file built and committed 2026-12-07 (§6 item 21); running at scale built 2026-12-07 and passed two Blanca runs of 100 elements the same day, the second with production-length fits; the restart test next (§6 item 22); speed and the rest of production engineering open (PRODUCTION_PLAN) |
+| Status | exact speed-ups done; robustness at production settings is poor | main effort; redshift discovery and convergence solved on the test sets (§4); photo-z on the Z1 benchmark 10.3% outliers (σ_NMAD 0.0166) against eazy's 6.7% (0.0137), the gap entirely in multi-solution posteriors, with levers found by re-weighting that refits must confirm, all from stored draws that for 3.6% of the validation fits leave out more than 1% of the posterior (§6 items 6c, 4b); the prior file built and committed 2026-12-07 (§6 item 21), with M5's mass and redshift options merged 2026-12-08; running at scale built 2026-12-07 and passed two Blanca runs of 100 elements the same day, the second with production-length fits; the restart test on the merged code next (§6 item 22); S5 (lockstep waste) measured, merged and adopted 2026-12-08, not yet wired into the fitter (§6 item 17); S2+S3 (compile once per worker process, 0.83 of the old time per fit, same results) merged 2026-12-08 (§6 item 10); the rest of production engineering open (PRODUCTION_PLAN) |
 
 **These are different models.** Path B would produce a new catalogue, not a faster copy of the
 production one. So the cost comparison below is between pipelines, not a like-for-like speed-up.
@@ -90,6 +152,25 @@ the expected size; production is 1.63M fits (§1), 3.3× these numbers.
   ran on Gold 6230 nodes at 1.98× (§6 item 6b). At that median the 1.63M production fits cost
   ~220k core-hours (~135k at the fast types' ~5 min). Preemptable jobs are capped at 2,000
   cores per user: ~14,000 fits per hour, ~5 days of continuous full-cap running.
+- **Fixed cost per fit (measured 2026-12-07 on the second Blanca run, job 30166511, 2,000
+  production-length fits; §6 item 10):** 174 s of a 477 s median fit, 36% (compile 40 s,
+  prior start 89 s, everything else outside sampling 48 s). That is more than the ~58–70 s
+  (13–15%) estimated from the 2026-11-16 logs. S2+S3 (merged 2026-12-08, §6 item 10) cuts it:
+  0.83 of the old process time per fit on EPYC 9354 (114 paired fits, jobs 30186452/30186453;
+  about 0.79, ~290 s, and a fixed share of about 17% expected at production's 10 fits per
+  worker, an estimate). The production estimate above has not been rescaled for it.
+- **Interruptions on the preemptable QoS (used to choose S2+S3's layout, §6 item 10):** from
+  every task-list `.out` we have (Z1 with and without MIRI, the weekend run, both load tests),
+  88 interruptions in 1,540–1,810 element-hours, i.e. one per ~18–21 element-hours; the worst
+  run, Z1 without MIRI, had one per 14–17. One interruption costs an element ~200 core-min (the
+  fits in flight plus the finished ones not yet packed), ~0.9% of its core time; with queue
+  workers a restart costs ~0.1% more. So interruptions do not limit how many fits a worker runs; load balance
+  does, which is why S2+S3 uses queue workers. Script: private
+  `results/s2s3_compile_once/preempt_stats2.py`.
+- **S5 (§6 item 17; merged and adopted by Wren 2026-12-08, not yet wired into the fitter):** in
+  the production layout S5 measured 1.65× less total core time for the same fits (before the
+  compile-once change). Applied, it would bring the estimates above down by that factor (~220k
+  → ~135k core-hours); none of them is rescaled for it yet.
 
 ## 4. Robustness: what's fixed, what isn't
 
@@ -153,7 +234,9 @@ the expected size; production is 1.63M fits (§1), 3.3× these numbers.
        COSMOS.
      - **COSMOS 20-seed results at the default** (jobs 29426142–53, fast nodes only;
        `analyze_rhat.py` with the new per-solution report, log `analyze_rhat_cosmos12.log`,
-       private):
+       private; caution, found 2026-12-07: its solution finder can merge two solutions when a
+       small bump of draws sits between them, so solution weights from it may undercount
+       two-solution galaxies, item 5 below):
        - **Several solutions under NSS too:** 10 of 12. The other 2 (2099068, 2088585) have
          one.
        - **Solution-weight criterion (std ≤ 0.10):**
@@ -446,10 +529,36 @@ the expected size; production is 1.63M fits (§1), 3.3× these numbers.
    points between them drifts at random.
    - PolyChord-style allocation by cluster volume is the known fix.
    - More live points also help.
+   - **Seed noise larger than the quoted error (found 2026-12-08, one galaxy so far; §6 item
+     4c).** COSMOS 2264892 (z_spec 6.88, solutions near z 6.7 and 9.5): over five production
+     seeds the share of the posterior on the correct solution ranged 0.47–0.70, and log Z
+     differed by up to 0.6 between seeds against a quoted error of 0.08. These fits dropped none
+     of the posterior, so this is separate from item 4. Two of the five seeds ran on Blanca,
+     three on the Mac. It bears on the acceptance criteria (§5), where solution-weight scatter
+     between seeds is a main criterion. No owner yet.
 3. **Hand-picked test sets.** Discovery and convergence were tested on 9, then 21, hard
    galaxies with the full non-MIRI band set; 1152437 needed a start of 10⁵–10⁶, and some of
    the production galaxies will need more. A representative two-seed sample and the BB-only
    and MIRI band sets are untested (§6 item 4; PRODUCTION_PLAN tasks R4, R5).
+4. **Stored posterior draws can leave out part of the posterior (found 2026-12-07; §6 item
+   4b; PRODUCTION_PLAN R8).** The fit starts from 10⁶ prior draws and keeps the positions of
+   the best 1,000 (the live points) and of the next 10,000 (`--keep-discards`, default
+   10,000). The other ~989,000 count in log Z, which is right, but their positions are thrown
+   away, so the stored draws, percentiles, z50, p(z) and ESS are normalised over the kept
+   points only. The code's comment says the dropped weight "must be negligible", but nothing
+   checks it; each fit JSON records it (`prior_start.log10_weight_fraction_dropped_discards`)
+   and nothing reads it. Of all 9,642 Z1 fits without MIRI, 368 (3.8%) drop more than 1% of
+   the posterior, 128 (1.3%) more than 10%, 13 more than half. Not fixed.
+5. **Smaller open findings (2026-12-07/08; §6 item 4d):**
+   - blackjax itself is biased on a curved ("banana") 26-dimension toy at 32 inner steps:
+     log Z +0.75 ± 0.08 nats; fine at 130 (S5's toy tests, `logs/test_lockstep_toys_k32.log`
+     and `_k130.log`). Production uses 32. The real-galaxy convergence tests passed at 32
+     (above), so this is a caution about the toy, not a measured failure on galaxies.
+   - `analyze_rhat.find_solutions` compares only neighbouring peaks, so a small bump of draws
+     between two redshift solutions makes it count them as one (UDS 1201575, solutions near
+     z 8.5 and 11.1). Solution weights quoted here from that function may undercount
+     two-solution galaxies. `lockstep_compare.py` has a fixed copy; `analyze_rhat.py` is not
+     fixed yet.
 
 ## 5. Decisions made
 
@@ -474,13 +583,22 @@ the expected size; production is 1.63M fits (§1), 3.3× these numbers.
 | 2026-12-07 | **When a code change gives "the same" results** (Wren; PRODUCTION_PLAN D9): meaningfully the same, not identical bit for bit. Limits: prior transform, parameters to 1 part in 10¹⁰; log-likelihood within 1e-8 nats; a full fit at the same seed, logZ within 0.01 nats and every percentile within 1% of its posterior width. These may be too strict: a result that misses a limit narrowly goes to Wren, not straight to "fail". Earlier measurements recorded as bitwise equal stay as recorded. |
 | 2026-12-07 | **Order of work** (Wren agreed to PRODUCTION_PLAN §6): running at scale first, then the photo-z refits, then the rest. **Runs use up to the 2,000 preemptable cores at once.** |
 | 2026-12-07 | **Test on Blanca before committing** (Wren): a bundle does not need a commit, and every fit records the commit it was built on plus the modified files. So the scale work, the load test's three fixes, `check_setup.py` and the document updates stayed uncommitted until both Blanca runs had passed; both did, and the work was committed the same day (the commit after `ddb1a2b`, 'Run at scale'). |
-| 2026-12-07 | **Job memory 40 GB** (Wren, after the load test, §6 item 22): measured on Blanca, a spectra process peaks at 2.8 GB median, 3.2 max (2.5 had been assumed), a fit at 1.40 median, 1.57 max (1.37 assumed); worst case on paper 4 × 3.2 + 16 × 1.57 = 37.8 GB against the 32 GB requested (nothing was killed). `tasklist_layout.sbatch` and `fullfit_layout.sbatch` now ask for 40 GB; at most 4 spectra at once stays. Each element prints the peak memory Slurm charged it: in the second Blanca run (job 30166511, production-length fits) 26.6 GB median, 28.6 max. |
+| 2026-12-07 | **Job memory 40 GB** (Wren, after the load test, §6 item 22): measured on Blanca, a spectra process peaks at 2.8 GB median, 3.2 max (2.5 had been assumed), a fit at 1.40 median, 1.57 max (1.37 assumed); worst case on paper 4 × 3.2 + 16 × 1.57 = 37.8 GB against the 32 GB requested (nothing was killed). `tasklist_layout.sbatch` and `fullfit_layout.sbatch` now ask for 40 GB; at most 4 spectra at once stays. Each element prints the peak memory Slurm charged it: in the second Blanca run (job 30166511, production-length fits) 26.6 GB median, 28.6 max. With queue workers (S2+S3, merged 2026-12-08; §6 item 10) the job peak with spectra was 30.1 and 31.9 GB (job 30186455, two elements of 20 fits at once, EPYC 9354); 40 GB stays. |
+| 2026-12-07 | **Tests before commits on every branch** (Wren): each thread's branch is tested, on Blanca where the task needs it, before it is committed; then a status report and her go-ahead. S5, M5 and S2+S3 were committed that way and merged on 2026-12-08. |
+| 2026-12-07 | **The dropped-posterior fix (§4 item 4, §6 item 4b) goes to the S2+S3 thread** (Wren): a separate change with its own tests and commit, after S2+S3's compile-once Blanca runs pass. It changes results, so it lands before the validation gate and before the photo-z confirmation refits are judged (PRODUCTION_PLAN R8). S2+S3's Blanca runs passed and S2+S3 is merged (2026-12-08), so R8 is that thread's next change. |
+| 2026-12-07 | **Compile once per process as queue workers** (Wren's choice of layout for S2+S3, §6 item 10): each worker process takes fits one after another from a queue, at most `WORKER_FITS` (10); each fit keeps its own files, log, status, time guard and exit code. Committed (`aebc1fc`) and merged 2026-12-08. |
+| 2026-12-08 | **S5 adopted** (Wren): the asynchronous slice chains (§6 item 17) become the fitter's sampler. Not yet done: wiring them into `nss_jax.py` / `fit_engine.py` and a Blanca run inside queue workers (the S5 thread, after the merge commit); then they become the production default. |
+| 2026-12-08 | **The restart test on queue workers goes to a new thread** (Wren), "NSS restart test on queue workers" (branch cut from `aebc1fc`): it ports the step-2 session's restart-test edits to queue workers, rehearses on the Mac and prepares the Blanca run for her to start (§6 item 22). The S2+S3 thread works on the dropped-posterior fix (§6 item 4b). **S5, M5 and S2+S3 go into `nss-efsps` in one merge commit**, after the tests on the merged code pass. |
+| 2026-12-08 | **R8's fix: the weighted resample** (Wren), chosen from four options the S2+S3 thread presented (a weighted resample; keeping 100k–200k draws; keeping all 10⁶, ruled out at 2.1× the time and ~10 GB per fit on the Mac; a flag only): of the prior-start draws whose positions are not stored, 10,000 are picked at random with probability proportional to their share of the posterior and added to the stored set; they are rebuilt from the fit's seed, so no likelihood is computed again, and log Z and the sampling are unchanged. With it, a warning when more than 1% of the posterior is still left out, and the guard that refuses `--mass-prior exact` for priors whose mass prior is already a table. Tested with a Blanca refit of the 368 Z1 fits without MIRI that leave out more than 1% (§6 item 4b). |
+| 2026-12-08 | **Priors for the stage-2 refits** (Wren): production; Leja+20 flat below 10⁹; Leja+20 flat below the knee; Leja+20 × galaxy counts; uniform log M (`priors/tophat.toml`) (§6 item 6c). In her words, "we need to make sure that we have a set that spans redshift for testing these". |
+| 2026-12-08 | **Prospector-β by re-weighting** (Wren): asked whether the stage-2 refits should use Leja+20 × galaxy counts or Prospector-β proper, she wrote "let's run both (but they're similar enough we can just reweight fits, right, not re-run?)". Stage 2 fits the five priors; Prospector-β proper differs from Leja+20 × galaxy counts only in the redshift prior and is obtained by re-weighting those fits, once the M5 thread has checked that this re-weighting can be trusted (§6 item 6c). |
 | standing | One core per fit; robustness before speed; every test spans redshift, uses real galaxies and reports by z bin; never commit to Joel's or Emilie's repos (fork first). |
 
 ## 6. Outstanding items to get NSS into production
 
 Convergence (the old item 1) is solved for now: with mass integrated out and 32 steps, the
-21-galaxy tests meet the criteria in spirit (§4, §5). What's left, grouped; within each group,
+21-galaxy tests meet the criteria in spirit (§4, §5); two cautions found since are open
+(items 4c and 4d). What's left, grouped; within each group,
 most important first. **The ordered task list, with done-criteria, gates and dates, is
 PRODUCTION_PLAN §5–§6**; each item below names its task there where one exists, and this
 section stays the record of what was measured.
@@ -617,8 +735,8 @@ section stays the record of what was measured.
      the old runs probably sat low, but that isn't proven;
    - the width criterion (one run's 16–84% within 10% of a reference posterior), never checked
      for mass-marginal runs.
-3. **logZ error bars.** At 32 steps the seed scatter of logZ is ~1.8× the quoted error.
-   Either inflate the quoted logZ error by that factor, or ignore it if logZ isn't used
+3. **logZ error bars.** At 32 steps the seed scatter of logZ is ~1.8× the quoted error (median
+   over the 21 test galaxies; on one two-solution galaxy far more, item 4c). Either inflate the quoted logZ error by that factor, or ignore it if logZ isn't used
    downstream.
 4. **Broader validation: 50–100 galaxies** across redshift and type (EELGs, dusty, quiescent,
    faint, spec-z as truth), 3–5 seeds each, at the production setting. Measure failure rates;
@@ -628,6 +746,67 @@ section stays the record of what was measured.
    scale: ~2,000 random galaxies × 2 seeds in each band set (PRODUCTION_PLAN task R5), the
    21 × 20 convergence set in each band set (R4), and a standing spec-z benchmark (Z1, fitted
    without and with MIRI 2026-11-22/24; results in item 6c).
+4b. **Stored draws that leave out part of the posterior. FOUND 2026-12-07 (by M5), OPEN;
+   PRODUCTION_PLAN R8.** What happens: §4 item 4. Size:
+   - all 9,642 Z1 fits without MIRI: 368 (3.8%) drop more than 1% of the posterior, 128 (1.3%)
+     more than 10%, 13 more than half;
+   - the 8,384 of the validation sample: 304 drop more than 1% (102 more than 10%); they hold
+     about 211 of the 872 outliers (24%, at the 10.40% of the re-weighting basis of item 6c)
+     and 8 of the 21 wrong z ≥ 9 picks. Leaving them out, production has 8.18% outliers and
+     σ_NMAD 0.0157, against 10.40% and 0.0166 with all 8,384. How many of those outliers become
+     right when nothing is dropped is not known until refits; leaving fits out is not the same
+     as fixing them. Part of the gap to eazy may come from this;
+   - one example, UDS 1061292 (z_spec 5.37; production drops 46%): with every point kept
+     (`--keep-discards 999000`) log Z is unchanged, the weight above z 4.5 moves 0.39 → 0.43,
+     and re-weighting from one prior to another then matches the refits, which it does not with
+     the cut draws.
+   - Everything built on the Z1 stored draws carries this caveat (item 6c: the photo-z gap, the
+     re-weighting levers, "784 of the 864 have the true z in the posterior"). M5's prior
+     conclusions hold on the 8,080 unaffected fits.
+   - Cost of keeping everything: about 2.2× the time on the Mac; memory on Blanca unmeasured
+     (job limit 40 GB for 20 fits; with queue workers the job peak is already 30–32 GB with
+     spectra, item 10).
+   - **Owner and order (Wren, 2026-12-07; §5):** the S2+S3 thread, as a separate change with its
+     own tests and commit, after its compile-once Blanca runs pass. They passed and S2+S3 is
+     merged (2026-12-08, item 10), so this is that thread's current change. Done means: stored draws
+     and percentiles represent the whole posterior, at a cost measured on one Blanca core; the
+     dropped share is checked, with a status or warning above a threshold that
+     `pipeline_status.py` shows; tests across redshift, including fits that drop a lot today and
+     fits that drop nothing. It lands before the validation gate and before the photo-z
+     confirmation refits are judged. The same change adds the `--mass-prior exact` guard
+     (item 6c).
+   - **Fix chosen by Wren, 2026-12-08: the weighted resample**, from four options the S2+S3
+     thread presented (a weighted resample; keeping 100k–200k draws; keeping all 10⁶, ruled out
+     at 2.1× the time and ~10 GB per fit on the Mac; a flag only): of the prior-start draws
+     whose positions are not stored, 10,000 are picked at random with probability proportional
+     to their share of the posterior and added to the stored set; they are rebuilt from the
+     fit's seed, so no likelihood is computed again, and log Z and the sampling are unchanged;
+     about 1% more time and about 10 MB per fit (the thread's estimates). With it come a warning
+     when more than 1% of the posterior is still left out, and the guard that refuses
+     `--mass-prior exact` for priors whose mass prior is already a table.
+   - **State:** being built on branch `claude/nss-r8-dropped-posterior` (cut from `aebc1fc`)
+     with Mac tests (a toy that drops about half, UDS 1061292 against M5's keep-everything fits,
+     six galaxies z 0.12–8.5, the unit suites); then a Blanca refit of the 368 Z1 fits without
+     MIRI that leave out more than 1% (of all 9,642; about 40 core-hours, an estimate), which
+     Wren starts; nothing committed or run on Blanca yet. The refit of the 368 replaces the
+     earlier proposal to refit the ~300 affected fits (the 304 of the validation sample are part
+     of the 368).
+   - Private: `nss_private_handoff/benchmark/v45/m5/evidence/keepall_uds1061292/`,
+     `benchmark/v45/m5/J3_clean_numbers.txt`.
+4c. **Seed noise on two-solution galaxies. FOUND 2026-12-08, OPEN, no owner yet.** §4 item 2:
+   on COSMOS 2264892 the share on the correct solution ranged 0.47–0.70 over five production
+   seeds and log Z by up to 0.6 against a quoted 0.08. Measured on this one galaxy only; it
+   affects any per-galaxy check made from a single seed and bears on the solution-weight
+   criterion (§5; PRODUCTION_PLAN R4, R5). Private:
+   `nss_private_handoff/benchmark/v45/m5/evidence/seed_repeats_cosmos2264892/`.
+4d. **Smaller open findings (2026-12-07/08):**
+   - blackjax's bias on the curved 26-dimension toy at 32 inner steps (§4 item 5). Open.
+   - `analyze_rhat.find_solutions` merging two solutions (§4 item 5): to fix in
+     `analyze_rhat.py`, as already done in `lockstep_compare.py`; PRODUCTION_PLAN R2's check
+     depends on it. Open.
+   - `test_mass_marginal.py` fails on UDS 1201575 (z 8.5) on the committed code too (0.059
+     nats against its 0.01-nat limit). Open; not caused by S5 or M5 (mass
+     integral, item 1; PRODUCTION_PLAN R7).
 
 **B. Model decisions (with Wren, Ikki and Joel)**
 
@@ -808,7 +987,9 @@ section stays the record of what was measured.
        above, is the largest photo-z lever found by re-weighting the benchmark draws; refits
        and a check of the mass posteriors are pending. On 2026-12-07 the Tacchella+18 mass
        function above z = 3 was re-weighted too and is ruled out (it loses real z ≥ 9
-       galaxies); "Leja+20 where measured, flat below" is the other candidate (item 6c).
+       galaxies); "Leja+20 where measured, flat below" is the other candidate (item 6c), and
+       since M5 (merged 2026-12-08) the prior file can express it, with COSMOS2020 (Weaver+23)
+       as a second mass function; Wren chose the stage-2 priors on 2026-12-08 (item 6c).
 6b. **Production-matched z, mass and dust-emission priors. IMPLEMENTED and committed
    2026-11-13; re-validated on Blanca in the weekend run (results below).** Wren asked for NSS's priors to match the
    production dynesty fits (`params_prosp_parrot_AGNfree.py`, `params_parrot_phisfh`, on
@@ -990,8 +1171,11 @@ section stays the record of what was measured.
          limit of the mass integral on faint galaxies at prior draws (existing integral error
          there 9e-3), not caused by the node. Its trap-like check passes (7.6e-4). Open, minor.
 6c. **Photo-z on the Z1 benchmark (fits 2026-11-22/24, analysis to 2026-12-02, mass-prior and
-   HST/JWST checks 2026-12-07; PRODUCTION_PLAN Z1–Z4, M4, M5).** Aggregate numbers only; per-galaxy tables, scripts and figures are private
-   (`nss_private_handoff/benchmark/v45/`). The fits use the production setting of 2026-11-16
+   HST/JWST checks 2026-12-07, M5's prior options and refits 2026-12-07/08; PRODUCTION_PLAN
+   Z1–Z4, M4, M5).** Aggregate numbers only; per-galaxy tables, scripts and figures are private
+   (`nss_private_handoff/benchmark/v45/`). **Every result below comes from the stored draws,
+   which for 304 of the 8,384 validation fits leave out more than 1% of the posterior (item
+   4b); part of the gap to eazy may come from that.** The fits use the production setting of 2026-11-16
    (`priors/production.toml` in today's terms: the prior with the A_V cap, 32 steps), made
    before the prior file existed, on every Z1b spec-z galaxy (item 20).
    - **Runs:** complete, 9,642 galaxies without MIRI and 6,871 with (`--include-miri`, galaxies
@@ -1036,11 +1220,47 @@ section stays the record of what was measured.
        is not an artefact of the spec-z sample, but the sample cannot test faint galaxies that
        really are at low z: 28 at F444W > 28 and z < 1.5, against ~135,000 such catalogue
        sources. Candidates for the refits: flat log M, and "the mass function where measured,
-       flat below"; Wren has the figures and has not chosen. Wren's remark: the mass function is
+       flat below"; Wren chose on 2026-12-08 (M5 bullet below). Wren's remark: the mass function is
        there to down-weight very massive high-z solutions, so any replacement should keep the
-       high-mass cut-off. The prior file cannot yet express the hybrid (`fit_config.py` accepts
-       only the Leja+20 table or `uniform` for `logmass`): a small new task before the refits if
-       she picks it (PRODUCTION_PLAN M5);
+       high-mass cut-off. The prior file can express "flat below" since M5 (next bullet);
+     - **M5's prior options (committed `c455cf8`, merged 2026-12-08; PRODUCTION_PLAN M5).** Prior
+       files may set `mass_function = "leja20"` or `"cosmos2020"` (Weaver+23), `flat_below =
+       "completeness"`, `"knee"` or a fixed log mass (e.g. 9), and zred `prior =
+       "galaxy_counts"` (comoving volume times the mass function integrated over the fit's mass
+       range); eleven files `priors/leja20_*.toml` and `priors/cosmos2020*.toml`. The production
+       prior is unchanged (same hash, same draws). Re-weighted on the same 8,384 (no refits):
+       which mass function hardly matters (Leja+20 10.40%, COSMOS2020 10.52%; σ_NMAD 0.0166
+       both); flat below the completeness limit, the knee or 10⁹ gives 8.6–8.9% (σ_NMAD
+       0.0162–0.0163); weighting z by galaxy counts hurts (10.7–12.7%, σ_NMAD 0.0166–0.0173),
+       mainly through the fall in counts above z ≈ 3, and loses real z ≥ 9 galaxies (with
+       COSMOS2020, 24–26 of 38 found, against 33). These conclusions hold on the 8,080 fits that
+       drop no more than 1% of the posterior (item 4b). **Blanca refit (job 30174552):** the 57
+       galaxies of the refit list × 12 priors plus a second production seed, 741 fits, all ok.
+       Each prior's own fit matches the production fit re-weighted to that prior for the typical
+       galaxy: median gap between the two redshift CDFs ≈ 0.04 for every prior, the same as
+       between two production seeds (0.044). A few galaxies per prior fall outside that band:
+       1–5 of 52 for the mass-only priors, 2–8 of 45–51 for the counts-weighted ones (two
+       production seeds differ by more than 0.05 in z50 for 3 of 52). 14 distinct galaxies were
+       flagged; only COSMOS 2264892 was checked with repeat seeds (seed noise, item 4c); the
+       other 13 are assumed to be seed noise. The 57 are a chosen set, so their outlier counts
+       are not a rate. **Priors for the stage-2 refits, chosen by Wren 2026-12-08:** production;
+       Leja+20 flat below 10⁹; Leja+20 flat below the knee; Leja+20 × galaxy counts; uniform log
+       M (`priors/tophat.toml`); uniform log M is the candidate for which re-weighting could not
+       be trusted for 1,192 of the 8,384 Z1 validation galaxies (mostly real z 1–2.5), so the
+       refit is its real test. Prospector-β proper (the
+       shipped N(z) table with its completeness cut in mass, Leja+20 held above z 3) is not
+       refitted: it differs from Leja+20 × galaxy counts (`priors/leja20_counts.toml`, counts
+       taken from the 10⁶ mass floor) only in the redshift prior, so it is obtained by
+       re-weighting those fits (Wren, 2026-12-08). Not yet confirmed: the M5 thread checks that
+       this re-weighting can be trusted (the same p(M | z) in both, its trust check on the
+       stage-2 set, possibly a direct refit of the 57 galaxies) before it is relied on. Her
+       requirement: the refit set spans redshift. The M5 thread designs the galaxy set (shown to
+       her per redshift bin before anything is submitted) and the run; recommended by the
+       coordinator, not decided: run it on code with item 4b's fix. **Known gap:** `--mass-prior
+       exact` is refused only for the top-hat; with the COSMOS2020 or any `flat_below` prior the
+       mass prior is already a table, so `exact` would silently run the table and record
+       "exact". Do not use it with those priors; the guard comes with item 4b's fix. Private:
+       `benchmark/v45/m5/`, `results/m5_refit57/`;
      - NSS's own per-band zero points: ~1 point, and most of the σ_NMAD gain; MIRI 0.8; a lower
        error floor (2–3%) 0.3–0.6; the emulator error term and eazy's template error function:
        no effect;
@@ -1069,10 +1289,11 @@ section stays the record of what was measured.
      not an artefact of the recipe. eazy's own zero-point corrections agree: JWST F115W, F150W,
      F200W × 0.93–0.955, HST F125W, F160W × 1.00–1.02. Only the relative offset is known, not
      which telescope is right: a catalogue question for Wren (§7); not acted on in the fits.
-   - **Not yet done:** refits confirming the chosen mass prior and the damping-wing correction
-     (a 57-galaxy refit list exists, private `benchmark/v45/diag/refit_candidates.csv`), once
-     Wren has chosen the mass prior(s); what the new mass prior does to mass posteriors; a test
-     on a random photometric sample (the spec-z sample has only 28 galaxies at F444W > 28 with
+   - **Not yet done:** the stage-2 refits with the five priors Wren chose (M5 bullet above),
+     judged only after item 4b's fix (the 57-galaxy refit
+     list, private `benchmark/v45/diag/refit_candidates.csv`, has been refitted with M5's
+     priors, above; the damping-wing correction is still to be refitted on it); what the new
+     mass prior does to mass posteriors; a test on a random photometric sample (the spec-z sample has only 28 galaxies at F444W > 28 with
      z < 1.5, exactly those a flat mass prior could push high). With the A_V cap on, the
      top-hat's effective log M prior is not flat (item 21). A
      note to Joel on the damping wing and the mass prior is drafted (private
@@ -1140,7 +1361,9 @@ section stays the record of what was measured.
        95 s), so paired ratios are good to ~±5%.
    - Under 1 GB without a slowdown: a persistent compilation cache with the photometry passed
      as arguments rather than constants (with item 10). It would also save the ~28 s compile
-     per fit (~6–8% of fit time).
+     per fit (~6–8% of fit time). (Item 10, merged 2026-12-08, passes the photometry as an
+     argument and compiles once per worker process, which removes the compile for every fit
+     after a worker's first; per-fit memory did not fall: 1.48 GB median, 1.77 max on Blanca.)
    - **In production use (dust-prior validation, 2026-11-11, 1490 fits on the fast node types,
      malloc tuning on):** no failures; peak RSS per fit median 1.42 GB, max 1.55, against median
      1.71 / max 2.07 in the earlier dust48 run without it (different galaxies, not paired).
@@ -1318,10 +1541,77 @@ section stays the record of what was measured.
    - Production jobs still pass `--no-full-npz`; if postprocessing fails, the fit writes
      the full `.npz` anyway, so `postprocess_nss.py --npz` can rerun it.
 9. **Port into a fork of efsps-photfit** (under `wrensuess`; never commit to Joel's repo).
-10. **A driver that runs many galaxies per process** (PRODUCTION_PLAN task S3). Measured
-    2026-11-16 from Blanca logs: fixed overhead is ~58–70 s of a ~390–520 s fit (imports,
-    build, compile, prior start), ~13–15%, because the photometry is compiled in as constants
-    and every galaxy recompiles.
+10. **A driver that runs many galaxies per process** (PRODUCTION_PLAN tasks S2, S3). **DONE:
+    built 2026-12-07, tested on the Mac and on Blanca; committed (`aebc1fc`), merged into
+    `nss-efsps` 2026-12-08.**
+    - **Before:** the fixed cost per fit, measured on the second Blanca run (job 30166511,
+      2,000 production-length fits), was 174 s of a 477 s median fit, 36%: compile 40 s, prior
+      start 89 s, everything else outside sampling 48 s. That is more than the ~58–70 s (13–15%)
+      estimated from the 2026-11-16 logs, because the photometry was compiled in as constants
+      and every galaxy recompiled.
+    - **What it does:** fits run as queue workers (`nss_jax.py --worker`, run by
+      `blanca/tasklist_layout.sbatch`; layout chosen by Wren 2026-12-07, §5). Each worker
+      process takes galaxies one after another from the pass's queue folder, at most
+      `WORKER_FITS` (10), and keeps its compiled fitter (`fit_engine.py`), so only its first
+      galaxy pays the compile. The photometry is passed in as data padded to a fixed band count,
+      and every array the sampler touches has a fixed shape, so a last, shorter chunk no longer
+      recompiles (S2). The emulator outputs of the 10⁶ prior draws (214 MB at 28 bands) do not
+      depend on the galaxy at a fixed seed, so they are kept and reused for the next galaxy at
+      the same seed; the mass integral, which needs the photometry, is recomputed per galaxy,
+      so the reuse saves only the emulator's share of the prior start (~25–35% of it). Another
+      band list (another catalogue) or a prior with a per-galaxy fixed z gets a new compiled
+      engine, at most one per process. Each fit keeps its own files, log, status, time guard and
+      exit code; a killed worker charges only the fit it was running, and a preemption charges
+      nothing. The band sums of the likelihood are taken in units of each band's error, so
+      padded bands are exact zeros with no mask. The one-galaxy command line is unchanged.
+    - **Mac** (six galaxies z 0.12–8.5, production settings, seed 0, the code before
+      (`20b31e2`, one process each) against one worker for all six): the same iterations and
+      live points, logZ equal, every percentile within 8e-14 of the 16–84 width. The first
+      galaxy compiles in 33 s; each later galaxy on the same engine ≤ 0.9 s; a COSMOS galaxy
+      (new engine) 30 s. Tests: `test_compile_once.py` (~10 min) and the unit suites, PASS.
+    - **Blanca, round 1** (jobs 30172284/30172285, one EPYC 9354 node, 114 fits each way):
+      identical results, but sampling was 13% slower per iteration, so the net gain was only 3%.
+      The cause was a sum over the padded bands with a mask; fixed by the unit-of-error sums
+      above. The Mac had shown only a few percent of this; one Blanca core is the yardstick.
+    - **Blanca, round 2, timing** (job 30186452, the code before (`20b31e2`), one process per
+      fit, against job 30186453, queue workers; same node blanca-g6-u22, EPYC 9354, same time;
+      114 UDS benchmark galaxies each, no spectra): all 114 pairs status ok with the same
+      iterations, logZ within 2.3e-13 nats.
+
+      | Per fit, new against old | Measured |
+      |---|---|
+      | process time | 369 → 308 s mean, **0.83** |
+      | compile | 32 s before; 0 for every fit after a worker's first (11 s averaged over all fits here) |
+      | prior start | 0.68 when the cached prior-draw outputs are reused (85 fits), 0.87 when not (29) |
+      | sampling per iteration | 0.99 (16–84%: 0.97–1.01) |
+      | start-up, postprocessing and writing | 26 → 4 s |
+
+      Workers averaged ~4 fits each in this test (29 workers, 1–7 fits). **Estimate, not
+      measured:** at production's 10 fits per worker, about 0.79 of the old time (~290 s per
+      fit), and the fixed share of a fit falls from 36% to about 17%.
+    - **Blanca, round 2, convergence** (21 galaxies × 20 seeds, production prior, spectra on;
+      job 30186454, old, on Gold 6238R and job 30186455, new, on EPYC 9354; two array elements
+      each, no preemptions, all 840 fits done with spectra): all 420 same-seed pairs status ok,
+      the same iterations in 420 of 420, |ΔlogZ| ≤ 4.6e-13 nats, every stored percentile within
+      4.4e-12 of the 16–84 width, redshift-bin weights within 2.5e-13 (§5's limits: 0.01 nats,
+      1%). The two `analyze_rhat.py` logs are byte-identical, so R̂ and solution weights are
+      unchanged: median R̂ 1.004; COSMOS 2137258 is still the hard case (worst R̂ 1.048,
+      solution-weight scatter 0.16), as before the change. The per-fit wall times of these two
+      jobs are on different CPU types and are not a speed comparison.
+    - **Memory on Blanca with workers** (the 21 × 20 jobs): per fit 1.48 GB median, 1.77 GB max
+      (one fit per process: 1.34, 1.52). The 1.77 GB is on workers that built a second engine
+      when switching from UDS to COSMOS galaxies; one catalogue per job, as in production, gives
+      1.68 GB max. Spectra processes up to 3.09 GB. Job peak (cgroup, page cache included), 20
+      fits at once plus spectra: new 30.1 and 31.9 GB, old 22.3 and 22.9 GB, of `--mem 40G`;
+      40G stays. Timing pair, no spectra: 25.1 GB old, 31.6 GB new.
+    - The prior-draw cache hits only at the same seed: 62 hits of 420 fits in the 20-seed set.
+      Production runs seed 0, so every fit after a worker's first hits.
+    - **Not done:** the restart test on Blanca with workers (item 22; owner since 2026-12-08 the
+      restart-test thread). Next for the same thread:
+      the dropped-posterior fix (item 4b), as a separate change.
+    - Private: `nss_private_handoff/results/s2s3_compile_once/` (the Blanca analysis in
+      `analysis/`: `s3_timing_r2_output.txt`, `s3_timing_blanca_r2.png`, `conv21_r2_output.txt`,
+      `conv21_r2_blanca.png`, `conv21_rhat_{old,new}.log`).
 11. **Checkpointing: not planned.** Since 2026-11-16 a requeued job reruns only its unfinished
     fits (item 8), so a preemption loses at most part of one fit per core.
 12. **Redshift-mode flags and provenance** in the outputs: solutions found and their weights,
@@ -1362,12 +1652,43 @@ section stays the record of what was measured.
 
 **D. Speed-ups (approved by Wren 2026-11-16; PRODUCTION_PLAN tasks S3–S5)**
 
-17. **blackjax lockstep waste: maybe 1.5–2×, medium effort.** The 100 chains run in
-    lockstep, and only ~35% of the likelihood evaluations computed are used by any chain.
-    Draw several candidate points per slice at once and take the first valid one (plain
-    rejection within the bracket, a valid sampler). Must pass the toy and numerics tests.
-    A prototype time-boxed to 3 days; adopted only if ≥ 1.4× on one Blanca core with the
-    21-galaxy convergence unchanged.
+17. **blackjax lockstep waste (S5). DONE AND MEASURED; committed (`12b3803`, new files only),
+    merged into `nss-efsps` 2026-12-08; ADOPTED by Wren 2026-12-08 (§5); not yet wired into the
+    fitter.** The 100
+    chains run in lockstep, each pass waiting for the slowest, and only 35–38% of the
+    likelihood evaluations computed are used (measured on four galaxies, z 0.1–8.5; 70–80% of
+    the waste is waiting while slices shrink).
+    - **The planned scheme was dropped:** several candidate points per slice step, taking the
+      first valid one, would compute 4–9× more evaluations, not fewer (plain rejection needs
+      4–11 draws per step where shrinking needs 2.3–3.6).
+    - **Built instead: asynchronous slice chains** (`lockstep_strategy.async_strategy`): the
+      same blackjax slice algorithm with the same random numbers, run so each chain advances as
+      soon as it is ready instead of all 100 waiting for the slowest. Each chain visits the same
+      points, so the fits are the same.
+    - **Toys** (26 dimensions, 10 seeds, `test_lockstep.py`): at 130 inner steps both
+      strategies are unbiased and identical; at 32 identical, with blackjax's own bias on the
+      curved toy (§4 item 5).
+    - **Blanca, 21 galaxies × 20 seeds, both strategies (job 30174500; 840 fits, 8 CPU
+      types):** all 420 same-seed pairs agree (log Z within 1.1e-13 nats, same iterations,
+      percentiles within 6e-12 of the posterior width; §5's limits are 0.01 nats and 1%); seed
+      scatter, redshift-solution weights and R̂ identical; 2.63× fewer likelihood evaluations.
+    - **Speed:** paired test on one EPYC 9354 core (job 30172392, 20 pairs): whole fit 1.81×
+      faster (16–84% 1.75–2.01; sampling alone 2.59×). In the production layout (20 fits per
+      node, the 21 × 20 run): 1.65× in total core time, from 1.47× on EPYC 7542 to 1.75× on
+      EPYC 9354; 9% of pairs under 1.4×, the shortest fits, where the fixed cost (item 10)
+      dominates.
+    - The plan's adoption rule (≥ 1.4× on one Blanca core, convergence unchanged) is met, and
+      Wren adopted S5 on 2026-12-08 (§5).
+    - **Not yet done:** it runs only through the wrapper `lockstep_fit.py`; it is not wired into
+      `nss_jax.py` / `fit_engine.py` (the sampler is built in one place since S2+S3,
+      `fit_engine.nss_algorithm`, item 10), and it has not been run inside queue workers on
+      Blanca. `diagnose_nss.py` and `profile_nss.py` read per-chain information that the new
+      strategy does not return, so they need the new strategy's own recorder of what each chain
+      did. Both measured gains (1.81× whole fit in the paired test, 1.65× total core time in the
+      21 × 20 run) are from before the compile-once change; the S5 thread expects about 2× once
+      the fixed part is cut (an estimate, not measured). No cost estimate in this file is
+      rescaled for it (§3).
+    - Private: `nss_private_handoff/lockstep_s5/`.
 18. **Network in float32: switch built 2026-11-16 (committed 2026-11-19, off by default); 8–9% faster
     on one Blanca core.** The weights are float32 on file (the network was trained with x64 off;
     we up-cast them), so float32 hidden layers reproduce the training arithmetic.
@@ -1441,7 +1762,9 @@ section stays the record of what was measured.
       requeue; the BAD_INPUT task (R1) recorded once and not retried; exit 0. The first check
       failed only on a checker double count (one galaxy both preempted and SIGKILLed); with the
       fixed checker, re-run on the same results, every check passes. `chaos_monkey.sh` now
-      SIGKILLs a fit the preemption did not hit (takes effect in the next bundle).
+      SIGKILLs a fit the preemption did not hit (takes effect in the next bundle); since S2+S3
+      (merged 2026-12-08, item 10) it stops, then SIGKILLs, a fit worker in the middle of a fit
+      (item 22).
 
 **E. Model configuration (raised by Wren 2026-11-23; PRODUCTION_PLAN goal 8, D8, tasks M1–M4)**
 
@@ -1460,7 +1783,10 @@ section stays the record of what was measured.
       or free in the file (`zred = { fixed = 2.31 }` or `{ fixed = "catalog", column = "z_spec" }`).
       A file the code cannot honour is refused with a message naming the line. Files:
       `production.toml` (the default), the candidates `tophat.toml` and `afe_free.toml` (not
-      adopted; M4), and the earlier settings `efsps_original.toml` and `prod_20261113.toml`.
+      adopted; M4), and the earlier settings `efsps_original.toml` and `prod_20261113.toml`;
+      since M5 (merged 2026-12-08; item 6c) also the mass-function options `mass_function`
+      (`"leja20"`, `"cosmos2020"`), `flat_below` and zred `prior = "galaxy_counts"`, with the
+      eleven candidate files `leja20_*.toml` and `cosmos2020*.toml` (none adopted).
     - `nss_jax.py --priors FILE`; `--fagn-prior` and `--dust-prior` are removed. The fit JSON
       stores the full prior, its sha256 (independent of comments) and the final
       emulator-clipped bounds. Task lists are `CATALOG ID PRIOR SEED`, results under
@@ -1633,16 +1959,41 @@ section stays the record of what was measured.
         MB (many appends); the start-up check on a shard that already holds fits; the
         kill-and-restart cases; `FIT_BUDGET_S` (no element came near its time limit).
     - **Committed** after both runs, with Wren's go-ahead (2026-12-07).
-    - **Next:** the restart test with `CHAOS=1` (`--time=01:00:00`, ~2.5–3 h on CASA's own
-      node); exact commands in `blanca/README.md`. Then the order of PRODUCTION_PLAN §6 as
-      before.
+    - **Fit workers since S2+S3 (merged 2026-12-08; item 10):** each pass writes one queue item
+      per fit, and its fits are run by queue workers (`nss_jax.py --worker`), at most
+      `WORKER_FITS` (10) per worker process; the first wave of workers takes staggered numbers
+      of fits and spectra drains alternate with workers, so spectra keep pace. A worker killed
+      in the middle of a fit charges only that fit; fits it had not taken stay in the queue. The
+      chaos monkey, the restart checker and the Mac rehearsal follow this layout (the rehearsal
+      passed with fake workers and, `--mode real`, with real ones, 8 fits, 2026-12-07). The
+      scale runs above were made with one process per fit.
+    - **Restart test: not passed on the code as merged.** A separate session has uncommitted
+      restart-test edits in the `nss-efsps` worktree (2026-12-07: `blanca/README.md`,
+      `chaos_monkey.sh`, `check_restart_test.py`, `rehearsal/rehearse.py`,
+      `restart_test_tasks.txt`, `tasklist_layout.sbatch`), written for one fit per process: a
+      start gate per fit, finding fits by process name, freezing and killing single fits. The
+      S2+S3 commit changed all of those files but `restart_test_tasks.txt` for queue workers. So
+      the newer chaos monkey has to be ported to queue workers (~half a day of agent work) and
+      the restart test run once on Blanca on the merged code (~1–1.5 h on bgpu-casa1). The
+      result of the restart-test jobs submitted 2026-12-07 with the old layout (30166994,
+      30166982) is not recorded with the coordinator. **Owner since 2026-12-08:** a new thread, "NSS restart test on queue workers" (Wren, 2026-12-08; branch cut from `aebc1fc`),
+      which ports those edits to queue workers, rehearses on the Mac and prepares the Blanca run
+      for Wren to start.
+    - **Next:** that port and the restart test with `CHAOS=1` on the merged code, by the
+      restart-test thread. Then the order of PRODUCTION_PLAN §6 as before.
 
-**Not worth optimizing now:** prior draws (~20 s, ~5% of a fit) and per-fit startup (~10 s
-plus the ~16 s compile; item 10 removes both).
+**Fixed cost per fit:** measured on the second Blanca run at 174 s of a 477 s median fit
+(36%: compile 40 s, prior start 89 s, other 48 s; item 10), not the ~20 s of prior draws and
+~26 s of start-up and compile assumed earlier. S2+S3 (item 10, merged 2026-12-08) cuts the
+process time per fit to 0.83 of the old (EPYC 9354, 114 paired fits); at production's 10 fits
+per worker the fixed share is expected to fall to about 17% (an estimate).
 
 **Cost at 32 steps:** ~40–60k core-hours per 500k fits on the fast node types (production
 dynesty: ~600k), i.e. ~135k for the 1.63M production fits, or ~220k at the 8.2 min median over
-all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are the levers.
+all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are the levers;
+item 17 (S5, adopted 2026-12-08, not yet wired in) is measured at 1.65× in total core time and
+item 10 (S2+S3, merged) at 0.83 of the old time per fit, but these totals have not yet been
+rescaled for either (§3).
 
 ## 7. Open items for other people
 
@@ -1695,10 +2046,20 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
     fits, all ok, the three fixes held, job memory at most 28.6 GB of 40;
   - ~~go-ahead to commit and push~~ **done 2026-12-07** ("Yes, commit and push"): the scale
     work with the three fixes, `check_setup.py` and the document updates are committed;
-  - **then the restart test** (item 22; ~2.5–3 h on CASA's own node); commands in
-    `blanca/README.md`;
-  - **choose the mass prior(s) for the photo-z refits** (item 6c): flat log M, or the mass
-    function where measured and flat below (which needs PRODUCTION_PLAN M5 first);
+  - ~~S2+S3's second Blanca round~~ **done 2026-12-08** (item 10): identical results, 0.83 of
+    the old time per fit; committed and merged with her go-ahead;
+  - **then the restart test on the merged code** (item 22; she starts the Blanca run that the
+    restart-test thread prepares, after it has ported the chaos monkey to queue workers;
+    ~1–1.5 h on bgpu-casa1);
+  - ~~choose the mass prior(s) for the next stage of refits~~ **done 2026-12-08** (item 6c):
+    production, Leja+20 flat below 10⁹, Leja+20 flat below the knee, Leja+20 × galaxy counts,
+    uniform log M; Prospector-β proper by re-weighting the Leja+20 × galaxy counts fits, once
+    checked; **still hers:** approving the galaxy set (it must span redshift);
+  - ~~adopt S5 or not~~ **done 2026-12-08: adopted** (item 17, §5); the S5 thread wires it
+    into the fitter after the merge commit;
+  - ~~the dropped-posterior fix~~ **chosen 2026-12-08: the weighted resample** (item 4b);
+    she starts its Blanca refit of the 368 affected Z1 fits once the S2+S3 thread has it ready;
+  - the seed-noise finding (item 4c) has no owner yet;
   - **HST against JWST** (item 6c): catalogue F125W and F160W are 0.05–0.10 mag fainter than the
     neighbouring NIRCam bands predict, in every field; which telescope is right is a catalogue
     question;
@@ -1708,7 +2069,8 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
 ## 8. Where things live
 
 - **Code:** `wrensuess/prospector_minerva`, branches `nss-efsps` (this folder) and
-  `speedup-dynesty`. efsps-photfit at `6d5ab6d`.
+  `speedup-dynesty`, plus one branch per thread while its task is in progress (HANDOFF §7).
+  efsps-photfit at `6d5ab6d`.
 - **Private data and results:** `nss_private_handoff/` (MINERVA test subset, per-galaxy
   results, `PRIVATE_STATUS.md`). On Blanca, the test runs so far:
   `/projects/kasu8993/nss_blanca/nss_test/{results,logs,blanca/*.out}`. `/projects` has 27 GB
@@ -1722,8 +2084,13 @@ all allowed types (§3). Items 10, 17 and 18 and the Gold 6230 fix (item 13) are
   The Z1 benchmark results: `/scratch/alpine/kasu8993/nss_results/z1_v45_{nomiri,miri}/mass/`
   (made before the prior file; `mass` was the old task lists' dust column), copies in private
   `results/`; their analysis in private `benchmark/v45/`.
+  Since 2026-12-07/08: S5's Blanca results and analysis in private `lockstep_s5/`; M5's
+  re-weighting, the dropped-posterior evidence and the seed repeats in private
+  `benchmark/v45/m5/`, its 741 refits (job 30174552) in `results/m5_refit57/`; S2+S3's
+  measurements and Blanca analysis (jobs 30166511, 30172284/5, 30186452–30186455) in
+  `results/s2s3_compile_once/`.
 - **Plan:** [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md). **User guide:** [`README.md`](README.md)
-  (draft, 2026-12-07).
+  (draft, 2026-12-07; prior options and fit workers updated 2026-12-08).
 - **Environments:** Linux and Apple silicon use the pip recipe in HANDOFF §3; an Intel Mac uses
   the conda-forge recipe there. Blanca: `/projects/kasu8993/software/anaconda/envs/nss`.
 - **Old-Mac only, not on the current machine:** the dynesty speed-up worktree and its

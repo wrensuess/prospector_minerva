@@ -378,10 +378,20 @@ POLL_S = 5.0
 
 
 def _pass_running(pd):
-    """Fits and postprocessing reruns of a pass (its w.fit / w.post lists) whose task line has not
-    ended yet (no <stem>.rc, no <stem>.skip in the pass folder)."""
+    """Fits and postprocessing reruns of a pass (its w.fit / w.post lists) that have not ended yet
+    (no <stem>.rc, no <stem>.skip in the pass folder). The fits are run by fit workers (their
+    names in <pass>/workers); once every worker line has ended (<name>.rc each), a fit without an
+    exit code (left in the queue, or its worker died between taking it and noting it) will not be
+    run in this pass, so it is not waited for."""
     n = 0
+    try:
+        names = [l.strip() for l in open(os.path.join(pd, "workers")) if l.strip()]
+        workers_done = all(os.path.exists(os.path.join(pd, w + ".rc")) for w in names)
+    except FileNotFoundError:
+        workers_done = False
     for k in ("w.fit", "w.post"):
+        if k == "w.fit" and workers_done:
+            continue
         try:
             rows = [l.split() for l in open(os.path.join(pd, k))]
         except FileNotFoundError:

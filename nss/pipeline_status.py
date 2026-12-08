@@ -48,18 +48,21 @@ file can make the HDF5 library hang or crash, which then counts as damaged inste
 Each results directory is listed once per invocation (the scan is linear in the number of files).
 
 Failures (--record-failures, run by the job script after each pass): a fit or postprocessing
-rerun counts as failed only on evidence that its own process ended without its output: its exit
-code file (<rc-dir>/<stem>.rc, written by the task line after the process ends) is there and the
-fit is still undone, or its json reports "timed_out" / "capped" / "nonfinite". A fit without an
-exit code file was killed (preemption, requeue, mpirun's death), which is never a failure. A
-spectra galaxy is charged only if its process ended (list.rc) after STARTING it (list.started,
-written by spectra_nss.py --progress) and it has no spectra; galaxies the process never reached
-are not charged. Circuit breaker: if, among fits (galaxies) that had not failed before, at least
---breaker-min that ended in this pass failed, and they are at least --breaker-frac of those that
-ended, or every spectra process that ended failed before starting any galaxy, the node or the
-setup is at fault, not the galaxies: nothing is recorded, a diagnosis with the first error lines
-of the logs is printed, and the exit status is 12. Failure counts live in
-<RESULTS_ROOT>/<RUN>/.state/<stem>.json, so they survive requeues.
+rerun counts as failed only on evidence that it ended without its output: its exit code file
+(<rc-dir>/<stem>.rc) is there and the fit is still undone, or its json reports "timed_out" /
+"capped" / "nonfinite". A fit's exit code is written after the fit ends by the fit worker that ran
+it (nss_jax.py --worker), or by the worker's job line if the worker died during that fit; a
+postprocessing rerun's by its task line after the process ends. A fit without an exit code file
+was killed with the whole job (preemption, requeue, mpirun's death) or never taken from the
+pass's fit queue (<rc-dir>/fitq), which is never a failure. A spectra galaxy is charged only if
+its process ended (list.rc) after STARTING it (list.started, written by spectra_nss.py
+--progress) and it has no spectra; galaxies the process never reached are not charged. Circuit
+breaker: if, among fits (galaxies) that had not failed before, at least --breaker-min that ended
+in this pass failed, and they are at least --breaker-frac of those that ended, or every spectra
+process (or every fit worker, <rc-dir>/workers: <name>.rc and <name>.claimed) that ended failed
+before starting any galaxy (fit), the node or the setup is at fault, not the galaxies: nothing is
+recorded, a diagnosis with the first error lines of the logs is printed, and the exit status is
+12. Failure counts live in <RESULTS_ROOT>/<RUN>/.state/<stem>.json, so they survive requeues.
 
 READ-ONLY by default: a status run by hand changes nothing. --clean (the job script, between
 passes, while it holds the element's lock) also removes stale temporary files of killed
@@ -701,17 +704,39 @@ def _error_lines(log, n=6):
     return (hits or lines)[-n:] or ["(empty log)"]
 
 
+def _workers(d):
+    """The fit workers of a pass folder d that ran and ended (tasklist_layout.sbatch lists their
+    names in d/workers; a line that ran its worker made d/<name>.claimed, and every line ends by
+    writing d/<name>.rc): [(name, exit code, fits it took)]."""
+    try:
+        names = [l.strip() for l in open(os.path.join(d, "workers")) if l.strip()]
+    except FileNotFoundError:
+        return []
+    ran = []
+    for n in names:
+        rc, cl = _rc(os.path.join(d, n + ".rc")), os.path.join(d, n + ".claimed")
+        if rc is None or not os.path.exists(cl):
+            continue
+        try:
+            took = [l.strip() for l in open(cl) if l.strip()]
+        except OSError:
+            took = ["(unreadable)"]
+        ran.append((n, rc, took))
+    return ran
+
+
 def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.5, out=print):
     """Judge one pass; returns EXIT_DONE or EXIT_BREAKER (then nothing is recorded)."""
     charged = []                                       # (stem, note, log, fresh)
-    killed = ended = ended_fresh = bad_input = 0
-    setup_fail, proc_ended = [], 0
+    killed = never = ended = ended_fresh = bad_input = 0
+    setup_fail, proc_ended, wdir = [], 0, None
     for lf in lists:
         if not os.path.exists(lf):
             continue
         entries = [l.strip() for l in open(lf) if l.strip()]
         if stage == "fits":
             d = rc_dir or os.path.dirname(os.path.abspath(lf))
+            wdir = wdir or d
             postrun = lf.endswith(".post")
             for l in entries:
                 line = l.split()
@@ -730,7 +755,9 @@ def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.
                     ended_fresh += fresh
                     charged.append((fit.stem, f"status {detail}", log, fresh))
                 elif fit.state in ("FIT", "POST"):
-                    if rc is None:
+                    if rc is None and not postrun and os.path.exists(os.path.join(d, "fitq", base)):
+                        never += 1                     # still in the fit queue: no worker took it
+                    elif rc is None:
                         killed += 1
                     else:
                         ended += 1
@@ -772,16 +799,23 @@ def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.
                                     f"{'was working on it' if last else 'finished it'} without spectra",
                                     log, fresh))
                 # never started: not charged
+    if stage == "fits" and wdir:                       # fit workers that ended before taking a fit
+        for n, rc, took in _workers(wdir):
+            proc_ended += 1
+            if rc != 0 and not took:
+                setup_fail.append((n, rc, os.path.join(wdir, n + ".log")))
     n_fresh = sum(1 for c in charged if c[3])
     trip = n_fresh >= breaker_min and n_fresh >= breaker_frac * max(ended_fresh, 1)
-    trip_setup = stage == "spectra" and proc_ended >= 1 and len(setup_fail) == proc_ended
-    out(f"pipeline_status: {stage} pass: {ended} ended, {killed} killed before ending (not counted),"
+    trip_setup = proc_ended >= 1 and len(setup_fail) == proc_ended
+    procs = ("spectra process", "galaxy") if stage == "spectra" else ("fit worker", "fit")
+    out(f"pipeline_status: {stage} pass: {ended} ended, {killed} killed before ending"
+        + (f", {never} never taken from the queue" if never else "") + " (not counted),"
         f" {len(charged)} failed" + (f", {bad_input} BAD_INPUT" if bad_input else ""))
     if trip or trip_setup:
         out("!! CIRCUIT BREAKER: " + (
             f"{n_fresh} of the {ended_fresh} {stage} that ended in this pass (and had not failed "
             f"before) failed (threshold: >= {breaker_min} and >= {breaker_frac:.0%})" if trip else
-            f"every spectra process that ended ({proc_ended}) failed before starting any galaxy")
+            f"every {procs[0]} that ended ({proc_ended}) failed before starting any {procs[1]}")
             + ". The node or the setup is at fault, not the galaxies: NO failures recorded.")
         shown = [(os.path.basename(c[0]), c[1], c[2]) for c in charged[:3]] if trip else \
                 [(os.path.basename(lf), f"exit {rc}", log) for lf, rc, log in setup_fail[:3]]
@@ -929,8 +963,9 @@ def _prepare(r, spectra, job_ref, verify, out):
 
 
 def _busy_stems(local):
-    """Fits of the pass now running whose task has not ended (no exit code, no skip mark): their
-    files may still be written, so they are not packed yet."""
+    """Fits of the pass now running that have not ended (no exit code, no skip mark; a fit still
+    waiting in the pass's fit queue counts too): their files may still be written, so they are not
+    packed yet."""
     try:
         pd = open(os.path.join(local, "current_pass")).read().strip()
     except FileNotFoundError:
@@ -950,8 +985,8 @@ def _busy_stems(local):
 
 
 def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
-    """Append the element's finished, validated, not yet packed fits (and finished spectra-drain
-    logs) to its shard: one append, one fsync (shards.append). A fitted fit still waiting for its
+    """Append the element's finished, validated, not yet packed fits (and the logs of finished
+    spectra drains and fit workers) to its shard: one append, one fsync (shards.append). A fitted fit still waiting for its
     spectra (or whose spectra were given up) is packed too, without them, so that a requeue never
     loses a fit; it is packed again once it has them (the index keeps the newer entry). One
     packer at a time (a lock on node-local disk). Fits whose task is still running are left for
@@ -1022,6 +1057,17 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
         if n.endswith(".log") and member not in idx["extra"] and \
                 os.path.exists(os.path.join(r.local, "work", pd, drain + ".rc")):
             extras.append((member, os.path.join(ld, n)))
+    wd = os.path.join(r.local, "work")                 # fit workers' own logs, once their line ended
+    for pd in sorted(os.listdir(wd)) if os.path.isdir(wd) else []:
+        try:
+            names = set(os.listdir(os.path.join(wd, pd)))
+        except (NotADirectoryError, FileNotFoundError):
+            continue
+        for n in sorted(names):
+            member = f"worker_logs/{job_ref}/{pd}.{n}"
+            if re.fullmatch(r"worker\d+\.log", n) and n[:-len(".log")] + ".rc" in names and \
+                    member not in idx["extra"]:
+                extras.append((member, os.path.join(wd, pd, n)))
     if not fits and not extras:
         out(f"pack: nothing new to pack ({len(busy)} fit(s) still running; {len(idx['fits'])} in the "
             f"shard; {time.time() - t0:.1f} s)")
