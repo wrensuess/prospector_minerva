@@ -1,0 +1,53 @@
+# CANDIDATE, not adopted (M5 mass/redshift prior test): the COSMOS2020 (Weaver+23) mass prior,
+# flat in log M below its knee, M*(z); uniform z as in production. Only logmass differs from
+# production.
+#   python fit_config.py show priors/cosmos2020_flat_below_knee.toml --diff priors/production.toml [--plot p.png]
+
+[redshift]
+zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
+#  or  zred = { fixed = 2.31 }                              every galaxy at this z
+#  or  zred = { fixed = "catalog", column = "z_spec" }      each galaxy at its catalogue spec-z
+
+[stars]
+# Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
+# and the SFH on redshift and mass.
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "cosmos2020", flat_below = "knee" }
+#   log10 formed stellar mass; COSMOS2020 (Weaver+23) mass function at the galaxy's z,
+#   held at z 0.35 below z 0.35 and at z 7 above z 7, above its knee (about 10^10.9
+#   below z 3, 10^10.2 at z 6–7); flat in log M below it
+logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
+#   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
+logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }
+#   all 9 ratios: Student-t around the ratios Prospector-beta expects at (z, M), truncated
+#   at the bounds (symmetric); the emulator clips them to ±4
+afe = { fixed = 0.0 }                                       # [α/Fe]; to free it: prior = "uniform", bounds = [-0.2, 0.6]
+
+[dust]
+# attenuation
+dust2          = { prior = "uniform", bounds = [0.0, 4.0] }                   # τ_V of diffuse dust; A_V = 1.086 dust2 = 0–4.34 mag
+dust_index     = { prior = "uniform", bounds = [-2.0, 0.5] }                  # attenuation-curve slope; emulator clips to [-1, 0.4]
+dust1_fraction = { prior = "truncnormal", bounds = [0.0, 2.0], mu = 1.0, sigma = 0.3 }   # birth-cloud dust1 / dust2
+# Cap on A_V at low stellar mass, against the dusty-dwarf trap: the dust2 prior is
+# unchanged below the cap and falls off as a half-Gaussian of this width above it.
+# Flat below the first node, linear between nodes; 4.344 mag = dust2 4, the top of its
+# range, so there is no cap above 10^9.
+av_cap = { mass_nodes = [7.0, 8.0, 9.0], av_max = [0.5, 1.0, 4.344], width = 0.2172 }   # mass_nodes in log10 M*/Msun; av_max and width in mag
+# emission
+duste_umin  = { prior = "truncnormal", bounds = [0.1, 25.0], mu = 1.0, sigma = 10.0 }    # minimum radiation-field intensity
+duste_qpah  = { prior = "truncnormal", bounds = [0.0, 7.0], mu = 2.0, sigma = 2.0 }      # PAH mass fraction, %; emulator clips to [0.47, 4.58]
+duste_gamma = { prior = "log_truncnormal", bounds = [1e-4, 1.0], mu = -2.0, sigma = 1.0 } # warm-dust fraction; mu, sigma in log10 γ
+
+[agn]
+fagn    = { prior = "log_flat_gauss_tail", bounds = [1e-5, 3.0], x0 = -1.0, sigma = 0.25 }  # flat in log fagn to −1, then a 0.25-dex tail; P(fagn > 0.1) = 7%
+agn_tau = { prior = "log_uniform", bounds = [5.0, 150.0] }                                  # AGN torus optical depth
+
+[nebular]
+gas_logz = { prior = "uniform", bounds = [-2.0, 0.5] }           # gas-phase metallicity, free of logzsol
+gas_logu = { prior = "uniform", bounds = [-4.0, -1.0] }          # ionisation parameter
+gas_logn = { prior = "uniform", bounds = [1.0001, 3.9999] }      # log n_H [cm^-3]
+delta_ionspec_logLratio2 = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising-spectrum shape offset
+delta_ionspec_logLratio3 = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising-spectrum shape offset
+delta_gas_logqion        = { prior = "uniform", bounds = [-1.0, 1.0] }   # ionising photon rate offset
+gas_logno   = { fixed = 0.0 }                                    # log N/O relative to E-FSPS's default scaling
+gas_logco   = { fixed = 0.0 }                                    # log C/O relative to E-FSPS's default scaling
+eline_sigma = { fixed = 100.0 }                                  # line width, km/s; no effect on broad-band fluxes

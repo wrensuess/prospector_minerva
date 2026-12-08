@@ -20,12 +20,25 @@ KIND and its named arguments, for any parameter outside the chained ones:
     log_truncnormal (mu, sigma, in log10 of the value; bounds > 0),
     log_flat_gauss_tail (x0, sigma, in log10: flat to x0, half-Gaussian above; bounds > 0)
 The chained (Prospector-beta) parameters take only their own kinds:
-    zred           uniform | number_density (efsps's n(z); needs logmass mass_function, whose
-                   choice selects its table) | fixed = VALUE | fixed = "catalog", column = NAME
-                   (each galaxy at the value in that catalogue column; a missing or invalid
-                   value makes the fit bad_input)
-    logmass        mass_function (mass_function = "leja20" | "leja20_tacchella18") | uniform
-                   (the top-hat, flat in log10 M at every z); never fixed
+    zred           uniform | number_density (efsps's n(z); needs logmass mass_function leja20
+                   or leja20_tacchella18, whose choice selects its table) | galaxy_counts
+                   (p(z) ∝ dV/dz x the number of galaxies per volume in the logmass bounds,
+                   from the logmass prior's own mass function, flat_below included, at its own
+                   amplitude; WMAP9; needs logmass mass_function) | fixed = VALUE |
+                   fixed = "catalog", column = NAME (each galaxy at the value in that catalogue
+                   column; a missing or invalid value makes the fit bad_input)
+    logmass        mass_function (mass_function = "leja20" | "leja20_tacchella18" |
+                   "cosmos2020"; optional flat_below = "knee" | "completeness" | log10 M) |
+                   uniform (the top-hat, flat in log10 M at every z); never fixed.
+                   leja20: Leja+20, held at z 0.2 / z 3 outside 0.2-3; leja20_tacchella18: on
+                   to Tacchella+18 at z 4-12; cosmos2020: Weaver+23 Table C.1, linear in
+                   log phi between its bin centres, held at z 0.35 / z 7 outside.
+                   flat_below = B: phi(max(log M, B(z)), z), the mass function above B and flat
+                   in log M below it; B a number inside the logmass bounds, "knee" (the
+                   characteristic mass M*(z)) or "completeness" (the mass-completeness limit of
+                   the data: Leja+20 Table 1; Weaver+23 eq. 3). leja20_tacchella18 takes none.
+                   Absent: the mass function itself. mass_functions.py has the definitions.
+                   p(log M | z) is normalised over the bounds at every z
     logzsol        mass_metallicity (Gallazzi+05); never fixed (MassMarginal needs it free)
     logsfr_ratios  sfh_continuity (t_scale), all nine ratios; bounds symmetric, [-h, h]: h is
                    also the Student-t offset's truncation; never fixed
@@ -40,8 +53,10 @@ Refused, with a message naming the culprit: unknown sections or parameters, a pa
 wrong section or twice, a missing one, unknown kinds or argument names, missing arguments,
 empty bounds or bounds outside the emulator's range, fixed values outside the emulator's
 range, a chained kind on another parameter or another kind on a chained one, a fixed logmass /
-logzsol / SFH ratio, number_density without the mass function, asymmetric SFH bounds, a bad
-av_cap, the cap with a fixed dust2. Any edit the code cannot honour is refused, never ignored.
+logzsol / SFH ratio, number_density without a Leja+20 mass function, galaxy_counts without the
+mass function, a flat_below that is not "knee", "completeness" or a log10 M inside the logmass
+bounds (or on leja20_tacchella18), asymmetric SFH bounds, a bad av_cap, the cap with a fixed
+dust2. Any edit the code cannot honour is refused, never ignored.
 
 Hash: sha256 of the canonical content (numbers as floats, keys sorted, compact JSON); comments,
 whitespace, key order and 0 vs 0.0 do not change it, any number does.
@@ -67,6 +82,7 @@ if EFSPS_PARENT not in sys.path:
     sys.path.insert(0, EFSPS_PARENT)
 from efsps_photfit import config as C                                       # noqa: E402
 from dust_prior import AV_PER_DUST2                                         # noqa: E402
+import mass_functions as MF                                                 # noqa: E402
 
 EMULATOR = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 PRIORS_DIR = os.path.join(HERE, "priors")
@@ -91,12 +107,16 @@ SECTION_OF = {n: s for s, names in SECTIONS.items() for n in names}
 KINDS = {"uniform": (), "log_uniform": (), "truncnormal": ("mu", "sigma"),
          "log_truncnormal": ("mu", "sigma"), "log_flat_gauss_tail": ("x0", "sigma")}
 #: the chained parameters and their own kinds -> named arguments
-CHAINED = {"zred": {"uniform": (), "number_density": ()},
+CHAINED = {"zred": {"uniform": (), "number_density": (), "galaxy_counts": ()},
            "logmass": {"mass_function": ("mass_function",), "uniform": ()},
            "logzsol": {"mass_metallicity": ()},
            "logsfr_ratios": {"sfh_continuity": ("t_scale",)}}
-STRING_ARGS = {"mass_function": ("leja20", "leja20_tacchella18")}
-CONST_PHI = {"leja20": True, "leja20_tacchella18": False}       # efsps NZSFH const_phi
+#: optional named arguments of a kind (absent: not in the content, so not in the hash)
+OPTIONAL_ARGS = {"mass_function": ("flat_below",)}
+STRING_ARGS = {"mass_function": MF.MASS_FUNCTIONS}
+#: efsps NZSFH const_phi (efsps builds its MassPrior / n(z) with it; cosmos2020 and any
+#: flat_below replace that MassPrior with tabulated_mass_prior.ShapedMassPrior)
+CONST_PHI = {"leja20": True, "leja20_tacchella18": False, "cosmos2020": True}
 EFSPS_KINDS = {"uniform": "uniform", "log_uniform": "loguniform", "truncnormal": "truncnormal"}
 NSS_KINDS = {"log_truncnormal": "logtruncnormal", "log_flat_gauss_tail": "logflat_gausstail"}
 LOG_KINDS = ("log_uniform", "log_truncnormal", "log_flat_gauss_tail")
@@ -223,10 +243,11 @@ def _free(name, sec, e, limits):
                                    f"{sorted(KINDS)}")
         raise PriorConfigError(f"{name}: unknown prior kind {kind!r}; known: {sorted(kinds)}")
     want = kinds[kind]
-    extra = sorted(set(e) - {"prior", "bounds"} - set(want))
+    opt = OPTIONAL_ARGS.get(kind, ())
+    extra = sorted(set(e) - {"prior", "bounds"} - set(want) - set(opt))
     if extra:
         raise PriorConfigError(f"{name}: unknown argument(s) {extra} for prior {kind!r} "
-                               f"(it takes {list(want) or 'none'})")
+                               f"(it takes {list(want) + [f'{a} (optional)' for a in opt] or 'none'})")
     missing = [a for a in want if a not in e]
     if missing:
         raise PriorConfigError(f"{name}: prior {kind!r} needs argument(s) {missing}")
@@ -246,6 +267,8 @@ def _free(name, sec, e, limits):
             args.append((a, e[a]))
         else:
             args.append((a, _num(e[a], f"{name}: {a}")))
+    if "flat_below" in opt and "flat_below" in e:
+        args.append(("flat_below", _flat_below(name, e["flat_below"], e["mass_function"], lo, hi)))
     ad = dict(args)
     for a in ("sigma", "t_scale"):
         if a in ad and not ad[a] > 0:
@@ -272,6 +295,23 @@ def _free(name, sec, e, limits):
                                    f"bounds, [{a_:.6g}, {b_:.6g}]")
     return Param(name, sec, "free", kind, (lo, hi), tuple(args)), \
         {"prior": kind, "bounds": [lo, hi], **dict(args)}
+
+
+def _flat_below(name, v, mass_function, lo, hi):
+    """flat_below of a mass_function prior: "knee", "completeness" or a log10 M in [lo, hi]."""
+    if not MF.BREAKS[mass_function]:
+        raise PriorConfigError(f"{name}: mass_function = {mass_function!r} takes no flat_below "
+                               "(it has no knee or completeness limit here)")
+    if isinstance(v, str):
+        if v not in MF.BREAKS[mass_function]:
+            raise PriorConfigError(f"{name}: flat_below = {v!r} is not one of "
+                                   f"{list(MF.BREAKS[mass_function])} or a number (log10 M)")
+        return v
+    v = _num(v, f"{name}: flat_below")
+    if not lo <= v <= hi:
+        raise PriorConfigError(f"{name}: flat_below = {v} (log10 M) lies outside the logmass "
+                               f"bounds [{lo}, {hi}]")
+    return v
 
 
 def _entry(name, sec, e, limits):
@@ -366,6 +406,16 @@ def _validate(raw, limits):
         raise PriorConfigError("zred: prior \"number_density\" is derived from the mass function; "
                                f"it needs logmass prior \"mass_function\", not {m.prior!r} (use "
                                "zred prior \"uniform\" with a top-hat mass prior)")
+    if z.status == "free" and z.prior == "number_density" and \
+            m.arg("mass_function") not in ("leja20", "leja20_tacchella18"):
+        raise PriorConfigError("zred: prior \"number_density\" is efsps's n(z) table, made from a "
+                               "Leja+20 mass function; there is none for logmass mass_function = "
+                               f"{m.arg('mass_function')!r} (use zred prior \"galaxy_counts\")")
+    if z.status == "free" and z.prior == "galaxy_counts" and m.prior != "mass_function":
+        raise PriorConfigError("zred: prior \"galaxy_counts\" counts galaxies with the logmass "
+                               f"prior's mass function; it needs logmass prior \"mass_function\", "
+                               f"not {m.prior!r} (use zred prior \"uniform\" with a top-hat mass "
+                               "prior)")
     if cap != "none" and params["dust2"].status != "free":
         raise PriorConfigError("dust2: fixed, but av_cap is set; the cap acts on a free dust2 "
                                "(av_cap = \"none\", or free dust2)")
@@ -402,11 +452,25 @@ class PriorConfig:
     @property
     def z_kind(self):
         z = self.params["zred"]
-        return z.prior if z.status == "free" else z.status        # uniform/number_density/fixed/catalog
+        # uniform / number_density / galaxy_counts / fixed / catalog
+        return z.prior if z.status == "free" else z.status
 
     @property
     def mass_kind(self):
         return self.params["logmass"].prior                       # mass_function / uniform
+
+    @property
+    def mass_function(self):
+        """The logmass prior's mass function (leja20 / leja20_tacchella18 / cosmos2020), or
+        None for the top-hat."""
+        m = self.params["logmass"]
+        return m.arg("mass_function") if m.prior == "mass_function" else None
+
+    @property
+    def flat_below(self):
+        """The mass function's flat_below ("knee", "completeness" or log10 M), or None."""
+        m = self.params["logmass"]
+        return dict(m.args).get("flat_below") if m.prior == "mass_function" else None
 
     @property
     def const_phi(self):
@@ -556,10 +620,13 @@ class PriorConfig:
         z = self.params["zred"]
         zt = {"uniform": lambda: f"uniform on [{z.bounds[0]:g}, {z.bounds[1]:g}]",
               "number_density": lambda: f"number_density on [{z.bounds[0]:g}, {z.bounds[1]:g}]",
+              "galaxy_counts": lambda: f"galaxy_counts on [{z.bounds[0]:g}, {z.bounds[1]:g}]",
               "fixed": lambda: f"fixed at {z.value:g}",
               "catalog": lambda: f"from catalogue column {z.column}"}[self.z_kind]()
         m = self.params["logmass"]
         mt = m.prior + (f" {m.arg('mass_function')}" if m.prior == "mass_function" else "")
+        if self.flat_below is not None:
+            mt += f" flat below {_fmt(self.flat_below)}"
         cap = "none" if self.av_cap == "none" else \
             "nodes " + ", ".join(f"{a:g}:{v:g}" for a, v in zip(self.av_cap["mass_nodes"], self.av_cap["av_max"]))
         n_free = len(self.free_names())
@@ -881,11 +948,13 @@ def window_prior_mass(summary, priors=None, what="this fit"):
     the file the window was narrowed from (the stored file content), else the fit's prior on the
     emulator's whole z range. uniform: P = (hi - lo) / (full range); number_density: P = the
     integral of efsps's n(z) over the table nodes inside the window (the window snapped to
-    them, as the fit's n(z) was). "full" identifies the full prior (all windows must share it)."""
+    them, as the fit's n(z) was); galaxy_counts: the integral of its p(z) over the window (the
+    window's density is the full prior's, exactly). "full" identifies the full prior (all
+    windows must share it)."""
     import numpy as np
     win = z_window_of(summary)
     cfg = config_for_fit(summary, priors, what=what)
-    if win is None or cfg.z_kind not in ("uniform", "number_density"):
+    if win is None or cfg.z_kind not in ("uniform", "number_density", "galaxy_counts"):
         raise PriorConfigError(f"{what}: zred is {cfg.z_kind} in this fit (not free): it has no "
                                "redshift window")
     lo, hi = win
@@ -893,6 +962,13 @@ def window_prior_mass(summary, priors=None, what="this fit"):
     if cfg.z_kind == "uniform":
         return {"lo": lo, "hi": hi, "P": (hi - lo) / (fhi - flo),
                 "full": ("uniform", flo, fhi)}
+    if cfg.z_kind == "galaxy_counts":
+        from nss_priors import GalaxyCountsRedshiftPrior
+        m_lo, m_hi = cfg.params["logmass"].bounds
+        full = GalaxyCountsRedshiftPrior(flo, fhi, cfg.mass_function, cfg.flat_below, m_lo, m_hi,
+                                         cfg.mass_grid_points)
+        return {"lo": lo, "hi": hi, "P": full.mass_between(lo, hi),
+                "full": ("galaxy_counts", flo, fhi, cfg.mass_function, cfg.flat_below, m_lo, m_hi)}
     from efsps_photfit.priors import RedshiftPrior
     full = RedshiftPrior(flo, fhi, const_phi=cfg.const_phi)
     zn, pn = full.z_nodes, full.pdf_nodes
@@ -926,7 +1002,9 @@ def show(cfg, out=print):
     out(f"{len(cfg.free_names())} free parameters; code constants: mass grid step "
         f"{MASS_GRID_STEP} dex ({cfg.mass_grid_points} points on logmass's bounds), "
         f"A_V = {AV_PER_DUST2} dust2")
-    hdr = (f"  {'parameter':26s} {'status':7s} {'kind':20s} {'arguments':26s} "
+    aw = max([26] + [len(", ".join(f"{a}={_fmt(v)}" for a, v in p.args))
+                     for p in cfg.params.values()])          # the arguments column's width
+    hdr = (f"  {'parameter':26s} {'status':7s} {'kind':20s} {'arguments':{aw}s} "
            f"{'science bounds':20s} {'final bounds':22s} note")
     for sec, names in SECTIONS.items():
         out(f"\n[{sec}]")
@@ -935,10 +1013,10 @@ def show(cfg, out=print):
             note = cfg.notes.get(n, "")
             if n == "av_cap":
                 if cfg.av_cap == "none":
-                    out(f"  {'av_cap':26s} {'off':7s} {'':20s} {'':26s} {'':20s} {'':22s} {note}")
+                    out(f"  {'av_cap':26s} {'off':7s} {'':20s} {'':{aw}s} {'':20s} {'':22s} {note}")
                     continue
                 c, d = cfg.av_cap, cfg.dust_cap()
-                out(f"  {'av_cap':26s} {'on':7s} {'A_V cap (mass)':20s} {'':26s} {'':20s} {'':22s} {note}")
+                out(f"  {'av_cap':26s} {'on':7s} {'A_V cap (mass)':20s} {'':{aw}s} {'':20s} {'':22s} {note}")
                 out(f"      log M* nodes  {', '.join(_fmt(v) for v in c['mass_nodes'])}  (flat outside, linear between)")
                 out(f"      A_V max, mag  {', '.join(_fmt(v) for v in c['av_max'])};  width {_fmt(c['width'])} mag")
                 out(f"      dust2 max     {', '.join(_fmt(v) for v in d['dust2_max'])};  width {_fmt(d['dust2_width'])} (= / {AV_PER_DUST2})")
@@ -948,16 +1026,16 @@ def show(cfg, out=print):
                 continue
             nm = "logsfr_ratios (1-9)" if n == "logsfr_ratios" else n
             if p.status == "fixed":
-                out(f"  {nm:26s} {'fixed':7s} {'= ' + _fmt(p.value):20s} {'':26s} {'':20s} {'':22s} {note}")
+                out(f"  {nm:26s} {'fixed':7s} {'= ' + _fmt(p.value):20s} {'':{aw}s} {'':20s} {'':22s} {note}")
                 continue
             if p.status == "catalog":
-                out(f"  {nm:26s} {'fixed':7s} {'catalogue':20s} {'column=' + p.column:26s} {'':20s} {'':22s} {note}")
+                out(f"  {nm:26s} {'fixed':7s} {'catalogue':20s} {'column=' + p.column:{aw}s} {'':20s} {'':22s} {note}")
                 continue
             args = ", ".join(f"{a}={_fmt(v)}" for a, v in p.args)
             sb = f"[{_fmt(p.bounds[0])}, {_fmt(p.bounds[1])}]"
             flo, fhi = cfg.final_bounds(n)
             fb = f"[{_fmt(flo)}, {_fmt(fhi)}]" + (" *" if (flo, fhi) != tuple(p.bounds) else "")
-            out(f"  {nm:26s} {'free':7s} {p.prior:20s} {args:26s} {sb:20s} {fb:22s} {note}")
+            out(f"  {nm:26s} {'free':7s} {p.prior:20s} {args:{aw}s} {sb:20s} {fb:22s} {note}")
     out("\n(* clipped to the emulator's trained range; the SFH ratios are clipped, other priors "
         "truncated and renormalised)")
 
