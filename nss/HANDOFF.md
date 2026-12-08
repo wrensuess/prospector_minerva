@@ -4,9 +4,9 @@ Handoff guide (2026-11-09; pointers and code map updated 2026-12-08) for whoever
 next, human or Claude. **A new user starts with the user guide [`README.md`](README.md)**
 (draft, 2026-12-07: what the code does, how to fit a galaxy, the prior file, running on
 Blanca). Then read this file (setup, code map, working rules), then
-[`STATUS.md`](STATUS.md) for the whole-project picture (both fitting paths, costs, robustness,
-what has been measured and decided), then [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md) for what
-is left before and during production, in order. **Sections 5 and 6 below are the state and
+[`STATUS.md`](STATUS.md) for the current state of the NSS fitter (settings and numbers, open
+issues, fixed issues), then [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md) for what
+is left before and during production, in order, and every decision. **Sections 5 and 6 below are the state and
 next steps as of 2026-11-09 and are kept as history; where they differ from STATUS.md or
 PRODUCTION_PLAN.md, those two are current** (convergence is solved with the mass integrated
 out and 32 inner steps, the priors match production, postprocessing, restart logic, fit
@@ -21,29 +21,31 @@ committed the same day; S5, M5 and S2+S3 below are merged as of 2026-12-08).
 `check_setup.py` and the document updates. Wren chose to test on Blanca before committing (a
 bundle needs no commit; fits record the modified files) and gave the go-ahead once both runs
 had passed.
-**Merged 2026-12-08 in one merge commit (each tested on Blanca and committed first on its own
+**Merged 2026-12-08 in one merge commit, `a4b4b59` (each tested on Blanca and committed first on its own
 branch):** S5, the lockstep waste (`12b3803`: asynchronous slice chains, the same fits with
 2.63× fewer likelihood evaluations, 1.65× less total core time in the production layout;
 adopted by Wren 2026-12-08, but it still runs only through `lockstep_fit.py`, not yet wired into
 `nss_jax.py` / `fit_engine.py`), M5, the mass and
 redshift prior options (`c455cf8`: COSMOS2020, a mass function flat below a break,
 counts-weighted z, eleven prior files; production prior unchanged; Wren chose the five priors of
-the stage-2 refits on 2026-12-08, STATUS §6 item 6c), and S2+S3, compile once per worker process
+the stage-2 refits on 2026-12-08, STATUS §3.5), and S2+S3, compile once per worker process
 (`aebc1fc`: fits run as queue workers that keep their compiled fitter and prior draws from one
 galaxy to the next; on Blanca identical results and 0.83 of the old process time per fit on EPYC
 9354; the one-galaxy command line is unchanged). **Open since 2026-12-07:** stored posterior
-draws can leave out part of the posterior (STATUS §6 item 4b, PRODUCTION_PLAN R8; pitfall in
+draws can leave out part of the posterior (STATUS §3.1, PRODUCTION_PLAN R8; pitfall in
 §9); Wren chose the fix, a weighted resample, on 2026-12-08, and it is being built. **Not passed
-on the code as merged:** the Blanca restart test (STATUS §6 item 22): a separate session's
-uncommitted restart-test edits in the `nss-efsps` worktree were written for one fit per process.
-Next: a new thread, "NSS restart test on queue workers" (Wren, 2026-12-08; branch cut from
-`aebc1fc`), ports that newer chaos monkey to queue workers (~half a day of agent work),
-rehearses on the Mac and prepares the restart test on Blanca on the merged code (~1–1.5 h on
-bgpu-casa1) for Wren to start; the S2+S3 thread builds the dropped-posterior fix (R8; the
+on the code as merged:** the Blanca restart test (STATUS §3.3). The thread "NSS restart test on
+queue workers" (Wren, 2026-12-08; branch `claude/nss-restart-test-workers-8de605`, cut from
+`aebc1fc`, not committed) has ported the chaos monkey of 2026-12-07 to queue workers and passes
+its Mac rehearsals with fake and real fits; the one-fit-per-process version is kept for
+reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
+Next: Wren starts the restart test on Blanca (~1.75–2 h, 5 cores on CASA's own node);
+the S2+S3 thread builds the dropped-posterior fix (R8; the
 weighted resample Wren chose), then prepares its Blanca refit of the affected Z1 fits for her to
-start; the S5 thread, after the merge commit, wires the asynchronous slice chains into the
-fitter and runs them inside queue workers on Blanca; the M5 thread designs the stage-2 refits
-with the five priors Wren chose, on a galaxy set that spans redshift, for her to approve; then
+start; the S5 thread wires the asynchronous slice chains into the
+fitter and runs them inside queue workers on Blanca; the M5 thread prepares the stage-2 refits
+with the five priors Wren chose, on the galaxy set she approved (STATUS §3.5), run once R8's fix
+is in; then
 the order of work in PRODUCTION_PLAN §6.
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
 `nss/`. Unreleased MINERVA photometry and MINERVA-specific results are NOT in this public
@@ -116,7 +118,7 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `priors/` | The prior files: `production.toml` (the default), the candidates `tophat.toml` (flat log M) and `afe_free.toml` (free [α/Fe]), the eleven M5 candidates (2026-12-08) `leja20_{flat_below_completeness,flat_below_knee,flat_below_1e9,counts,counts_flat_below_completeness}.toml` and `cosmos2020{,_flat_below_completeness,_flat_below_knee,_flat_below_1e9,_counts,_counts_flat_below_completeness}.toml`, none adopted, and the earlier settings `efsps_original.toml` (efsps's own priors) and `prod_20261113.toml` (before the 2026-11-16 node of the A_V cap). Sections `[redshift]`, `[stars]`, `[dust]`, `[agn]`, `[nebular]`. |
 | `test_fit_config.py`, `test_data/` | Tests of the prior file: shipped files load, hashing, every refusal, supported edits, `efsps_original.toml` against efsps, the top-hat, and `production.toml` against `test_data/prior_ref_production_652a242.npz`, a reference made once with the code before prior files (commit 652a242; its generator `test_data/make_prior_ref_652a242.py` is kept for tracing and no longer runs). |
 | `nss_priors.py` | Applies a prior file to a built efsps-photfit `FitModel` on the NSS side (efsps stays unmodified): `apply_nss_priors(model, cfg)` adds the NSS-only kinds (`log_flat_gauss_tail`, production's fagn prior, flat in log10 fagn to −1 with a 0.25-dex half-Gaussian tail, P(fagn > 0.1) = 7.3%, called "flat1_s025" in fit JSONs made before prior files; `log_truncnormal`, production's duste_gamma), the z prior choice (uniform or efsps's n(z)) and the top-hat mass prior, and patches the numpy reference transform so the numerics tests cover them. Since M5 (2026-12-08) also the COSMOS2020 and flat-below mass priors (as a `tabulated_mass_prior.ShapedMassPrior` table) and the galaxy-counts z prior (`GalaxyCountsRedshiftPrior`: comoving volume times the mass function integrated over the mass range, WMAP9). Holds no presets since the prior file (2026-12-07): every number is in `priors/*.toml`. Tests: `test_nss_priors.py`. |
-| `dust_prior.py` | The low-mass A_V cap against the low-z dusty-dwarf trap (STATUS §6 item 5b): the flat dust2 prior below a cap that depends on mass, a half-Gaussian penalty above. Production (`av_cap` in `priors/production.toml`): A_V 0.5 mag at log M ≤ 7, 1 at 8, no cap from 9, width 0.2172 mag; the 2026-11-11 two-node cap is `priors/prod_20261113.toml`. The SFR-based kinds are gone. Applied inside the mass integral: `MassMarginal` takes the cap from the model's prior, and the paths that cannot apply it (`--mass-coord cdf`, `diagnose_nss.py` without `--mass-coord marginal`, `fullfit_layout.sbatch` with `MASSCOORD` other than `marginal`) refuse a prior file with the cap on. Tests: `test_dust_prior.py`. |
+| `dust_prior.py` | The low-mass A_V cap against the low-z dusty-dwarf trap (STATUS §4 'Low-z dusty-dwarf trap'): the flat dust2 prior below a cap that depends on mass, a half-Gaussian penalty above. Production (`av_cap` in `priors/production.toml`): A_V 0.5 mag at log M ≤ 7, 1 at 8, no cap from 9, width 0.2172 mag; the 2026-11-11 two-node cap is `priors/prod_20261113.toml`. The SFR-based kinds are gone. Applied inside the mass integral: `MassMarginal` takes the cap from the model's prior, and the paths that cannot apply it (`--mass-coord cdf`, `diagnose_nss.py` without `--mass-coord marginal`, `fullfit_layout.sbatch` with `MASSCOORD` other than `marginal`) refuse a prior file with the cap on. Tests: `test_dust_prior.py`. |
 | `check_setup.py` | Checks a new environment (seconds): Python and library versions against `blanca/requirements_nss.txt`, efsps-photfit's commit, the emulator file's md5, and that `priors/production.toml` loads; ends `RESULT: PASS` or `FAIL` (README §2, step 4). |
 | `blanca/tasklist_layout.sbatch`, `blanca/make_dust_tasks.py` | Job array in the 20-fit layout over a task list of `CATALOG ID PRIOR SEED`, PRIOR naming `priors/<PRIOR>.toml` (a missing file stops the element before any work). Since 2026-12-07 (committed that day; tested on the Mac, two Blanca runs of 100 elements passed, the second with production-length fits): every per-fit file on the node's own disk, finished fits packed into one shard per element, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar` + `.idx.json` (tar members `<PRIOR>/<ID>_<PRIOR>_seed<S>...`); spectra in the same 20-wide pool, at most 4 at once, each with its own cache folder; 40 GB per job (was 32 GB); atomic lock, watchdog, bad-node exclusion, 8 h limit; never change CHUNK within a run (exit 9). Since S2+S3 (merged 2026-12-08) the fits of a pass run as queue workers (`nss_jax.py --worker`): one queue item per fit in `$PD/fitq`, at most `WORKER_FITS` (10) fits per worker process, the first wave staggered and spectra drains alternating with workers (`LB_SLOTS` 20); the workers' own logs are packed as `worker_logs/`. Runs made before shards have their files under `RESULTS_ROOT/<RUN>/<PRIOR>/`. Requeued elements skip finished fits. `make_dust_tasks.py` (old name; it now writes prior names) builds such lists. Task lists and result folders made before the prior file (third column a dust setting, e.g. the Z1 results under `<RUN>/mass/`) are history: do not pair a newly written list (PRIOR `production`) with them, or every fit is redone. `nss_jax.py --save-draws 4000` writes the small file to copy back. |
 | `tabulated_mass_prior.py` | Tabulated Prospector-beta mass prior (no mass-function evaluation per call). **Use this** (`--mass-prior tabulated`, the default). Also `TopHatMassPrior`, the top-hat (`logmass = { prior = "uniform", ... }`), with which `--mass-prior exact` is refused, and `ShapedMassPrior` (M5, 2026-12-08), the table for COSMOS2020 or any `flat_below`; with it `--mass-prior exact` is NOT yet refused and would silently run the table (§9). |
@@ -127,9 +129,9 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `fit_engine.py` | (S2+S3, merged 2026-12-08) Compile once per process: an engine of compiled functions per worker process, keyed on the settings and the prior (fingerprint of everything but the photometry), at most one per process; every shape fixed or padded, so no fit after a worker's first compiles again; the cache of the 10⁶ prior draws' network outputs, reused at the same seed; peak memory per fit; the one place blackjax's `nss` is built (`nss_algorithm`). The docstring is the design. |
 | `photometry.py` | One reader for UNCOVER and MINERVA SUPER catalogues (FITS) and efsps CSV. mu = 1 if no `mu` column; drops F098M (no emulator band); masks fluxes < -5 sigma (as prospector does). MIRI only with `include_miri` (`--include-miri`), from the mophongo catalogues: `flag_mophongo` = 0, e = max(e, e_ap). |
 | `nss_efsps.py` | `build(phot, priors=...)`: the `FitModel` from a prior file (efsps table through efsps's own `config.apply_overrides`, then `nss_priors.apply_nss_priors`), and `summarise`; used by `nss_jax.py` and the analysis scripts. Its own command-line runner (the first numpy-callback prototype) is retired since 2026-12-07: fit with `nss_jax.py`. |
-| `nss_jax.py` | **The runner**: NSS with the pure-JAX likelihood. **Open caveat (2026-12-07; STATUS §6 item 4b, PRODUCTION_PLAN R8):** the prior start keeps the positions of only the best n_live plus `--keep-discards` (default 10,000) of its 1e6 draws, so the stored draws, percentiles, z50, p(z) and ESS leave out the posterior weight of the rest (log Z is right); the JSON records that weight as `prior_start.log10_weight_fraction_dropped_discards`, which nothing checks yet. `--keep-discards 999000` keeps everything (~2.2× the time on the Mac). Prior from `--priors FILE` (default `priors/production.toml`; `--fagn-prior` and `--dust-prior` are removed); the summary JSON stores the full prior, its sha256 and the final emulator-clipped bounds, plus settings, photometry handling, a `status` (ok / timed_out / capped / nonfinite / bad_input; defaults `--max-iterations 5000`, `--max-seconds 5400`) and provenance (`provenance.py`: code commit, library versions, host, CPU, Slurm ids, catalogue and emulator checksums). Tests of the guards: `test_fit_guards.py`. **`--worker` (S2+S3, merged 2026-12-08):** the queue mode the job scripts use: takes fits one after another from a queue folder (`--queue`, `--pass-dir`, `--worker-id`, `--max-fits`, default 10), each with its own files, log, JSON, status, time guard and exit code, as the one-galaxy command line would make them (the interface is in `blanca/README.md`); the JSON also records `engine` (reused or compiled, compiles this fit), `peak_memory_mb`, `peak_memory_how` and `peak_rss_how`. Starts from the best n_live of 1e6 prior draws by default (`--n-prior-start`; 0 = standard start); see §5. Defaults since 2026-11-11 are the production setting: n_live 1000, num_delete 100, tabulated mass prior, mass integrated out (`--mass-coord marginal`, `mass_marginal.py`), 32 inner steps (130 if `--mass-coord cdf`, which refuses a prior file with the A_V cap on). STATUS.md §5 has the reasons. |
+| `nss_jax.py` | **The runner**: NSS with the pure-JAX likelihood. **Open caveat (2026-12-07; STATUS §3.1, PRODUCTION_PLAN R8):** the prior start keeps the positions of only the best n_live plus `--keep-discards` (default 10,000) of its 1e6 draws, so the stored draws, percentiles, z50, p(z) and ESS leave out the posterior weight of the rest (log Z is right); the JSON records that weight as `prior_start.log10_weight_fraction_dropped_discards`, which nothing checks yet. `--keep-discards 999000` keeps everything (~2.2× the time on the Mac). Prior from `--priors FILE` (default `priors/production.toml`; `--fagn-prior` and `--dust-prior` are removed); the summary JSON stores the full prior, its sha256 and the final emulator-clipped bounds, plus settings, photometry handling, a `status` (ok / timed_out / capped / nonfinite / bad_input; defaults `--max-iterations 5000`, `--max-seconds 5400`) and provenance (`provenance.py`: code commit, library versions, host, CPU, Slurm ids, catalogue and emulator checksums). Tests of the guards: `test_fit_guards.py`. **`--worker` (S2+S3, merged 2026-12-08):** the queue mode the job scripts use: takes fits one after another from a queue folder (`--queue`, `--pass-dir`, `--worker-id`, `--max-fits`, default 10), each with its own files, log, JSON, status, time guard and exit code, as the one-galaxy command line would make them (the interface is in `blanca/README.md`); the JSON also records `engine` (reused or compiled, compiles this fit), `peak_memory_mb`, `peak_memory_how` and `peak_rss_how`. Starts from the best n_live of 1e6 prior draws by default (`--n-prior-start`; 0 = standard start); see §5. Defaults since 2026-11-11 are the production setting: n_live 1000, num_delete 100, tabulated mass prior, mass integrated out (`--mass-coord marginal`, `mass_marginal.py`), 32 inner steps (130 if `--mass-coord cdf`, which refuses a prior file with the A_V cap on). The reasons: PRODUCTION_PLAN §3 (the decisions of 2026-11-09 and 2026-11-11), STATUS §2.3 and STATUS §4 ('Redshift solutions lost early in the run', 'Parameters disagreed between seeds'). |
 | `test_compile_once.py` | (S2+S3) The likelihoods with the photometry as an argument against the code before and numpy, across z; an engine reused for another galaxy; the prior start with the cache against without; the prior fingerprint; no compile after a worker's first galaxy; the worker end to end and its failure paths. ~10 min; needs the private MINERVA subsets. |
-| `postprocess_nss.py` | Per-galaxy postprocessing, run at the end of every fit by `nss_jax.py` (or standalone on a full `.npz`): one `<id>_<tag>_post.h5` with percentiles from the full posterior, 1,000 draws with each draw's likelihood, best fit and chi², SFH, stellar mass, SFRs, MWA, model photometry. Surviving mass uses the Chabrier table (`surviving_fraction_mist_chabrier.npz`, built by `build_survival_table.py`). Spectra are added later by `spectra_nss.py` (STATUS.md §6 item 8). Rebuilds the model from the prior stored with the fit; a fit made before prior files needs `--priors FILE`, checked against what its JSON recorded. Tests: `test_postprocess_nss.py`. |
+| `postprocess_nss.py` | Per-galaxy postprocessing, run at the end of every fit by `nss_jax.py` (or standalone on a full `.npz`): one `<id>_<tag>_post.h5` with percentiles from the full posterior, 1,000 draws with each draw's likelihood, best fit and chi², SFH, stellar mass, SFRs, MWA, model photometry. Surviving mass uses the Chabrier table (`surviving_fraction_mist_chabrier.npz`, built by `build_survival_table.py`). Spectra are added later by `spectra_nss.py` (PRODUCTION_PLAN §3, the decision of 2026-11-13). Rebuilds the model from the prior stored with the fit; a fit made before prior files needs `--priors FILE`, checked against what its JSON recorded. Tests: `test_postprocess_nss.py`. |
 | `make_catalog_nss.py` | The one script after the fits: gathers every `_post.h5` (as files, or read in place from the shards below `--indir`, checksum-checked) into the `quant_`/`sfh_`/`chains_`/`spec_` HDF5 files and the FITS SPS catalogue (old column names, plus a column for every other free parameter of the fits; the prior file's name and sha256 in the header). |
 | `spectra_nss.py` | Spectra (E-FSPS SpecModel, library c3k_hr-mist-afe) and rest-frame colours, added to the `_post.h5` files; in Blanca jobs since 2026-12-07 as "drains" (`--queue`) inside the fits' pool, taking each fit as it finishes, at most `SPEC_WIDTH` (4) at once (before: one process after the fits); restartable (skips finished galaxies, atomic writes); the final drains stop once every fit worker's line has ended (S2+S3). `--make-slim` writes the weights-only library. Uses the fit's own prior and values (stored with the fit; `--priors FILE` for fits made before prior files). Needs the efsps env (E-FSPS and its dependencies). Tests: `test_spectra_nss.py`. |
 | `efsps_fast_lines.py` | Patch for E-FSPS emission lines with a fixed line width: profile matrix built once, same spectra, half the time. |
@@ -151,7 +153,7 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `blanca/m5_refit57_tasks.txt` | (M5) The 741-fit refit (57 galaxies × 12 priors plus a second production seed; job 30174552). |
 | `blanca/s3_timing_tasks.txt`, `blanca/conv21_production_tasks.txt` | (S2+S3) The 114-galaxy timing set (jobs 30186452/30186453) and the 21 galaxies × 20 seeds with the production prior (jobs 30186454/30186455). |
 | `analyze_inner_steps.py` | Convergence analysis of 20-seed runs (logZ scatter vs quoted error, parameter-median scatter, shift vs a reference setting). |
-| `analyze_convergence.py` | Per-parameter convergence from the 20-seed JSON summaries alone (no draws needed): scatter of p16/p50/p84 in posterior half-widths (R-hat ~ sqrt(1+S50^2)), width and bias vs k=260, logZ R, posterior/prior width (rho). Right-solution runs only. Acceptance criteria: STATUS.md section 5. |
+| `analyze_convergence.py` | Per-parameter convergence from the 20-seed JSON summaries alone (no draws needed): scatter of p16/p50/p84 in posterior half-widths (R-hat ~ sqrt(1+S50^2)), width and bias vs k=260, logZ R, posterior/prior width (rho). Right-solution runs only. Acceptance criteria: PRODUCTION_PLAN §3, 'Convergence acceptance'. |
 | `analyze_rhat.py` | Rank-normalized R-hat (Vehtari+2021; max of bulk and folded) per parameter from `draws.npz`, with every fit kept; redshift-solution weights per fit; R-hat inside the main solution. **Known bug (2026-12-07, not fixed):** `find_solutions` compares only neighbouring peaks, so a small bump of draws between two solutions merges them (UDS 1201575); `lockstep_compare.py` has a fixed copy. |
 | `select_bimodal.py` | Classifies every galaxy in a production Prospector catalogue by its redshift solutions, from the 7 `zred` quantiles in `quant_*.h5` (a gap between neighbouring quantiles brackets the second solution's weight). For choosing test galaxies with two solutions and estimating how common they are. Production dynesty under-reports second solutions. |
 | `compare_massmarg.py` | Standard NSS against mass-marginal NSS per galaxy and setting: logZ scatter and offset, R-hat, solution-weight std, iterations, paired cost per CPU type. |
@@ -290,6 +292,14 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   way and merged on 2026-12-08, in one merge commit).
 - Documents stay consistent top to bottom: a change in one place is carried through every
   section it touches (Wren, 2026-11-16).
+- **What each document holds (2026-12-08), for whoever updates them next:** `STATUS.md` is NSS
+  only and the current state: settings and numbers (§2); open issues, each with what, evidence,
+  owner and next (§3); fixed issues as short entries: the issue, the solution with the failed
+  approaches worth remembering, the commit (§4). `PRODUCTION_PLAN.md` holds the tasks with
+  done/doing/todo/waiting marks, the decisions, the order of work and the risks. A measured
+  result is written once, in STATUS; the plan and this file point to it. A remeasured number
+  replaces the old one; nothing is appended as a log. The full measurement history is the long
+  STATUS as of the merge commit `a4b4b59`.
 - Real galaxies out to z ≈ 11 are very important: never trade their recovery for lower-z gains.
 - Report before each step of multi-step work; Wren decides.
 - A code change meant not to change results is judged by Wren's limits of 2026-12-07
@@ -336,8 +346,8 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   (1.68 max with one catalogue per job; the 1.77 is a worker that built a second engine for
   COSMOS), spectra up to 3.09 GB, job peak 30.1 and 31.9 GB of the 40; 40 GB stays.
 - Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Next on Blanca:
-  the restart test on the merged code (~1–1.5 h on bgpu-casa1), once the restart-test thread
-  has ported the newer chaos monkey to queue workers (STATUS §6 item 22).
+  the restart test on the merged code (~1.75–2 h, 5 cores on CASA's own node), ported to queue
+  workers by the restart-test thread (STATUS §3.3).
 
 ## 9. Pitfalls already hit (don't rediscover)
 
@@ -354,7 +364,7 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   evaluations. Drawing several candidates per slice step instead was costed in S5 and
   dropped: it would compute 4–9× more.
 - **Stored draws can leave out part of the posterior** (found 2026-12-07; fix chosen 2026-12-08,
-  being built; STATUS §6 item 4b). Only the best n_live + `--keep-discards` (10,000) of the 1e6
+  being built; STATUS §3.1). Only the best n_live + `--keep-discards` (10,000) of the 1e6
   prior-start draws keep their positions; the stored draws, percentiles, z50, p(z) and ESS are
   normalised over those, while log Z counts everything. 3.8% of the Z1 fits without MIRI lose
   more than 1% of the posterior. Check `prior_start.log10_weight_fraction_dropped_discards` in
@@ -364,8 +374,8 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   the dropped-posterior fix being built (R8; it is refused for the top-hat).
 - NSS's quoted logZ error covers shrinkage only, not imperfect mixing - use seed repeats. On a
   two-solution galaxy the gap can be large (COSMOS 2264892, 2026-12-08: log Z up to 0.6 apart
-  between seeds against a quoted 0.08, and the correct solution's share 0.47–0.70; STATUS §6
-  item 4c), so judge per-galaxy differences against seed repeats, not one fit.
+  between seeds against a quoted 0.08, and the correct solution's share 0.47–0.70; STATUS §3.2),
+  so judge per-galaxy differences against seed repeats, not one fit.
 - Running full NSS in every z window costs ~1 full fit per window (rejected approach).
 - macOS deletes old files in `/private/tmp`: never keep environments or results there.
 - `EXTRA` in `tasklist_layout.sbatch` replaces the default `--no-full-npz`, so a MIRI run needs
@@ -387,3 +397,39 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
 - arviz (imported by E-FSPS) writes a daily stamp file under `~/.cache` at import; spectra
   processes starting together crashed on it (load test, 2026-12-07). Each spectra process now
   has its own cache folder on the node's disk.
+
+## 10. Design details for tasks not yet built (moved from the plan)
+
+From the long plan as of the merge commit `a4b4b59`. Built behaviour is
+described where it lives: every refusal of a prior file and the hash rule (comments, whitespace
+and key order do not change it) in `fit_config.py`'s docstring; the check of a fit made before
+prior files (`check_old_fit`, `config_for_fit`) and the refusal to rebuild a fit made with
+another emulator md5 (`check_emulator`) in `fit_config.py`; production's literal `av_cap` line
+in `priors/production.toml`; logs packed inside the shard (O3) in `blanca/README.md`, "Where
+results go"; the stellar library copied once to node-local disk (S6) in
+`blanca/tasklist_layout.sbatch`.
+
+- **O1, the manifest** (plan §4.1), written by `nss_run.py init`: catalogue path, sha256 and
+  row count; selection; band set and the exact filter list; sampler settings; the prior file
+  with its resolved content and hash; seed rule; commits of nss, efsps-photfit and E-FSPS;
+  emulator md5; library versions; output format version; results root. Every fit JSON and
+  collected product carries the manifest's hash. The switch is `--band-set
+  {bb,bb_mb,bb_mb_miri}` in `photometry.py`/`nss_jax.py`; the band set goes in the output name.
+- **O2, the driver:** `init` writes the task list from `use_phot = 1` minus the galaxies S7
+  skips; `submit` stays within 2,000 cores and refuses if the run already has jobs queued;
+  `status` gives one line per element plus totals and failures with reasons.
+- **O9:** if `/pl/active/suess-minerva` is not visible inside a job (it is on the login node),
+  O3 copies from a login or compile node. CURC's docs say "most" Blanca nodes have a local SSD
+  of 100–400 GB; the probes in STATUS §5 replace that.
+- **P1:** the new input may also be a likelihood setting (Z1's zero points, the damping-wing
+  correction), applied by re-running the emulator on the stored points (~40 µs each).
+- **P2:** draws as one compressed array without derivable columns; no per-file wavelength grid;
+  spectrum percentiles in quantised log (3 or 5 of them); float32 throughout; no separate
+  4000-draw file.
+- **P5:** the field taken from the manifest; one job per field; deep validation sends a bad
+  file back to the fit queue.
+- **P6:** columns and units; how to get p(z), solutions, draws, SFHs and spectra; what differs
+  from spsv1.0 (stellar-mass table, SFR definition, best fit, χ², 10 SFH bins, cumulative formed
+  mass).
+- **M1, why TOML:** not a Python param file like `params_prosp_parrot_AGNfree.py`, which cannot
+  be diffed, hashed and checked before a fit without running it.

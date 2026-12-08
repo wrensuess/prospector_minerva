@@ -3,7 +3,7 @@
 **2026-12-07.** The prior file (`--priors`) and the packed results of §5 are tested on the Mac
 and were run twice on Blanca at 100 elements (2026-12-07), the second time with
 production-length fits. Since 2026-12-08 the fits of a run go through queue workers (§5); the
-restart test on Blanca has yet to pass on that code. For history, measurements and the to-do list
+restart test on Blanca has yet to pass on that code. For the current state and measurements, and for decisions and the to-do list,
 see [`STATUS.md`](STATUS.md) and [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md); for the cluster,
 [`blanca/README.md`](blanca/README.md).
 
