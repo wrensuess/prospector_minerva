@@ -1,0 +1,72 @@
+1. same numbers as blackjax (40 iterations, 26-d toys)
+  gauss  copy       live points and log Z identical to blackjax: True
+  gauss  async      live points and log Z identical to blackjax: True
+  gauss  async_pack live points and log Z identical to blackjax: True
+  gauss  async      evaluations computed = cost model in all 40 iterations: True
+  gauss  async_pack evaluations computed = cost model in all 40 iterations: True
+  gauss  shrink counts per chain and step identical (copy vs async): True
+  banana copy       live points and log Z identical to blackjax: True
+  banana async      live points and log Z identical to blackjax: True
+  banana async_pack live points and log Z identical to blackjax: True
+  banana async      evaluations computed = cost model in all 40 iterations: True
+  banana async_pack evaluations computed = cost model in all 40 iterations: True
+  banana shrink counts per chain and step identical (copy vs async): True
+
+2. full runs, 10 seeds per toy and strategy
+  gauss blackjax seed 0: log Z -95.937 +- 0.309, 874 it, 29 s
+  gauss blackjax seed 1: log Z -95.730 +- 0.330, 873 it, 31 s
+  gauss blackjax seed 2: log Z -95.642 +- 0.301, 872 it, 30 s
+  gauss blackjax seed 3: log Z -95.813 +- 0.269, 874 it, 24 s
+  gauss blackjax seed 4: log Z -95.703 +- 0.320, 872 it, 23 s
+  gauss blackjax seed 5: log Z -96.114 +- 0.262, 875 it, 30 s
+  gauss blackjax seed 6: log Z -95.315 +- 0.292, 868 it, 26 s
+  gauss blackjax seed 7: log Z -95.211 +- 0.293, 867 it, 31 s
+  gauss blackjax seed 8: log Z -95.017 +- 0.321, 865 it, 28 s
+  gauss blackjax seed 9: log Z -96.078 +- 0.308, 876 it, 34 s
+  gauss async seed 0: log Z -95.937 +- 0.309, 874 it, 56 s
+  gauss async seed 1: log Z -95.730 +- 0.330, 873 it, 50 s
+  gauss async seed 2: log Z -95.642 +- 0.301, 872 it, 50 s
+  gauss async seed 3: log Z -95.813 +- 0.269, 874 it, 52 s
+  gauss async seed 4: log Z -95.703 +- 0.320, 872 it, 53 s
+  gauss async seed 5: log Z -96.114 +- 0.262, 875 it, 59 s
+  gauss async seed 6: log Z -95.315 +- 0.292, 868 it, 56 s
+  gauss async seed 7: log Z -95.211 +- 0.293, 867 it, 53 s
+  gauss async seed 8: log Z -95.017 +- 0.321, 865 it, 54 s
+  gauss async seed 9: log Z -96.078 +- 0.308, 876 it, 54 s
+  banana blackjax seed 0: log Z -93.679 +- 0.281, 853 it, 31 s
+  banana blackjax seed 1: log Z -93.954 +- 0.311, 857 it, 34 s
+  banana blackjax seed 2: log Z -94.179 +- 0.291, 858 it, 36 s
+  banana blackjax seed 3: log Z -94.119 +- 0.299, 858 it, 27 s
+  banana blackjax seed 4: log Z -93.973 +- 0.302, 856 it, 39 s
+  banana blackjax seed 5: log Z -94.041 +- 0.278, 858 it, 27 s
+  banana blackjax seed 6: log Z -93.469 +- 0.272, 853 it, 29 s
+  banana blackjax seed 7: log Z -94.284 +- 0.297, 861 it, 38 s
+  banana blackjax seed 8: log Z -93.948 +- 0.276, 856 it, 26 s
+  banana blackjax seed 9: log Z -94.244 +- 0.246, 859 it, 45 s
+  banana async seed 0: log Z -93.679 +- 0.281, 853 it, 62 s
+  banana async seed 1: log Z -93.954 +- 0.311, 857 it, 54 s
+  banana async seed 2: log Z -94.179 +- 0.291, 858 it, 60 s
+  banana async seed 3: log Z -94.119 +- 0.299, 858 it, 65 s
+  banana async seed 4: log Z -93.973 +- 0.302, 856 it, 52 s
+  banana async seed 5: log Z -94.041 +- 0.278, 858 it, 60 s
+  banana async seed 6: log Z -93.469 +- 0.272, 853 it, 52 s
+  banana async seed 7: log Z -94.284 +- 0.297, 861 it, 50 s
+  banana async seed 8: log Z -93.948 +- 0.276, 856 it, 57 s
+  banana async seed 9: log Z -94.244 +- 0.246, 859 it, 50 s
+  gauss  blackjax 10 seeds: log Z -95.656 (true -95.842), bias +0.186 +- 0.116 (+1.6 SE); seed scatter / quoted error 1.23; iterations 872
+                  moments: max |z| of mean over 26 coords 2.7, of sd 3.1; mean |sd/true - 1| 0.003
+  gauss  async    10 seeds: log Z -95.656 (true -95.842), bias +0.186 +- 0.116 (+1.6 SE); seed scatter / quoted error 1.23; iterations 872
+                  moments: max |z| of mean over 26 coords 2.7, of sd 3.1; mean |sd/true - 1| 0.003
+                  insertion ranks: 871600 new points, mean 0.5009, KS p 0.00; evaluations: blackjax lockstep 354,003,300, async 139,347,500, needed 133,524,659 -> 2.54x fewer
+                  identical to blackjax at every seed: True   <-- FAIL
+  banana blackjax 10 seeds: log Z -93.989 (true -94.743), bias +0.754 +- 0.080 (+9.4 SE); seed scatter / quoted error 0.89; iterations 857
+                  moments: max |z| of mean over 26 coords 3.0, of sd 2.6; mean |sd/true - 1| 0.005
+                  curvature E[y2 (y1^2/9-1)] 3.302 (true 3.6), -2.8 SE   <-- FAIL
+  banana async    10 seeds: log Z -93.989 (true -94.743), bias +0.754 +- 0.080 (+9.4 SE); seed scatter / quoted error 0.89; iterations 857
+                  moments: max |z| of mean over 26 coords 3.0, of sd 2.6; mean |sd/true - 1| 0.005
+                  curvature E[y2 (y1^2/9-1)] 3.302 (true 3.6), -2.8 SE
+                  insertion ranks: 856900 new points, mean 0.5000, KS p 0.09; evaluations: blackjax lockstep 354,805,800, async 134,542,225, needed 128,667,908 -> 2.64x fewer
+                  identical to blackjax at every seed: True   <-- FAIL
+  plot -> logs/lockstep_toys/lockstep_toys.png
+
+RESULT: FAIL
