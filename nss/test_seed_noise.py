@@ -1,18 +1,24 @@
 """Synthetic checks of seed_noise.py with known answers (no survey data; ~10 s).
 
-    python test_seed_noise.py        -> ends with RESULT: PASS or RESULT: FAIL
+    python test_seed_noise.py        -> ends with RESULT: PASS or RESULT: FAIL (exit code 1)
+    NSS_ASSESS_Z1=<private>/assess_z1.py python test_seed_noise.py   -> also check 1's comparison
+
+Runs from any working directory.
 
 1. the copied solution finder gives identical (n_sol, weights) to the Z1 benchmark's
-   assess_z1.solutions on synthetic unimodal / bimodal / trimodal draws (only if the private
-   copy of assess_z1.py exists; otherwise that comparison is skipped with a message), and the
-   segmentation (segments) reproduces solutions() on the same draws;
+   assess_z1.solutions on synthetic unimodal / bimodal / trimodal draws (only if the environment
+   variable NSS_ASSESS_Z1 names the private copy of assess_z1.py; if it is unset or the file is
+   missing, that comparison is skipped with a message), and the segmentation (segments)
+   reproduces solutions() on the same draws;
 2. pooled-boundary weights on a two-mode toy with known per-seed shares;
 3. the yardstick formulas;
 4. seed-pair statistics on synthetic Gaussian noise recover the input sigma; the noise-model fit
    recovers a; normalised |dlogZ| has median 0.674 for honest errors; predict_seed_change;
 5. clean / affected from the share the stored draws leave out: a fit that drops 30% but has it
    resampled in (weight_fraction_unrepresented 0) is clean; without that key (older fit) or with
-   it at 0.3 it is affected.
+   it at 0.3 it is affected; fit_record carries n_live and the cost keys.
+
+The two-round comparison (analyze_seed_noise_rounds.py) is tested in test_analyze_seed_noise_rounds.py.
 """
 import ast
 import math
@@ -25,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import seed_noise as sn  # noqa: E402
 
 FAILS = []
-ASSESS = '/Users/wren/Projects/minerva/nss_private_handoff/benchmark/v45/assess_z1.py'
+ASSESS = os.environ.get('NSS_ASSESS_Z1', '')  # private copy of assess_z1.py (optional)
 
 
 def check(name, ok, detail=""):
@@ -57,7 +63,7 @@ cases = {'unimodal': toy(rng, [1.0], [2.0], width=0.03),
 
 # 1. copied finder against assess_z1.solutions
 ref = None
-if os.path.exists(ASSESS):
+if ASSESS and os.path.isfile(ASSESS):
     try:  # extract the function (its module imports private paths): exec only `solutions`
         src = open(ASSESS).read()
         node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == 'solutions')
@@ -67,7 +73,9 @@ if os.path.exists(ASSESS):
     except Exception as e:  # pragma: no cover
         print(f"skip: could not read assess_z1.solutions ({e!r})")
 else:
-    print(f"skip: {ASSESS} not found; the comparison with the Z1 finder is not run")
+    why = 'NSS_ASSESS_Z1 is not set' if not ASSESS else f'{ASSESS} not found'
+    print(f"skip: {why}; set NSS_ASSESS_Z1=<path to assess_z1.py> to run the comparison with the Z1 "
+          "solution finder")
 for name, z in cases.items():
     n, s = sn.solutions(z)
     if ref is not None:
@@ -167,5 +175,10 @@ check("older fit (no key): unrepresented = dropped, galaxy affected",
 R2 = [fit_json(s, 0.3) for s in range(3)]
 check("unrepresented 0.3: galaxy affected", not sn.seedset(R2)[0]['clean'] and sn.seedset(R2)[0]['n_unrepresented'] == 3)
 check("one unrepresented seed among clean ones: affected", not sn.seedset(R0[:2] + R2[:1])[0]['clean'])
+check("fit_record carries n_live and cost keys (NaN when absent)",
+      math.isnan(R0[0]['n_live']) and all(math.isnan(R0[0][k]) for k in sn.COST_KEYS)
+      and sn.fit_record(dict(id='3', settings=dict(seed=0, n_live=2000), wall_s=12.5))['n_live'] == 2000
+      and sn.fit_record(dict(id='3', wall_s=12.5))['wall_s'] == 12.5)
 
 print("RESULT: " + ("PASS" if not FAILS else "FAIL"))
+sys.exit(1 if FAILS else 0)
