@@ -2,7 +2,8 @@
 
 **2026-12-07.** The prior file (`--priors`) and the packed results of §5 are tested on the Mac
 and were run twice on Blanca at 100 elements (2026-12-07), the second time with
-production-length fits; the restart test on Blanca is still to come. For history, measurements and the to-do list
+production-length fits. Since 2026-12-08 the fits of a run go through queue workers (§5); the
+restart test on Blanca has yet to pass on that code. For the current state and measurements, and for decisions and the to-do list,
 see [`STATUS.md`](STATUS.md) and [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md); for the cluster,
 [`blanca/README.md`](blanca/README.md).
 
@@ -203,6 +204,9 @@ Common edits:
 | fix every galaxy at one redshift | `zred = { fixed = 2.31 }` |
 | fix each galaxy at its catalogue spec-z | `zred = { fixed = "catalog", column = "z_spec" }` |
 | flat prior in log M (ready-made: `priors/tophat.toml`) | `logmass = { prior = "uniform", bounds = [6.0, 12.5] }` |
+| the COSMOS2020 mass function (Weaver+23) instead of Leja+20 (ready-made: `priors/cosmos2020.toml`) | `mass_function = "cosmos2020"` in the `logmass` line |
+| the mass function made flat in log M below a break: its completeness limit, its knee, or a fixed log M (ready-made: `priors/leja20_flat_below_*.toml`, `priors/cosmos2020_flat_below_*.toml`) | add `flat_below = "completeness"`, `"knee"` or e.g. `9.0` to the `logmass` line |
+| redshift prior weighted by galaxy counts (comoving volume × the mass function integrated over the mass range; ready-made: `priors/*_counts*.toml`) | `zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }` (needs `logmass` with a mass function) |
 | free [α/Fe] (ready-made: `priors/afe_free.toml`) | `afe = { prior = "uniform", bounds = [-0.2, 0.6] }` |
 | no A_V cap | `av_cap = "none"` |
 | fix any other parameter | `name = { fixed = value }` |
@@ -212,15 +216,18 @@ Prior kinds for ordinary parameters: `uniform`, `log_uniform`, `truncnormal` (`m
 and the SFH are chained (mass depends on z, metallicity on mass, SFH on both) and accept only
 the kinds listed at the top of `fit_config.py`.
 
-`tophat.toml` and `afe_free.toml` are candidates, not adopted. `efsps_original.toml` and
+`tophat.toml`, `afe_free.toml` and the eleven `leja20_*.toml` / `cosmos2020*.toml` files are
+candidates, not adopted. `efsps_original.toml` and
 `prod_20261113.toml` reproduce earlier settings.
 
-Three things to know:
+Four things to know:
 - The A_V cap acts on mass and dust together. With the cap on, a flat prior in log M is not
   flat in effect: low masses lose the part of the dust range above the cap (about a factor 3
   below 10^8). Write `av_cap = "none"` for a prior that is flat in log M at every dust value.
 - The cap needs the default sampling, where mass is integrated out. Scripts that sample mass
   directly (`--mass-coord cdf`) refuse a prior file with the cap on.
+- Do not use `--mass-prior exact` with the COSMOS2020 or any `flat_below` prior: it is not yet
+  refused there, and would run the table anyway while recording "exact".
 - Editing a prior file does not redo fits already finished in a run folder. Give an edited
   prior a new file name, so its fits go to their own folder (`<RUN>/<PRIOR>/`).
 
@@ -232,7 +239,11 @@ recorded.
 
 A run is a task list, one line per fit: `CATALOG ID PRIOR SEED`, where PRIOR is the name of a
 file in `priors/`. A job array works through it, 20 fits at a time per node, with spectra made
-on the same cores as each fit finishes (at most 4 at once, for memory). Each array element
+on the same cores as each fit finishes (at most 4 at once, for memory). The fits are run by
+worker processes (`nss_jax.py --worker`), each fitting up to 10 galaxies one after another
+(`WORKER_FITS`) and compiling only for the first, which saves about a sixth of the time per
+fit; each fit still gets its own files, log and exit code, exactly as the one-galaxy command
+of §3 makes them. Each array element
 restarts itself after preemption or a time limit and redoes only what is missing, so the same
 three steps apply whatever happens in between:
 
@@ -278,7 +289,8 @@ COSMOS fields (it picks a catalogue's fits by id prefix). The packed layout pass
 twice on Blanca, 100 elements and 2,000 fits each (2026-12-07): short fits first (36 min),
 then production-length fits (32 min; postprocessing 2.7 s per fit; all fits done with
 spectra). Each job asks for 40 GB of memory (4 spectra and 16 fits at their measured peaks);
-the second run used at most 28.6 GB.
+the second run used at most 28.6 GB, and a test with worker processes and spectra (2026-12-08)
+31.9 GB.
 
 ## 6. Reproduce a fit
 
@@ -298,6 +310,7 @@ galaxies from low to high redshift:
 | the likelihood or emulator | `test_jax_loglike.py`, `test_mass_marginal.py` |
 | the dust cap | `test_dust_prior.py` |
 | postprocessing, spectra, catalogue | `test_postprocess_nss.py`, `test_spectra_nss.py` |
+| worker processes (`--worker`, `fit_engine.py`) | `test_compile_once.py` (~10 min) |
 | job scripts, status or shards | `test_pipeline_status.py` (~1 min), `test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
 | a new environment | `check_setup.py` (§2) |
 
@@ -310,6 +323,6 @@ galaxies from low to high redshift:
   production; fits made with different emulators are not comparable.
 - Never fit sources with `use_phot = 0`.
 - Running at scale (§5) was run twice on Blanca at 100 elements (2026-12-07), the second time
-  with production-length fits. Not yet shown there: runs lasting hours with ~95 elements at
-  once, packed files of hundreds of MB, and restarts after kills (the restart test is still to
-  come).
+  with production-length fits, before the fits ran as worker processes. Not yet shown there:
+  runs lasting hours with ~95 elements at once, packed files of hundreds of MB, and restarts
+  after kills (the restart test, still to come on the code with worker processes).

@@ -1,12 +1,13 @@
 """The expanded spec-z validation sample (2026-11-13, ~1050 galaxies, UDS + COSMOS): every
 galaxy of the earlier dust-prior spec-z validation (673; minerva_{uds,cosmos}_specval.fits,
-STATUS.md section 6 item 5b), so the prior change can be compared fit for fit, plus a random
-sample stratified in z_spec that fills the redshifts that set never covered (it has no
+STATUS.md §4, "Low-z dusty-dwarf trap"), so the prior change can be compared fit for fit, plus
+a random sample stratified in z_spec that fills the redshifts that set never covered (it has no
 galaxies at z 1-3).
 
 Pool: photoz_specz/sample_<field>.fits (private; catalogue z_spec > 0, use_phot = 1, ACS
 coverage, >= 4 medium bands, F444W S/N > 3), without zspec_dup sources (one spectrum matched to
-several neighbours; STATUS / memory). spec_suspect sources are kept and flagged in the CSV.
+several neighbours; STATUS.md §4, "Spec-z truth gave one spectrum to several sources").
+spec_suspect sources are kept and flagged in the CSV.
 Per z_spec bin, NEW galaxies are split between the fields in proportion to what each has.
 
 Writes (private: MINERVA photometry never goes in the repo; nss/minerva_*.fits is git-ignored)

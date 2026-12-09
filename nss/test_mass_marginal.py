@@ -179,7 +179,7 @@ def main():
         # prior's log slope is steep, and the 41-point fine grid aliases against the kinks of
         # its piecewise-linear density (every 0.01 dex): up to ~0.3 nats. The brute force, with
         # 20 points per prior cell, is converged; no real posterior is affected (STATUS.md
-        # section 6, item A1)
+        # §4, "Mass integral wrong")
         tail = brute.log_q_at_peak < -100
         rel = np.isfinite(bl) & (bl > np.nanmax(bl) - 1000) & ~tail
         if tail.any():
@@ -212,7 +212,7 @@ def main():
     # EDGE_NATS of log(L q) from its analytic slope there. (Not tested here: L q peaking at m_lo
     # while L peaks far above, beyond where q ends, so the integral comes from the low-mass
     # plateau where the model flux is negligible. The fine window misses it, and the integral
-    # is -inf; all such points seen so far are > 1000 nats below the best: STATUS.md item A1.)
+    # is -inf; all such points seen so far are > 1000 nats below the best: STATUS.md §4, "Mass integral wrong".)
     xe = x[:20000]
     f_c = jax.jit(jax.vmap(lambda xx: jnp.stack([mm.log_q(xx, mm.mc), mm.log_like_m(xx, mm.mc)])))
     tc = np.concatenate([np.asarray(f_c(jnp.asarray(xe[i:i + 2000]))) for i in range(0, len(xe), 2000)])

@@ -1,6 +1,6 @@
 """Give freed memory back to the system during an NSS fit (glibc only). These calls change
 how memory is allocated, never what is computed: fit outputs are bitwise identical with or
-without them (Blanca memprof jobs, STATUS.md section 6 item 7).
+without them (Blanca memprof jobs; STATUS.md §4, "Memory per fit").
 
 Why (Blanca job 29475943): the data a fit holds is only 0.15-0.6 GB, but the XLA compiles
 use ~0.85 GB for ~30 s, and glibc keeps that memory after it is freed (~0.8 GB held free

@@ -218,6 +218,8 @@ class JaxPriorTransform:
             self._tab_n_rows = int(mp.pdf_table.shape[0])
             self._tab_row_l3 = int(getattr(mp, "row_l3", -1))
             self._tab_row_t18_4 = int(getattr(mp, "row_t18_4", -1))
+            # z is clamped to the first / last node (0.2 and 3 for the Leja+20 tables)
+            self._tab_zlo, self._tab_zhi = float(mp.z_nodes[0]), float(mp.z_nodes[-1])
 
         # logzsol | mass
         self._met = (model.bounds["logzsol"] if "logzsol" in col else None)
@@ -276,7 +278,7 @@ class JaxPriorTransform:
     def tab_rows_and_weights(self, z):
         """TabulatedMassPrior.rows_and_weights for one z."""
         n = self._tab_n_nodes
-        zc = jnp.clip(z, 0.2, 3.0)
+        zc = jnp.clip(z, self._tab_zlo, self._tab_zhi)
         j = jnp.clip(jnp.searchsorted(self._tab_z, zc, side="right") - 1, 0, n - 2)
         t = (zc - self._tab_z[j]) / (self._tab_z[j + 1] - self._tab_z[j])
         ra, rb, wa, wb = j, j + 1, 1.0 - t, t

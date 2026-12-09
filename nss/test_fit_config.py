@@ -1,11 +1,13 @@
 """Tests of fit_config.py (prior files).
 
- 1. the shipped prior files load; their hashes; show / diff run;
+ 1. the shipped prior files load; their hashes (production's unchanged); show / diff run;
  2. the hash ignores comments, whitespace, section and key order and 0 vs 0.0, changes when any
     number changes; stored records round-trip (from_record); a tampered record, or one made
     with other code constants, is refused;
  3. every refusal: one case each (sections, names, kinds, arguments, bounds, fixed values, the
-    chained parameters, number_density without the mass function, av_cap, the mass grid step,
+    chained parameters, number_density without the mass function or with cosmos2020,
+    galaxy_counts without the mass function, flat_below (unknown word, a number outside the
+    logmass bounds, not a word or number, on leja20_tacchella18 or the top-hat), av_cap, the mass grid step,
     invalid TOML, a fit JSON without a stored prior, nss_jax.py with av_cap and --mass-coord
     cdf or the top-hat and --mass-prior exact, a catalogue redshift that is absent, missing or
     invalid -> bad_input, MassMarginal with a malformed cap);
@@ -119,6 +121,8 @@ def main():
         cfgs[f] = c
         check(f"{f}.toml loads", True, f"{c.summary_line()}; sha256 {c.sha256}")
     P = cfgs["production"]
+    check("production.toml content hash unchanged",
+          P.sha256 == "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716", P.sha256)
     check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes",
           len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0])
     lines = []
@@ -230,6 +234,27 @@ def main():
     refused("number_density with the top-hat mass prior",
             sub_line(tophat_text, "zred", 'zred = { prior = "number_density", bounds = [0.001, 15.0] }'),
             "number_density", "mass_function")
+    lm = lambda extra: sub_line(text, "logmass", 'logmass = { prior = "mass_function", bounds = [6.0, 12.5], '   # noqa: E731
+                                + extra + " }")
+    counts = lambda t: sub_line(t, "zred", 'zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }')  # noqa: E731
+    refused("galaxy_counts with the top-hat mass prior", counts(tophat_text), "galaxy_counts", "mass_function")
+    refused("unknown flat_below word", lm('mass_function = "leja20", flat_below = "turnover"'),
+            "logmass", "turnover", "knee", "completeness")
+    refused("flat_below number below the logmass bounds", lm('mass_function = "cosmos2020", flat_below = 5.5'),
+            "logmass", "flat_below", "outside the logmass bounds")
+    refused("flat_below number above the logmass bounds", lm('mass_function = "leja20", flat_below = 13.0'),
+            "logmass", "outside the logmass bounds")
+    refused("flat_below not a word or a number", lm('mass_function = "leja20", flat_below = true'),
+            "logmass", "flat_below", "number")
+    refused("flat_below on leja20_tacchella18", lm('mass_function = "leja20_tacchella18", flat_below = "knee"'),
+            "logmass", "leja20_tacchella18", "no flat_below")
+    refused("flat_below on the top-hat", sub_line(text, "logmass", 'logmass = { prior = "uniform", bounds = [6.0, 12.5], '
+                                                               'flat_below = 9.0 }'), "logmass", "flat_below")
+    refused("number_density with cosmos2020", sub_line(lm('mass_function = "cosmos2020"'), "zred",
+                                                       'zred = { prior = "number_density", bounds = [0.001, 15.0] }'),
+            "number_density", "cosmos2020", "galaxy_counts")
+    refused("unknown mass_function with galaxy_counts", counts(lm('mass_function = "weaver23"')),
+            "logmass", "weaver23", "cosmos2020")
     refused("logmass bounds not a whole number of grid steps", text.replace("bounds = [6.0, 12.5]", "bounds = [6.0, 12.505]"),
             "logmass", "grid")
     refused("av_cap with a fixed dust2", sub_line(text, "dust2", "dust2 = { fixed = 0.5 }"), "dust2", "av_cap")

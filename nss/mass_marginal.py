@@ -3,7 +3,8 @@ same posterior and evidence; 25 sampled parameters instead of 26.
 
 Why: the photometry pins the flux normalization, i.e. mass x L/M(age, dust, Z, z), to a few
 hundredths of a dex. In the 26-d space the likelihood region is a thin sheet curved along
-that ridge, and the slice chains barely move (diagnose_nss.py; STATUS.md section 4). With
+that ridge, and the slice chains barely move (diagnose_nss.py; STATUS.md §4, "Parameters disagreed between
+seeds"). With
 mass integrated out, the remaining 25-d region is as roomy as an ellipsoid of the live
 covariance.
 
@@ -365,7 +366,7 @@ class MassMarginal:
         If the (Newton-shifted) peak lies beyond m_lo or m_hi, the window instead starts at that
         bound and spans EDGE_NATS of log(L q), from its slope there: d log L/dm in closed form,
         d log q/dm from the coarse grid's end cell. (Clipping the +-N_SIG window to the bound
-        would leave a sliver: the integral came out up to 6 nats low; STATUS.md item A1.)
+        would leave a sliver: the integral came out up to 6 nats low; STATUS.md §4, "Mass integral wrong".)
 
         Also returns the rest of [m_lo, m_hi] outside the window, (m, log(L q)) on the coarse
         grid below and above it, ending at the window's own end values (integrated by _cells). There

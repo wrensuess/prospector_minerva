@@ -9,7 +9,7 @@ searched recursively under the root. Start "std" = standard start, "ps1e6" = 10^
 Per galaxy, setting and parameter, over the seeds that found the main redshift solution:
   hw     posterior half-width, (p84 - p16)/2, median over seeds
   S50    std over seeds of the median / hw. Gelman-Rubin R-hat ~ sqrt(1 + S50^2);
-         the acceptance threshold R-hat < 1.01 is S50 <= 0.14 (STATUS.md section 5).
+         the acceptance threshold R-hat < 1.01 is S50 <= 0.14 (PRODUCTION_PLAN.md §3).
   S16, S84   the same for p16 and p84: do runs agree on width and tails?
   floor  scatter expected from finite samples alone, with perfect sampling:
          1.25/sqrt(ESS) for the median, 1.51/sqrt(ESS) for p16/p84 (Gaussian).

@@ -6,8 +6,9 @@
     best-fit spectrum, deredshifted as postprocess_parrot.py does (run in --sedpy-python, the
     env the dynesty pipeline used);
  3. rest-frame percentiles == np.percentile of draws/rest_mags (and the colours);
- 4. SpecModel vs network photometry (phot_check) within --max-offset mag (the training-config
-    question, STATUS.md): reported, and a FAIL only beyond the threshold;
+ 4. SpecModel vs network photometry (phot_check) within --max-offset mag (the network's own
+    error; STATUS.md §4, "Spectra fainter than the network"): reported, and a FAIL only beyond
+    the threshold;
  5. restartability: a second run skips the file; a run killed mid-galaxy leaves the file intact
     and no temporary file once the next run starts.
 

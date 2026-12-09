@@ -21,6 +21,14 @@ Recorded per NSS iteration, for each of the num_delete new points:
   python diagnose_nss.py --catalog minerva_uds_test9.fits --id 1192179 --out <private dir>
   python diagnose_nss.py --toy gauss|banana --out <dir>          (known-answer checks)
   python diagnose_nss.py --analyse <file.npz> [--z-solutions 0.31 1.58 2.8]
+
+--strategy async: the fit's own update strategy (fit_engine.nss_algorithm, strategy "async") in
+place of the instrumented copy; per-chain numbers come from its recorder: shrinks, expansions,
+accepted, ins (insertion rank / survivors), nsurv, L0 per iteration, under the names above. Its
+trajectories are identical to blackjax's (same algorithm and random numbers), so the
+checkpoint-only fields (start / checkpoint positions, d2, start_rank) are not recorded: use
+--strategy blackjax (default) for checkpoint studies. --analyse skips the sections that need
+them.
 """
 import argparse
 import os
@@ -116,10 +124,13 @@ def toy_loglike(kind, d):
 
 
 def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=-3.0,
-        max_seconds=np.inf, logprior=None, loglike_u=None, to_x=None, d_u=None):
+        max_seconds=np.inf, logprior=None, loglike_u=None, to_x=None, d_u=None,
+        strategy="blackjax"):
     """logprior / to_x / loglike_u: sampling coordinates other than the unit cube
     (linear_mass.LinearMass, mass_marginal.MassMarginal): prior draws are made in the
-    standard d_u-dimensional cube (default d) with loglike_u, then mapped with to_x."""
+    standard d_u-dimensional cube (default d) with loglike_u, then mapped with to_x.
+    strategy "async": fit_engine.nss_algorithm's async strategy, recorded through its
+    recorder (no checkpoint fields; see the module doc)."""
     d_u = d if d_u is None else d_u
     from nss_jax import prior_start
 
@@ -129,8 +140,14 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
     loglike_u = loglike if loglike_u is None else loglike_u
     to_x = (lambda u: u) if to_x is None else to_x
 
-    algo = blackjax.nss(logprior_fn=logprior, loglikelihood_fn=loglike, num_inner_steps=k,
-                        num_delete=num_delete, update_strategy=diag_update_strategy(CKPTS))
+    recs = []
+    if strategy == "async":
+        from fit_engine import nss_algorithm
+        algo = nss_algorithm(logprior, loglike, k, num_delete, strategy="async",
+                             recorder=lambda i: recs.append(jax.tree.map(np.asarray, i)))
+    else:
+        algo = blackjax.nss(logprior_fn=logprior, loglikelihood_fn=loglike, num_inner_steps=k,
+                            num_delete=num_delete, update_strategy=diag_update_strategy(CKPTS))
     key = jax.random.PRNGKey(seed)
     key, k0 = jax.random.split(key)
     if n_prior_start and n_prior_start > n_live:
@@ -151,11 +168,25 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
     while not (state.integrator.logZ_live - state.integrator.logZ < termination):
         key, sub = jax.random.split(key)
         state, info = step(sub, state)
-        u = info.update_info
-        for n in ("start_pos", "ck_pos"):
-            rec[n].append(np.asarray(u[n], np.float32))
-        for n in ("d2", "ins", "start_rank", "shrinks", "expansions", "accepted", "L0", "nsurv"):
-            rec[n].append(np.asarray(u[n]))
+        if strategy == "async":
+            jax.effects_barrier()                # the recorder's callback for this step has run
+            c = recs[-1]
+            # expansions as blackjax counts them (SliceInfo.num_expansions, initial bracket
+            # ends not included); async skips an end it never expands (count 0 there)
+            exps = np.maximum(c["n_left"] - 1, 0) + np.maximum(c["n_right"] - 1, 0)
+            rec["shrinks"].append(c["n_shrink"].sum(axis=1))
+            rec["expansions"].append(exps.sum(axis=1))
+            rec["accepted"].append(c["accepted"].mean(axis=1))
+            rec["ins"].append(np.asarray(c["insertion"]))
+            rec["nsurv"].append(np.asarray(c["insertion_nsurv"]))
+            rec["L0"].append(float(np.max(info.particles.loglikelihood)))   # blackjax's L0
+        else:
+            u = info.update_info
+            for n in ("start_pos", "ck_pos"):
+                rec[n].append(np.asarray(u[n], np.float32))
+            for n in ("d2", "ins", "start_rank", "shrinks", "expansions", "accepted", "L0",
+                      "nsurv"):
+                rec[n].append(np.asarray(u[n]))
         if zi is not None:
             rec["live_z"].append(np.asarray(state.particles.position[:, zi], np.float32))
         rec["maxL"].append(float(state.particles.loglikelihood.max()))
@@ -171,9 +202,11 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
         if time.time() - t0 > max_seconds:
             break
     out = {n: np.stack(v) for n, v in rec.items() if v}
-    out.update(ckpts=np.array([c for c in CKPTS if c <= k]), d=d, n_live=n_live,
+    out.update(d=d, n_live=n_live, strategy=strategy,
                num_delete=num_delete, k=k, seed=seed, iterations=it, wall=time.time() - t0,
                logZ_nss=float(state.integrator.logZ))
+    if strategy != "async":
+        out["ckpts"] = np.array([c for c in CKPTS if c <= k])
     return out
 
 
@@ -192,29 +225,41 @@ def u_to_z_table(model, zi, n=4001):
 
 def analyse(f, z_solutions=None, names=None):
     r = dict(np.load(f, allow_pickle=True))
-    d, ck, it = int(r["d"]), r["ckpts"], int(r["iterations"])
+    d, ck, it = int(r["d"]), r.get("ckpts"), int(r["iterations"])
+    has_ck = all(n in r for n in ("ckpts", "d2", "start_pos", "ck_pos"))
     names = list(r["names"]) if "names" in r else [f"x{i}" for i in range(d)]
     stages = np.array_split(np.arange(it), 4)
     print(f"{f}\n  {it} iterations, d={d}, n_live={int(r['n_live'])}, num_delete="
           f"{int(r['num_delete'])}, k={int(r['k'])}; stages = quarters of the run\n")
 
-    print("  A. Distance travelled: r(k) = mean d2 / 2d  (1 = independent of the start point)")
-    print("     stage   " + " ".join(f"k={c:<4d}" for c in ck))
-    for s, idx in enumerate(stages):
-        rr = r["d2"][idx].mean(axis=(0, 1)) / (2 * d)
-        print(f"     {s + 1}       " + " ".join(f"{v:6.2f}" for v in rr))
+    if not has_ck:
+        print(f"  (no checkpoint fields in this file (strategy {r.get('strategy', '?')}): "
+              "sections A and C, the start-rank memory in B and the cross-solution moves in D "
+              "are skipped; rerun with --strategy blackjax for them)\n")
+    else:
+        print("  A. Distance travelled: r(k) = mean d2 / 2d  (1 = independent of the start "
+              "point)")
+        print("     stage   " + " ".join(f"k={c:<4d}" for c in ck))
+        for s, idx in enumerate(stages):
+            rr = r["d2"][idx].mean(axis=(0, 1)) / (2 * d)
+            print(f"     {s + 1}       " + " ".join(f"{v:6.2f}" for v in rr))
 
     print("\n  B. Insertion index (uniform = fair draws) and memory of the start's likelihood")
     print("     stage  mean(ins) KS p    corr(start rank, new rank)   shrinks/step  "
           "expansions/step  accepted")
     for s, idx in enumerate(stages):
         ins = r["ins"][idx].ravel()
-        rho = np.mean([spearmanr(r["start_rank"][i], r["ins"][i])[0] for i in idx])
+        rho = (np.mean([spearmanr(r["start_rank"][i], r["ins"][i])[0] for i in idx])
+               if "start_rank" in r else np.nan)
         k = int(r["k"])
         print(f"     {s + 1}      {ins.mean():6.3f}  {kstest(ins, 'uniform').pvalue:7.1e}   "
               f"{rho:+6.3f}                      {r['shrinks'][idx].mean() / k:6.2f}        "
               f"{r['expansions'][idx].mean() / k:6.2f}         {r['accepted'][idx].mean():.3f}")
 
+    if z_solutions is not None and "live_z" in r and not has_ck:
+        _solutions(r, z_solutions, it, None)
+    if not has_ck:
+        return
     print("\n  C. Memory per parameter: Spearman corr(start, position after k steps), mean over "
           "iterations (0 = forgotten; +-0.01 noise)")
     print(f"     {'parameter':26s} " + " ".join(f"k={c:<4d}" for c in ck) + "   | at k_max by stage")
@@ -233,20 +278,28 @@ def analyse(f, z_solutions=None, names=None):
               "   | " + " ".join(f"{v:+5.2f}" for v in bys))
 
     if z_solutions is not None and "live_z" in r:
-        uz, zz = r["u_to_z"]
-        zl = np.interp(r["live_z"], uz, zz)
-        zs = np.array(z_solutions)
-        lab = lambda z: np.argmin(np.abs(z[..., None] - zs) / (1 + zs), axis=-1)
-        zi = int(r["zi"])
-        print(f"\n  D. Redshift solutions {list(zs)}: live points per solution, and chains that "
-              "end in a different solution from where they started")
-        print("     iteration " + " ".join(f"n(z~{z:g})" for z in zs) + "   cross-solution moves")
-        for i in list(range(0, it, max(1, it // 15))) + [it - 1]:
-            n = np.bincount(lab(zl[i]), minlength=len(zs))
+        _solutions(r, z_solutions, it, has_ck)
+
+
+def _solutions(r, z_solutions, it, has_ck):
+    """Section D (cross-solution moves only with the checkpoint fields)."""
+    uz, zz = r["u_to_z"]
+    zl = np.interp(r["live_z"], uz, zz)
+    zs = np.array(z_solutions)
+    lab = lambda z: np.argmin(np.abs(z[..., None] - zs) / (1 + zs), axis=-1)
+    zi = int(r["zi"])
+    print(f"\n  D. Redshift solutions {list(zs)}: live points per solution, and chains that "
+          "end in a different solution from where they started")
+    print("     iteration " + " ".join(f"n(z~{z:g})" for z in zs) + "   cross-solution moves")
+    for i in list(range(0, it, max(1, it // 15))) + [it - 1]:
+        n = np.bincount(lab(zl[i]), minlength=len(zs))
+        if has_ck:
             sz = lab(np.interp(r["start_pos"][i, :, zi], uz, zz))
             ez = lab(np.interp(r["ck_pos"][i, :, -1, zi], uz, zz))
-            print(f"     {i:9d} " + " ".join(f"{v:8d}" for v in n) +
-                  f"   {np.mean(sz != ez):.2f}")
+            mv = f"{np.mean(sz != ez):.2f}"
+        else:
+            mv = " n/a"
+        print(f"     {i:9d} " + " ".join(f"{v:8d}" for v in n) + f"   {mv}")
 
 
 def main():
@@ -263,6 +316,12 @@ def main():
     ap.add_argument("--max-seconds", type=float, default=np.inf)
     ap.add_argument("--out", default=".")
     ap.add_argument("--analyse")
+    ap.add_argument("--strategy", choices=["blackjax", "async"], default="blackjax",
+                    help="blackjax (default): the instrumented copy of blackjax's update, with "
+                         "trajectory checkpoints. async: the fit's async strategy "
+                         "(fit_engine.nss_algorithm), counts from its recorder, no checkpoints "
+                         "(its trajectories are identical to blackjax's; use blackjax for "
+                         "checkpoint studies)")
     ap.add_argument("--z-solutions", type=float, nargs="+")
     ap.add_argument("--mass-coord", choices=["cdf", "linear", "marginal"], default="cdf",
                     help="logmass: prior inverse CDF (standard), linear with the mass prior as "
@@ -308,13 +367,14 @@ def main():
         tag += "_massmarg"
     print(f"[{tag}] diagnostics run: d={d}, n_live={a.n_live}, num_delete={a.num_delete}, "
           f"k={a.k}, seed={a.seed}, prior start {a.n_prior_start:g}, mass coordinate "
-          f"{a.mass_coord}", flush=True)
+          f"{a.mass_coord}, strategy {a.strategy}", flush=True)
     out = run(loglike, d, a.n_live, a.num_delete, a.k, a.seed, a.n_prior_start, zi,
-              max_seconds=a.max_seconds, **kw)
+              max_seconds=a.max_seconds, strategy=a.strategy, **kw)
     if names:
         out["names"] = np.array(names)
     out.update(extra)
-    f = os.path.join(a.out, f"diag_{tag}_k{a.k}_L{a.n_live}_del{a.num_delete}_s{a.seed}.npz")
+    f = os.path.join(a.out, f"diag_{tag}_k{a.k}_L{a.n_live}_del{a.num_delete}_s{a.seed}"
+                     + ("_async" if a.strategy == "async" else "") + ".npz")
     np.savez_compressed(f, **out)
     print(f"[{tag}] {out['iterations']} iterations, {out['wall']:.0f} s -> {f}\n", flush=True)
     analyse(f)

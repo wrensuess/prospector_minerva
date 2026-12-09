@@ -29,10 +29,16 @@ table's bounds and nzsfh (const_phi True for "leja20", False for "leja20_tacchel
 fit_config.MASS_GRID_STEP); "uniform" = the top-hat, flat in log10 M on logmass's bounds at
 every z, as a constant table (tabulated_mass_prior.TopHatMassPrior) set
 here, so the model's mass prior is already tabulated (use_tabulated_mass_prior keeps it;
-nss_jax.py refuses --mass-prior exact with it).
+nss_jax.py refuses --mass-prior exact with it). mass_function "cosmos2020", or any flat_below,
+is a shape efsps does not have: a table of the normalised density at z nodes
+(tabulated_mass_prior.ShapedMassPrior, from mass_functions.phi) is set here, as for the
+top-hat.
 Chained z prior (zred): "uniform" = z uniform over the model's z bounds (production PhiSFH
 draws z from FastUniform and never uses its n(z) table; Wren, 2026-11-13); "number_density" =
 efsps's n(z) (pdf_of_z_l20 if const_phi, else pdf_of_z_l20t18), which FitModel builds itself;
+"galaxy_counts" = dV/dz x the integral of the logmass prior's mass function (with its
+flat_below, at its own amplitude) over the logmass bounds, WMAP9, tabulated every 0.01 in z
+and linear between (GalaxyCountsRedshiftPrior);
 a fixed zred (a value, or the galaxy's catalogue value resolved before building) is a fixed
 row of the table.
 """
@@ -59,6 +65,81 @@ class UniformRedshiftPrior:
     def ppf(self, u):
         from efsps_photfit.priors import inverse_cdf_piecewise_linear
         return inverse_cdf_piecewise_linear(u, self.z_nodes, self.pdf_nodes)
+
+
+#: galaxy_counts: p(z) on every multiple of this step (and the range's ends)
+COUNTS_DZ = 0.01
+_COUNTS_CACHE = {}
+
+
+#: galaxy_counts: the mass integral's trapezoid step is the mass grid's / this (0.001 dex at
+#: production's 0.01: < 1e-6 relative error, also across flat_below's kink)
+COUNTS_MASS_REFINE = 10
+
+
+def galaxy_counts_density(z, mass_function, flat_below, m_lo, m_hi, n_grid):
+    """Unnormalised p(z) of zred "galaxy_counts" at z (array): dV/dz(z) x the integral of
+    phi_used(log M, z) over the logmass bounds (mass_functions.phi, the logmass prior's mass
+    function with its flat_below and its own amplitude), by trapezoid on the mass prior's grid
+    refined COUNTS_MASS_REFINE times."""
+    import mass_functions as MF
+    z = np.atleast_1d(np.asarray(z, float))
+    grid = np.linspace(float(m_lo), float(m_hi), (int(n_grid) - 1) * COUNTS_MASS_REFINE + 1)
+    h = np.diff(grid)
+    n = np.empty(z.size)
+    for a in range(0, z.size, 100):                 # 100 redshifts at a time (memory)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            ph = MF.phi(mass_function, z[a:a + 100, None], grid[None, :], flat_below)
+        n[a:a + 100] = np.sum(0.5 * (ph[:, 1:] + ph[:, :-1]) * h, axis=1)
+    return MF.dvdz(z) * n
+
+
+class GalaxyCountsRedshiftPrior:
+    """zred = { prior = "galaxy_counts" }: p(z) proportional to the number of galaxies per unit z
+    in the logmass range, dV/dz x integral of phi_used dlogM (galaxy_counts_density), zero
+    outside [lo, hi]. The interface of UniformRedshiftPrior / efsps's RedshiftPrior: the density
+    is linear between nodes (z_nodes, pdf_nodes, normalised over [lo, hi]), which
+    jax_prior.JaxPriorTransform and ppf invert exactly. The nodes are every multiple of COUNTS_DZ
+    inside (lo, hi), where the density is exact, plus lo and hi, where it is the linear
+    interpolation between the multiples around them, so a narrower z window has exactly the
+    same density, renormalised (fit_config.window_prior_mass)."""
+
+    def __init__(self, lo, hi, mass_function, flat_below, m_lo, m_hi, n_grid):
+        self.lo, self.hi = float(lo), float(hi)
+        if not self.lo < self.hi:
+            raise ValueError(f"empty redshift range [{lo}, {hi}]")
+        self.spec = (mass_function, flat_below, float(m_lo), float(m_hi), int(n_grid))
+        k0 = int(np.floor(self.lo / COUNTS_DZ + 1e-9))
+        k1 = int(np.ceil(self.hi / COUNTS_DZ - 1e-9))
+        key = self.spec + (k0, k1)
+        if key not in _COUNTS_CACHE:
+            zk = np.round(np.arange(k0, k1 + 1) * COUNTS_DZ, 10)
+            _COUNTS_CACHE[key] = (zk, galaxy_counts_density(zk, *self.spec))
+        zk, pk = _COUNTS_CACHE[key]
+        inner = (zk > self.lo) & (zk < self.hi)
+        self.z_nodes = np.concatenate([[self.lo], zk[inner], [self.hi]])
+        p = np.interp(self.z_nodes, zk, pk)
+        p[1:-1] = pk[inner]
+        if not (np.all(np.isfinite(p)) and np.all(p >= 0) and p.max() > 0):
+            raise ValueError(f"galaxy_counts: no galaxies on [{lo}, {hi}] for {self.spec}")
+        self.pdf_nodes = p / np.sum(0.5 * (p[1:] + p[:-1]) * np.diff(self.z_nodes))
+
+    def pdf(self, z):
+        return np.interp(z, self.z_nodes, self.pdf_nodes, left=0.0, right=0.0)
+
+    def ppf(self, u):
+        from efsps_photfit.priors import inverse_cdf_piecewise_linear
+        return inverse_cdf_piecewise_linear(u, self.z_nodes, self.pdf_nodes)
+
+    def mass_between(self, a, b):
+        """The prior probability of z in [a, b] (exact for the piecewise-linear density)."""
+        a, b = max(float(a), self.lo), min(float(b), self.hi)
+        if not a < b:
+            return 0.0
+        inner = (self.z_nodes > a) & (self.z_nodes < b)
+        zz = np.concatenate([[a], self.z_nodes[inner], [b]])
+        pp = np.interp(zz, self.z_nodes, self.pdf_nodes)
+        return float(np.sum(0.5 * (pp[1:] + pp[:-1]) * np.diff(zz)))
 
 
 # ------------------------------------------------------------------ flat + Gaussian tail
@@ -197,19 +278,30 @@ def apply_nss_priors(model, cfg):
         model.mprior = TopHatMassPrior(m_lo, m_hi, cfg.mass_grid_points)
         over["logmass"] = ("tophat", (m_lo, m_hi))
     else:
-        over["logmass"] = ("mass_function_" + ("leja20" if cp else "leja20_tacchella18"),
-                           (m_lo, m_hi))
+        from tabulated_mass_prior import mass_prior_for
+        mf, fb = cfg.mass_function, cfg.flat_below
+        shaped = mass_prior_for(m_lo, m_hi, cfg.mass_grid_points, mf, fb)
+        if shaped is not None:              # cosmos2020, or flat_below: a table built here
+            model.mprior = shaped
+        tag = "" if fb is None else "_flat_below_" + (fb if isinstance(fb, str) else f"{fb:g}")
+        over["logmass"] = ("mass_function_" + mf + tag, (m_lo, m_hi))
     # chained z prior
     if "zred" in model.col:
         zlo, zhi = model.bounds["zred"]
         if cfg.z_kind == "uniform":
             model.zprior = UniformRedshiftPrior(zlo, zhi)
         elif cfg.z_kind == "number_density":
-            if tophat or not isinstance(model.zprior, P.RedshiftPrior):
-                raise RuntimeError("number_density needs efsps's RedshiftPrior and the mass function")
+            if tophat or not isinstance(model.zprior, P.RedshiftPrior) or \
+                    cfg.mass_function not in ("leja20", "leja20_tacchella18"):
+                raise RuntimeError("number_density needs efsps's RedshiftPrior and a Leja+20 mass function")
+        elif cfg.z_kind == "galaxy_counts":
+            if tophat:
+                raise RuntimeError("galaxy_counts needs the mass function")
+            model.zprior = GalaxyCountsRedshiftPrior(zlo, zhi, cfg.mass_function, cfg.flat_below,
+                                                     m_lo, m_hi, cfg.mass_grid_points)
         else:
             raise RuntimeError(f"zred is free but its prior is {cfg.z_kind!r}")
-        over["zred"] = (cfg.z_kind if cfg.z_kind == "uniform" else
+        over["zred"] = (cfg.z_kind if cfg.z_kind in ("uniform", "galaxy_counts") else
                         "number_density_" + ("l20" if cp else "l20t18"), (zlo, zhi))
 
     model.nss_prior_overrides = over

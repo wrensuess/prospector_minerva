@@ -1,4 +1,4 @@
-"""Memory timeline of one nss_jax.py fit, for STATUS.md section 6 item 7 ("bring memory down").
+"""Memory timeline of one nss_jax.py fit, for STATUS.md §4, "Memory per fit".
 The fit code is NOT changed: phases are marked by wrapping nss_jax functions at run time, and
 stdout lines are time-stamped.
 
