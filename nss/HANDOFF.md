@@ -36,21 +36,21 @@ galaxy to the next; on Blanca identical results and 0.83 of the old process time
 draws can leave out part of the posterior (STATUS §3.1, PRODUCTION_PLAN R8; pitfall in
 §9); Wren chose the fix, a weighted resample, on 2026-12-08. It is built, together with a fix
 for the stored draws' weights that its tests found (STATUS §3.4, PRODUCTION_PLAN R10), and the
-Blanca refit of 1,223 Z1 fits was submitted (job 30192167); neither is committed. **Passed
-on Blanca, not yet committed:** the restart test on queue workers (STATUS §3.3). The thread "NSS
-O5: restart test on queue workers" (Wren, 2026-12-08; branch
-`claude/nss-restart-test-workers-8de605`, cut from `aebc1fc`) has ported the chaos monkey of
-2026-12-07 to queue workers; it passes its Mac rehearsals with fake and real fits and the
-Blanca run (job 30189730, 2026-12-08: `RESULT: PASS`, 72 checks, 1 h 36 min on CASA's own
-node). The one-fit-per-process version is kept for reference on branch
-`restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed). Next:
-the R8 thread analyses its Blanca refit, then its commit and merge (R8 and R10);
-the M5 thread prepares the stage-2 refits
+Blanca refit of 1,223 Z1 fits is back and being analysed (job 30192167); neither is committed.
+**Merged later on 2026-12-08:** the restart test on queue workers (`62fffcb`; STATUS §4
+"Restart test did not fit the queue workers"): the chaos test of 2026-12-07 now acts on
+workers, and passed on Blanca (job 30189730: `RESULT: PASS`, 72 checks, 1 h 36 min on CASA's
+own node) and, with asynchronous chains, on the Mac. The one-fit-per-process version is kept
+for reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not
+pushed). Also merged: the code of the seed-noise study (`89b825f`; STATUS §3.2), whose
+seed-repeat run of 127 galaxies × 10 seeds is analysed. Next:
+the R8 thread finishes the analysis of its Blanca refit, then its commit and merge (R8 and
+R10); the M5 thread runs the stage-2 refits
 with the five priors Wren chose, on the galaxy set she approved, with the random photometric
-sample (stage 3) in the same submission (STATUS §3.5), run once those fixes are merged; the R9
-thread's seed-repeat run of 127 galaxies × 10 seeds, started by Wren on 2026-12-08 on the R8
-thread's code (STATUS §3.2), is analysed; the O5 thread commits the restart test; then
-the order of work in PRODUCTION_PLAN §6.
+sample (stage 3) in the same submission (STATUS §3.5), once those fixes are merged; the R9
+thread's second round at 2,000 live points on the 27 bright two-solution galaxies is run
+(STATUS §3.2); then the order of work in PRODUCTION_PLAN §6. New code follows the rules of
+PRODUCTION_PLAN §4.7 until the code is re-organised (O11).
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
 `nss/`. Unreleased MINERVA photometry and MINERVA-specific results are NOT in this public
 repo; they are in the private handoff folder (see "Data and private files").
@@ -114,6 +114,15 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 
 ## 4. Code map (`nss/`)
 
+**The fitter** is what a production fit, its products or a run imports (22 files):
+`nss_jax.py`, `fit_engine.py`, `fit_config.py`, `lockstep_strategy.py`, `malloc_tools.py`,
+`provenance.py`, `jax_model.py`, `nss_efsps.py`, `photometry.py`, `efsps_fast_lines.py`,
+`jax_prior.py`, `nss_priors.py`, `mass_functions.py`, `mass_marginal.py`,
+`tabulated_mass_prior.py`, `dust_prior.py`, `postprocess_nss.py`, `spectra_nss.py`,
+`shards.py`, `make_catalog_nss.py`, `pipeline_status.py`, `check_setup.py`. Everything else is
+a test, a validation study, a one-off builder or a run input; a new file's row says which
+(PRODUCTION_PLAN §4.7).
+
 | File | Role |
 |---|---|
 | `README.md` | **User guide (draft, 2026-12-07); where a new user starts:** what the code does, setup, fitting one galaxy, the prior file and how to change it, running on Blanca, reproducing a fit, which tests to run. |
@@ -141,7 +150,7 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `efsps_fast_lines.py` | Patch for E-FSPS emission lines with a fixed line width: profile matrix built once, same spectra, half the time. |
 | `pipeline_status.py` | Where each fit of a task list stands (FIT / POST / SPEC / DONE / GAVE_UP, from the shard indexes and the node's files only) and what still has to run: the restart logic of `blanca/tasklist_layout.sbatch`, including its packer (`--pack`) and start-up repair (`--prepare`); since S2+S3 its circuit breaker also trips when every fit worker of a pass fails before its first fit, and fits never taken from the queue are not charged; also the way to check a run by hand (`blanca/README.md`, "Checking a run"; read-only). Tests: `test_pipeline_status.py` (~1 min); on the Mac, `blanca/rehearsal/` (below); on Blanca, the `CHAOS=1` restart test (`blanca/chaos_monkey.sh`, `blanca/check_restart_test.py`). |
 | `shards.py` | The results file of one array element (2026-12-07): an append-only tar of its finished fits and a JSON index that is the commit record (offset, size and checksum of each member); append, read in place, and repair after a killed write. The docstring is the format's description. |
-| `blanca/rehearsal/` | The job script run on the Mac with Slurm, `mpirun lb`, fits and spectra faked (`rehearse.py`; chaos mode ~3–4 min, ends `REHEARSAL RESULT: PASS`; `--mode load`, `--mode real`; the fit workers are faked too, `WORKER_FITS` 4, `LB_SLOTS` 4, and `--mode real` ran real workers, 8 fits, PASS, 2026-12-07), the lock under a race (`lock_race.sh`, ~20 s) and the job script's helpers (`helpers_test.sh`, ~2 s). |
+| `blanca/rehearsal/` | The job script run on the Mac with Slurm, `mpirun lb`, fits and spectra faked (`rehearse.py`; chaos mode ~3–4 min, ends `REHEARSAL RESULT: PASS`; `--mode load`, `--mode real`; `--mode real-chaos` plays the whole restart test with the real fitter and spectra, ~22–35 min; `--mode missing` a missing catalogue, ~7 min; the fit workers are faked too, `WORKER_FITS` 4, `LB_SLOTS` 4, and `--mode real` ran real workers, 8 fits, PASS, 2026-12-07), the lock under a race (`lock_race.sh`, ~20 s) and the job script's helpers (`helpers_test.sh`, ~2 s). |
 | `build_survival_table.py`, `surviving_fraction_mist_chabrier.npz` | Surviving-mass table in efsps-photfit's format for any FSPS IMF (run in the prosp env, python-fsps). The Chabrier one (`--imf-type 1`) matches the emulator's training library; checked against python-fsps' tabular-SFH surviving mass to 3e-5. |
 | `make_restframe_filters.py`, `restframe_filters_c3k_hr.npz` | sedpy's rest-frame filter integration (U V J u g i, g z, NUV r) tabulated on the library grid; run in the prosp env. |
 | `test_prior_start.py` | Known-answer toys (10-d, logZ = 0, two-mode bottlenecks) for the prior start's evidence bookkeeping and mode loss. |
@@ -155,6 +164,9 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `test_lockstep.py` | (S5) Identity with blackjax on toys (always) and full 26-d Gaussian and banana runs against the known answers (`--seeds N --k K`; logs `logs/test_lockstep_toys_k32.log`, `_k130.log`, plots in `logs/lockstep_toys/`). |
 | `lockstep_analyze.py`, `lockstep_compare.py` | (S5) Where the waste is, and the cost of the alternatives, from counts files; strategy A against B (same-seed agreement, seed scatter, solution weights with a fixed solution finder, R-hat, evaluations, paired one-core timing by CPU type). `lockstep_compare.py` also reads queue-worker shards unpacked with `tar -xf` (`--a-tag production_seed`) and compares runs from different jobs by CPU type (paired ratios only on the same CPU model). |
 | `test_lockstep_wiring.py` | (S5) The strategy inside the fitter: `nss_algorithm` against `blackjax.nss` bit for bit on toys, `run_nss_core` with both strategies, engines never reused across strategies, the `--strategy` option and that workers inherit it, refusals. ~30 s. |
+| `seed_noise.py`, `analyze_seed_noise.py`, `test_seed_noise.py` | (R9, validation study) Seed noise on two-solution galaxies: reads a seed-repeat run from shards or folders, finds each galaxy's redshift solutions with boundaries pooled over all seeds, and gives per-galaxy and seed-pair spreads of the solution weights and of log Z, the noise model a·√(p(1−p)), flips, and the outlier fraction per seed by z bin, with plots. The test takes ~2 s; it holds a path to a private file on Wren's Mac and skips that comparison elsewhere (STATUS §3.3). |
+| `blanca/make_seed_noise_sample.py`, `blanca/seed_noise_tasks.txt` | (R9) Builds the 127-galaxy spec-z sample from Z1 (two-solution galaxies spread over redshift, S/N and weight; named galaxies; controls) and its task list of 1,270 fits, which ran as job 30192265. |
+| `blanca/chaos_monkey.sh`, `blanca/chaos_stages.py`, `blanca/check_restart_test.py`, `blanca/restart_test_tasks.txt` | (O5) The restart test with injected failures, on queue workers: `chaos_stages.py` holds the stages that act on the workers, the shard and the node's files (a worker is frozen as it claims a fit, then let go, killed or left hung); `check_restart_test.py` judges the run and fails if a stage could not act. Blanca: `CHAOS=1` with `--ntasks=5` and 20 task lines, ~1.6 h on CASA's own node (`blanca/README.md`). |
 | `blanca/lockstep_layout.sbatch`, `blanca/lockstep_*.txt` | (S5) The Blanca runs: the paired speed test (job 30172392) and the 21 × 20 run with both strategies (job 30174500). |
 | `blanca/m5_refit57_tasks.txt` | (M5) The 741-fit refit (57 galaxies × 12 priors plus a second production seed; job 30174552). |
 | `blanca/s3_timing_tasks.txt`, `blanca/conv21_production_tasks.txt` | (S2+S3) The 114-galaxy timing set (jobs 30186452/30186453) and the 21 galaxies × 20 seeds with the production prior (jobs 30186454/30186455). |
@@ -282,6 +294,8 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
 
 ## 7. Wren's standing preferences (how to work on this)
 
+- **Well-organised code**, eventually an installable package: the structure is mapped out
+  once the code is built (PRODUCTION_PLAN O11); until then follow the rules of §4.7 there.
 - Production fits get **exactly one core**. Judge speed single-threaded; Mac timings are
   multi-threaded and do not count. Never propose multi-core or concurrent-fit speedups.
 - **Robustness over speed**: sampler settings = the minimum at which repeated seeds give the
@@ -351,9 +365,11 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   2026-12-08, 21 × 20 with spectra, job 30186455, EPYC 9354): a fit 1.48 GB median, 1.77 max
   (1.68 max with one catalogue per job; the 1.77 is a worker that built a second engine for
   COSMOS), spectra up to 3.09 GB, job peak 30.1 and 31.9 GB of the 40; 40 GB stays.
-- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Submitted on
-  Blanca on 2026-12-08: the R8 refit (job 30192167) and R9's seed-repeat run, both from the
-  R8 thread's code folder (STATUS §3.1, §3.2).
+- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Run on Blanca on
+  2026-12-08 from the R8 thread's code folder, both back on the Mac: the R8 refit (job
+  30192167) and R9's seed-repeat run (job 30192265) (STATUS §3.1, §3.2).
+- The restart test needs fewer fit slots than fits (`--ntasks=5`, 4 slots, 20 task lines);
+  with a slot per fit no worker takes a second fit and its stages cannot act.
 
 ## 9. Pitfalls already hit (don't rediscover)
 

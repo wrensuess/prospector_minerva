@@ -2,23 +2,24 @@
 
 ## Where we are in the plan
 
-- **Current:** step 2 of §6, running at scale. Built and committed (`20b31e2`); two Blanca runs
-  of 2,000 fits passed. The restart test on queue workers passed on Blanca on 2026-12-08 (job
-  30189730; the O5 thread); left: its commit and merge. S2+S3, S5 and M5 are
-  done and merged (2026-12-08, one merge commit, `a4b4b59`), ahead of their steps; S5 is in the
-  fitter and its default (`b37064f`, D10).
+- **Current:** step 2 of §6, running at scale, is done except O9 (a). Built and committed
+  (`20b31e2`); two Blanca runs of 2,000 fits passed; the restart test on queue workers passed
+  on Blanca on 2026-12-08 (job 30189730, `62fffcb`). S2+S3, S5 and M5 are done and merged
+  (2026-12-08, one merge commit, `a4b4b59`), ahead of their steps; S5 is in the fitter and its
+  default (`b37064f`, D10).
 - **Next:** R8 and R10, the two fixes to the stored draws (the weighted resample for the part
-  of the posterior left out, and the weights; the R8 thread; built, Blanca refit submitted),
-  before step 3's refits are judged; the stage-2 and stage-3 refits of step 3 (the M5 thread;
-  galaxy set approved by Wren 2026-12-08; run once those fixes are merged); R9's seed-repeat
-  run (the R9 thread; started 2026-12-08 on the R8 thread's code); then the rest of §6.
-- **Waiting on Wren:** her go-ahead for the restart test's commit; copying back the R8 refit
-  (job 30192167) and R9's seed-repeat run (both started 2026-12-08); starting the stage-2
-  and stage-3 refits on Blanca once prepared;
+  of the posterior left out, and the weights; the R8 thread; built, Blanca refit back and
+  being analysed), before step 3's refits are judged; the stage-2 and stage-3 refits of step 3
+  (the M5 thread; galaxy set approved by Wren 2026-12-08; run once those fixes are merged);
+  R9's second round at 2,000 live points (the R9 thread; ready to run); then the rest of §6.
+- **Waiting on Wren:** her choice of what the products quote about seed noise (R9; STATUS
+  §3.2); starting R9's second round and the stage-2 and stage-3 refits on Blanca once
+  prepared;
   S4's default; her look at M1's `show` output;
   sending the two notes to Joel (J1), or confirming they were sent.
 - **Waiting on others:** Joel's retrained emulator, needed at Gate A (D7), not by steps 2–5.
-- **New thread, 2026-12-08:** seed noise on two-solution galaxies (R9; STATUS §3.2).
+- **New on 2026-12-08:** the thread on seed noise on two-solution galaxies (R9; STATUS §3.2);
+  code organisation (D11, §4.7, O11).
 - **Measurements** are in `STATUS.md`; each task row names the STATUS section.
 
 `STATUS.md`, `HANDOFF.md` and this plan are committed with every code commit. **Editing rule
@@ -89,7 +90,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 | Photo-z | Z1 (two band sets done), Z1b (done), Z2–Z4, J1, M4, M5 (done) |
 | Products | P1–P6, O4 (done) |
 | Re-weighting | P1, P3, after R8 |
-| Easy to run | O0 (done), O1–O3, O5, O6, O9, O10, P5, P6 |
+| Easy to run | O0 (done), O1–O3, O5, O6, O9, O10 (done), O11, P5, P6 |
 | Priors visible and changeable | M1–M5 |
 
 ## 3. Decisions
@@ -106,6 +107,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 | D8 | 2026-12-07 | Wren | The prior file as built (§4.6) is confirmed; whether production adopts the top-hat or a free `afe` follows M4's report. The user guide states the AGN and dust prior options and why they are not flat. |
 | D9 | 2026-12-07 | Wren | A change meant not to alter the science must give meaningfully the same results; the limits are under the table, and a narrow miss goes to Wren, not straight to "fail". |
 | D10 | 2026-12-08 | Wren | S5's asynchronous slice chains become the fitter's sampler and then the production default, once wired in and tested inside queue workers on Blanca (S5). |
+| D11 | 2026-12-08 | Wren | `nss/` is to be well organised, and eventually an installable package (not soon). The structure is mapped out once the code is built (O11); until then additions follow the rules of §4.7. |
 
 **D3, band sets.** BB = every HST band + JWST wide bands + F410M. MB = every other NIRCam medium
 band (F140M, F162M, F182M, F210M, F250M, F300M, F335M, F360M, F430M, F460M, F480M). MIRI = the
@@ -161,6 +163,7 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-08 | Wren | Seed noise on two-solution galaxies goes to a new thread (R9). |
 | 2026-12-08 | Wren | The asynchronous slice chains are the default of `nss_jax.py`, after their queue-worker test on Blanca passed (D10 met). |
 | 2026-12-08 | Wren | The fix for the stored draws' weights (R10) goes into the same change as R8's resample; the Blanca refit widens from 368 to 1,223 Z1 fits. |
+| 2026-12-08 | Wren | A second round of the seed-noise run: the 27 bright two-solution galaxies × 10 seeds at 2,000 live points (R9). |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
 galaxies and report by z bin; MIRI only in the MIRI run; never commit to Joel's or Emily's
@@ -200,6 +203,19 @@ repos (fork first); exact copy-paste commands for every Blanca step.
    `flat_below` and redshift `prior = "galaxy_counts"`; `--mass-prior {tabulated,exact}` stays
    as the numerical method. Syntax and every kind: `fit_config.py`'s docstring, README §4,
    HANDOFF §4.
+7. **Organise the code once it is built; keep it movable until then** (D11, O11). `nss/` mixes
+   the fitter (22 of its 68 Python files) with tests, studies, builders and data. The
+   structure is not fixed now: the driver and the products (O2, P1–P5) will change what
+   belongs together. The goal: tests, validation studies and builders in their own folders,
+   superseded code in `legacy/`, eventually an installable package as mophongo is; the fitter
+   may get subfolders. A move that edits the fitter's own code is a change under D9, so it
+   lands before Gate A or after production. Rules until O11:
+   - no file moves; a new file's row in HANDOFF §4 says what kind it is;
+   - the fitter imports only the fitter, never a test, a study or a builder;
+   - no absolute paths and no dependence on the working directory; a private location comes
+     from an argument or an environment variable;
+   - one `test_<module>.py` per module;
+   - a task list is committed with the script that builds it.
 
 ## 5. Tasks
 
@@ -218,8 +234,8 @@ and must land before Gate A; other tasks are judged by D9's limits. "Step N" is 
 | R5 | Representative two-seed test: ~2,000 random `use_phot = 1` galaxies by field and F444W, each band set [M + Blanca] | report of seed-pair \|Δz50\|/(1+z) > 0.15, weight and Δlog M differences by magnitude; Wren sets the pass line | todo (Gate B) | STATUS §3.2, §3.8 |
 | R6 | High-precision reference for ~5 galaxies (one at z > 7); log Z error inflation factor in the products [S + Blanca] | width criterion checked; factor in the catalogue header | todo (Gate B) | STATUS §3.8 |
 | R7 | Mass integral on real faint galaxies and BB-only fits, incl. the unguarded `A1 ≤ 0` path (`mass_marginal.py:312-326`) [S; maybe numerics] | within 0.01 nats of brute force where the posterior is, on ≥ 20 real galaxies with total S/N < 5 | todo (step 4); also the UDS 1201575 test failure | STATUS §3.11 |
-| R8 | Stored draws that cover the whole posterior: the weighted resample, a warning above 1% left out, the `exact` guard [S–M + Blanca; numerics] | see note R8 | doing (R8 thread): built, Mac tests pass; Blanca refit submitted 2026-12-08 (job 30192167), not yet copied back | STATUS §3.1 |
-| R9 | Seed noise on two-solution galaxies: how far the split between solutions and log Z move from seed to seed, what predicts it, and what the products should quote [M + Blanca] | measured on the existing two-seed fits and on a seed-repeat run of 127 spec-z galaxies × 10 seeds; z 7–9, 9–11 and > 11 separate; a recommendation Wren decides on (weight error and flag in the products, the 0.10 criterion, any sampler change) | doing (R9 thread): existing fits analysed; the Blanca run was started by Wren 2026-12-08 on the R8 thread's code (R8 and R10) | STATUS §3.2 |
+| R8 | Stored draws that cover the whole posterior: the weighted resample, a warning above 1% left out, the `exact` guard [S–M + Blanca; numerics] | see note R8 | doing (R8 thread): built, Mac tests pass; Blanca refit back (job 30192167), being analysed | STATUS §3.1 |
+| R9 | Seed noise on two-solution galaxies: how far the split between solutions and log Z move from seed to seed, what predicts it, and what the products should quote [M + Blanca] | measured on the existing two-seed fits and on a seed-repeat run of 127 spec-z galaxies × 10 seeds; z 7–9, 9–11 and > 11 separate; a recommendation Wren decides on (weight error and flag in the products, the 0.10 criterion, any sampler change) | doing (R9 thread): the seed-repeat run is analysed and its code merged (`89b825f`); a second round, the 27 bright two-solution galaxies × 10 seeds at 2,000 live points, is approved and ready to run; the product choices wait for Wren | STATUS §3.2 |
 | R10 | Stored draws weighted by their expected volume: the mean of the 100 Monte Carlo weights, not of their logs [S + Blanca; numerics] | toys: stored draws match the exact posterior; real fits: the prior-start draws' share of the stored weight equals their share of log Z; the R8 refit | doing (R8 thread), in the same change as R8 | STATUS §3.4 |
 
 **Note R8.** Done when: the stored draws and percentiles represent the whole posterior, at a
@@ -255,12 +271,13 @@ metallicity. Choose by outlier rate and σ_NMAD weighed at least equally, with n
 bin worse and z ≥ 9 recovery not reduced; any replacement of the mass function keeps the
 high-mass cut-off. Two rounds at most. Done when the chosen prior set is confirmed by refit on
 the confirmation half. **Stage 2:** the five priors Wren chose (§3) on 4,362 galaxies (4,163 from
-the tuning half; 199 confirmation-half galaxies for the vetoes only), 24,295 fits, ~3.4k
+the tuning half; 199 confirmation-half galaxies for the vetoes only), 24,295 fits, ~1.4k–1.8k
 core-hours (estimate; from the M5 thread's report); Prospector-β by re-weighting, checked by the
 M5 thread. Wren approved the set on 2026-12-08, keeping the full tuning half rather than a set
 flat in redshift. With it, a random photometric sample with faint low-z galaxies (stage 3,
-1,611 galaxies, 8,375 fits, ~1.2k core-hours, estimate; in the same submission as stage 2, Wren
-2026-12-08; both stages 32,670 fits, ~4.6k core-hours, ~5.5–8 days, estimate; STATUS §3.5),
+1,611 galaxies, 8,375 fits, ~0.5k–0.6k core-hours, estimate; in the same submission as stage 2, Wren
+2026-12-08; both stages 32,670 fits, ~2.2k core-hours, ~2.5–4.5 days, estimate with queue workers
+and asynchronous chains; STATUS §3.5),
 before anything is adopted (M4).
 
 **Note J1.** Asked for: one mixture component drawn from the Prospector-β SFH prior; coverage
@@ -304,17 +321,18 @@ preemption loses at most part of one fit per core).
 | O2 | The driver `nss_run.py`: `init`, `submit`, `status`, `collect`, `reweight`, `qa`; no hand-edited lists or array ranges [M–L] | a field launched, interrupted and finished with only `submit` and `status` | todo (step 5) | — |
 | O3 | Node-local writing, one shard per element, readers on shard indexes; copy to `/pl/active`; space check [M–L] | status of a 230k run in seconds; thousands of files per field-run; nothing under `/projects`; ≥ 100-element load test at quiet cost | doing: built, two Blanca runs passed (`20b31e2`); copy and space check not built | STATUS §2.5, §3.9 |
 | O4 | Bundle and provenance in every JSON and product [S] | no "unknown" code version in any Blanca product | ✓ done (`8442ac2`); RSS units unchecked | STATUS §4 "Restart logic" |
-| O5 | Chaos test on O3's layout on `preemptable` [M + Blanca] | `RESULT: PASS` on Blanca; see note O5 | doing: one-element test ported to queue workers; passed on the Mac and on Blanca (job 30189730, 2026-12-08; O5 thread, not committed) (step 2); multi-element todo (step 5) | STATUS §3.3 |
+| O5 | Chaos test on O3's layout on `preemptable` [M + Blanca] | `RESULT: PASS` on Blanca; see note O5 | doing: one-element test on queue workers passed on Blanca (job 30189730, `62fffcb`); two or more elements on `preemptable`, full disks and the requeue limit todo (step 5) | STATUS §2.5, §4 "Restart test did not fit the queue workers" |
 | O6 | Runbook (one page, exact commands) and a dry run [S] | the postdoc runs the pilot from the runbook alone | todo (step 5) | — |
 | O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type [S + Blanca] | both recorded in STATUS §5 | doing: (b) most types probed; (a) todo (step 2) | STATUS §3.9 |
-| O10 | A time-limit requeue that cannot get stuck: long steps in the background, a watchdog [S] | a chaos case with a status scan stalled across the signal ends REQUEUED | doing: built (`20b31e2`), Mac rehearsal passes; real Slurm in O5 | STATUS §4 "Slowdown on the shared filesystem" |
+| O10 | A time-limit requeue that cannot get stuck: long steps in the background, a watchdog [S] | a chaos case with a status scan stalled across the signal ends REQUEUED | ✓ done (`20b31e2`); the stalled status scan and the watchdog requeued on real Slurm in the restart test (job 30189730) | STATUS §4 "Slowdown on the shared filesystem" |
+| O11 | Map out where everything in `nss/` should go (Wren approves the map), then move it in one commit [M–L + Blanca] | after the move every suite, a bundle build and the fake-fit rehearsal pass; a same-seed fit on Blanca is unchanged | todo: the map after step 5; the move when no thread branch is open | STATUS §3.3 |
 
 **Note O5.** Cases: real preemption, `mpirun` death, missing catalogue, full disk (local and
 shared), truncated but openable h5 and shard, duplicate submission, status during a run, the
 `MAX_REQUEUE` path, a file operation stalled across the time-limit signal, a requeue between two
 packings; preempted fits have zero failure counts. First the one-element `CHAOS=1` test on the
-merged code (step 2: ported to queue workers; the run ~1.75–2 h on CASA's own node), then ≥ 2 elements on
-`preemptable` (step 5).
+merged code (step 2: passed on queue workers, job 30189730, 1 h 36 min on CASA's own node),
+then ≥ 2 elements on `preemptable` (step 5).
 
 ### P. Products
 
@@ -348,10 +366,10 @@ cost of R8's fix, and the date of Joel's emulator.
 | Step | Work | Estimate | Status |
 |---|---|---|---|
 | 1. Prior file | M1 and the code parts of M2, M3 | — | ✓ done (`ddb1a2b`) |
-| 2. Running at scale | O3, O10, S6's time limit and spectra in the pool; then the one-element restart test on the merged code (O5); O9 (a). Every later Blanca run depends on it | restart test 1 h 36 min on CASA's own node (5 cores) | doing: built (`20b31e2`); restart test passed on Blanca (job 30189730), its commit and merge left |
-| 3. Photo-z confirmation | Stage-2 refits (note Z3); damping-wing refits on the 57-galaxy list, then the tuning half; mass posteriors; a random photometric sample; what is left of Z2; M2's and M3's tests; the notes to Joel | ~1–2 days agent work for the correction, ~2–3 days analysis; stage 2 ~3.4k core-hours (estimate) | doing: stage-2 set approved; needs step 2, R8 and R10 before the refits are judged |
-| 4. Foundations | Rest of O1, R3, then P1 → P2, P3 (P1 after R8); R8, R10; R9; S4's default; S5 wired in and made the default (done); S1; R7 | ~2 weeks, partly alongside step 3 | doing: R8 and R10 built, their Blanca refit submitted; R9's seed-repeat run submitted; S5 done |
-| 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements | ~1½–2 weeks + Blanca chaos test | todo |
+| 2. Running at scale | O3, O10, S6's time limit and spectra in the pool; then the one-element restart test on the merged code (O5); O9 (a). Every later Blanca run depends on it | restart test 1 h 36 min on CASA's own node (5 cores) | ✓ done except O9 (a) (`20b31e2`; restart test `62fffcb`, job 30189730) |
+| 3. Photo-z confirmation | Stage-2 refits (note Z3); damping-wing refits on the 57-galaxy list, then the tuning half; mass posteriors; a random photometric sample; what is left of Z2; M2's and M3's tests; the notes to Joel | ~1–2 days agent work for the correction, ~2–3 days analysis; stages 2 and 3 ~2.2k core-hours (estimate) | doing: stage-2 set approved, task lists and prior files ready; needs R8 and R10 before the refits are run and judged |
+| 4. Foundations | Rest of O1, R3, then P1 → P2, P3 (P1 after R8); R8, R10; R9; S4's default; S5 wired in and made the default (done); S1; R7 | ~2 weeks, partly alongside step 3 | doing: R8 and R10 built, their Blanca refit back and being analysed; R9's seed-repeat run analysed, a second round ready to run; S5 done |
+| 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements; then O11's map | ~1½–2 weeks + Blanca chaos test | todo |
 | 6. **Gate A, configuration freeze** | Joel's retrained emulator swapped in; D8's choices in the production prior file; R8's and R10's fixes in; S5 the sampler (done); one commit the manifest names; every numerics suite passes (below the table) | not before early January; nearer mid-January at the task sizes | todo |
 | 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4's confirmation (9,642 × 3), O5: ~45k fits, ~6k core-hours. Reported criterion by criterion, outliers and σ_NMAD side by side, z 7–9 / 9–11 / > 11 separate; Wren decides pass | ~1 week | todo |
 | 8. **Gate C, pilot** | ~10,000 random `use_phot = 1` galaxies per field, BB+MB, run by the postdoc from the runbook, end to end with one re-weighting demo; measures failures, wall time per CPU type, idle cores, storage, status and collect times | ~1 week | todo |
@@ -398,7 +416,7 @@ the fit changed.
   current file (O1). The Z1 results sit under `<RUN>/mass/`; a Z1 task list written now names
   `production` and would refit everything.
 - **The schedule has slipped once.** Step 2 comes first because every later Blanca run depends
-  on it; of step 2 only the restart test remains.
+  on it; of step 2 only O9 (a) remains.
 - **More than one session in one worktree.** Agree which files each owns before editing; never
   unpack a new bundle on Blanca while a job runs from the code there.
 

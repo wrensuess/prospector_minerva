@@ -20,19 +20,21 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
 - **Merged into `nss-efsps` on 2026-12-08:** in one merge commit (`a4b4b59`), S5, asynchronous
   slice chains (`12b3803`); M5, new mass and redshift prior options (`c455cf8`); S2+S3, compile
   once per worker (`aebc1fc`). Then the asynchronous chains inside the fitter, as its default
-  (`b37064f`; §2.1, §2.2). Each was tested on Blanca and committed on its own branch first.
+  (`b37064f`; §2.1, §2.2). Then the restart test on queue workers (`62fffcb`; §2.5, §4) and
+  the code of the seed-noise study (`89b825f`; §3.2). Each was tested on Blanca and committed
+  on its own branch first.
 - **Being worked on:** two fixes to the stored draws, for the part of the posterior they leave
-  out (§3.1) and for the weights of the rest (§3.4): built, their Blanca refit was submitted (R8
-  thread). The restart test on queue workers passed on Blanca and waits for its commit (O5
-  thread). The stage-2 and stage-3 photo-z
-  refits, held until those two fixes are merged (M5 thread). Seed noise on two-solution
-  galaxies: measured on the fits that exist, a seed-repeat run was submitted on Blanca (R9 thread).
+  out (§3.1) and for the weights of the rest (§3.4): built, their Blanca refit is back and
+  being analysed (R8 thread). The stage-2 and stage-3 photo-z refits, held until those two
+  fixes are merged (M5 thread). Seed noise on two-solution galaxies: the seed-repeat run is
+  analysed (§3.2), and a second round at 2,000 live points is ready to run (R9 thread).
   Details in §3.
 - **Open:** photo-z still trails eazy (10.3% outliers against 6.7%); the split between two
   redshift solutions moves from seed to seed by more than any quoted error (§3.2); NSS reads
   high at z ≥ 9; the emulator is being retrained
   by Joel; BB-only and MIRI band sets and a random sample are not yet validated; the
-  production products and the run driver are not built. All in §3.
+  production products and the run driver are not built; the code is not yet organised by
+  role (§3.3). All in §3.
 
 Tests on the three branches merged together (Mac, 2026-12-08, before the merge was committed):
 - The unit and numerics suites pass, 14 runs (`check_setup`, `test_fit_config`,
@@ -51,6 +53,12 @@ Tests on the three branches merged together (Mac, 2026-12-08, before the merge w
 Tests on the asynchronous chains inside the fitter (2026-12-08): §4 "Likelihood evaluations
 wasted by slice chains in lockstep"; logs in private `lockstep_s5/wire/`,
 `lockstep_s5/blanca_wired/` and `results/merge_s5_wiring_20261208/`.
+
+Tests on the restart test and the seed-noise code merged together (Mac, 2026-12-08): the status
+tests, the job script's helper and lock tests, the seed-noise test and the fake-fit restart
+rehearsal pass (the coordinator; private `results/merge_o5_r9_20261208/`); the whole restart test
+with the real fitter and spectra passes with asynchronous chains, 76 checks in 22 min (the O5
+thread; private `results/restart_test_workers/merged_0cdc716/`).
 
 ## 2. Current settings and numbers
 
@@ -190,7 +198,7 @@ within 0.0007 of each other below z 7):
 | M5 refit | 30174552 | 741 | all ok |
 | S2+S3 timing and 21 × 20 convergence | 30186452–30186455 | 228 + 840 | all pairs identical within the plan's limits |
 | Restart test with chaos, one-process-per-fit layout | 29641695, 29666545 | 9 in the first | PASS (before shards and queue workers) |
-| Restart test on the merged code | — | — | not passed yet (§3.3) |
+| Restart test with chaos, queue workers (one element, 5 cores, CASA's own node) | 30189730 | 20 | PASS, 72 checks; 1 h 36 min |
 
 Not yet shown on Blanca: hours-long runs with about 95 elements at once; shards of hundreds of
 MB; the start-up check on a shard that already holds fits; a restart with fits already packed;
@@ -221,71 +229,65 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   z 0.13–8.5 that drop nothing are unchanged. Every Mac suite passes on `1a9b7b3` plus the
   change.
 - **Next:** the Blanca refit of the 1,223 Z1 fits without MIRI whose prior start holds more
-  than 1% of the posterior, which includes the 368 (job 30192167, started by Wren 2026-12-08,
-  about 90 core-hours); then the analysis against Z1, the commit and the merge. Plan R8.
+  than 1% of the posterior, which includes the 368 (job 30192167, 2026-12-08), is back. By
+  the thread's report every refit has Z1's iterations and log Z, and the asynchronous chains
+  give the same fits as blackjax's with both fixes in; its analysis against Z1 is not
+  finished. Then the commit and the merge. Plan R8.
 
 ### 3.2 Seed noise on two-solution galaxies
 - **What:** on a galaxy with two redshift solutions, the split of weight between them changes
-  from seed to seed by more than any quoted error suggests. No error is quoted on the split, and
-  the quoted log Z error is that of a perfect sampler: it leaves out the slice chains' imperfect
-  mixing.
-- **Evidence** (existing fits only; the 870 spec-z galaxies of the second load test fitted at
-  seeds 0 and 1 that drop under 1% of the posterior, §3.1; the coordinator recomputed these
-  from the thread's per-galaxy table):
-  - a solution holding share p of the weight moves by 0.145·√(p(1−p)) per seed: 0.07 at an even
-    split, 0.04 at 10%. That is 2–4× what the quoted log Z error implies;
-  - of the 172 galaxies with a second solution of at least 5%, 15 (9%) exceed the 0.10
-    criterion of §2.3;
-  - the preferred solution flips in 15 galaxies (1.7%), every one with a second solution of at
-    least 35%;
-  - photo-z statistics barely move: outliers 10.9% → 10.8% (sampling error ±1.1%), σ_NMAD
-    0.0181 → 0.0177 (±0.0007). At z 7–9, 8 → 11 outliers of 85; at z 9–11 none of 9 changes;
-    no galaxy above z 11 in the set;
-  - log Z scatters 1.6× its quoted error, on one-solution and two-solution galaxies alike
-    (§3.8);
-  - COSMOS 2264892 (weight on the correct solution 0.47–0.70 over five seeds) is ordinary for
-    its even split; COSMOS 2137258 of the 21 test galaxies is twice as noisy as the rule;
-  - of the 13 galaxies flagged in the M5 refit, 8 are seed noise and 2 are unclear; COSMOS
-    2187194, EGS 3285197 and EGS 3428557 are not seed noise (the thread: likely limits of
-    re-weighting);
-  - in Z1, 17% of galaxies have a second solution above 5% (37% at z 5.5–7).
-- **Limits:** fits that leave out more than 1% of the posterior (§3.1) look falsely stable and
-  were left out. Every split carries the weight bias of §3.4 until refitted; the thread
-  estimates that the sizes of the scatter change by a few percent, the splits themselves by up
-  to 6.5 points (not checked by the coordinator).
-- **Owner:** the R9 thread, branch `claude/nss-seed-noise-653254`, new files only, not
-  committed. Private `seed_noise/`.
-- **Next:** the seed-repeat run on Blanca, 127 spec-z galaxies × 10 seeds (1,270 fits, about 200
-  core-hours), started by Wren on 2026-12-08 on the R8 thread's code (the fixes of §3.1 and
-  §3.4, not yet committed: the run is repeated if R8's refit check fails); then what predicts
-  the noise, z ≥ 9,
-  and a recommendation for Wren (a weight error and a flag in the products, the 0.10 criterion
-  as a share of galaxies, the log Z error scaled up; no sampler change on this evidence). Plan
-  R9; it bears on R4, R5 and R6.
+  from seed to seed by more than any quoted error suggests. No error is quoted on the split;
+  the quoted log Z error is that of a perfect sampler and leaves out the slice chains'
+  imperfect mixing. The noise grows with total S/N: in bright galaxies with two solutions the
+  split moves about twice as much, and rarely a seed lands in the other solution.
+- **Evidence:**
+  - Seed-repeat run on Blanca: 127 spec-z galaxies × 10 seeds, job 30192265, all 1,270 fits
+    fine, on the R8 thread's code (§3.1 and §3.4 fixed, not yet committed; repeated if R8's
+    check fails). The sample was picked for two-solution galaxies, so its own outlier fraction
+    (33–38% per seed) is not a catalogue number.
+  - **Size:** a solution of share p moves by a·√(p(1−p)), with a = 0.12 at total S/N < 50 and
+    0.28 at S/N ≥ 50. 92% of galaxies meet the 0.10 criterion of §2.3, but at S/N ≥ 50 only 19
+    of 27 two-solution galaxies do. There, in 6% of fits the split moves by more than 0.2, and
+    in 1% (two fits of COSMOS 2187194) a seed lands in the other solution; below S/N 50, 0.6%
+    and 0.1%. Total S/N predicts the noise (rank correlation +0.58); redshift does not.
+  - **Flips** of the preferred solution: 10 of 28 galaxies with a minor share of 35–50%, 2 of 39
+    at 5–20%.
+  - **Photo-z statistics** move by about a third of their sampling error or less in every z
+    bin. In the run's main sample (93 galaxies) the outlier fraction changes by 1.4% between
+    seeds against a sampling error of 5.0%; at z 7–9, 6–8 outliers of 20; at z 9–11 and above
+    z 11 no seed changes any. Carried over to Z1 with the fitted model (the thread's
+    prediction): 0.11 points RMS against a sampling error of 0.33; at z 7–9 0.9 against 2.1;
+    at z 9–11 0.4 against 3.8.
+  - **log Z** scatters 1.5× its quoted error (2.5× at S/N 50–100), one-solution galaxies alike
+    (§3.8).
+  - **COSMOS 2264892** is seed noise of the bright-galaxy size (0.58 ± 0.14 over 10 seeds).
+    139 of 151 M5 refit gaps lie within production's own 10-seed range; COSMOS 2187194 and
+    EGS 3428557 are seed noise.
+  - Earlier evidence from the second load test (870 galaxies × 2 seeds) agrees: 0.145 on
+    average, 9% beyond 0.10.
+  - Recomputed by the coordinator from the fit files (private `seed_noise/coordinator_check/`),
+    except the prediction for Z1 and the M5 refit gaps.
+- **Owner:** the R9 thread, branch `claude/nss-seed-noise-653254`. Its code is merged
+  (`89b825f`: `seed_noise.py`, `analyze_seed_noise.py`, `test_seed_noise.py`,
+  `blanca/make_seed_noise_sample.py`, `blanca/seed_noise_tasks.txt`). Private
+  `seed_noise/REPORT.md`.
+- **Next:**
+  - A second round, approved by Wren on 2026-12-08: the 27 bright two-solution galaxies × 10
+    seeds at 2,000 live points (about 70 core-hours), against single seeds and against three
+    pooled seeds at 1,000. Ready to run; a Mac test fit passed.
+  - Wren decides the products: a weight error per solution, a "preferred solution uncertain"
+    flag (minor ≥ 35%, or S/N ≥ 50 with a second solution ≥ 5%), and the quoted log Z error
+    × 1.5 (R6).
+  - Gate B's criterion stated as a share of galaxies.
+  - No sampler change for the catalogue at large on this evidence. Plan R9; bears on R4, R5,
+    R6.
 
-### 3.3 Restart test on queue workers passed on Blanca, not yet committed
-- **What:** the restart test with chaos (failures injected into a running job) was written for
-  one fit per process; S2+S3 changed the same files for queue workers, so it had to be ported
-  and passed again. The result of the old-layout restart jobs of 2026-12-07 (30166994,
-  30166982) is not recorded.
-- **Evidence:** the test is ported on branch `claude/nss-restart-test-workers-8de605`, not
-  committed. Only `nss/blanca/` changes (new `chaos_stages.py`); a worker is frozen the moment
-  it claims a fit, so that fit is certainly in flight when the failure is injected. New cases:
-  a worker killed with fits waiting in the queue, a hung worker, a missing catalogue.
-  - Mac: fake fits PASS with four must-fail cases; the real fitter with spectra PASS (76
-    checks, 33 min).
-  - Blanca, 2026-12-08, job 30189730, one element of 20 task lines on CASA's own node:
-    `RESULT: PASS`, 72 checks, 1 h 36 min (the coordinator read the checker's report). By the
-    thread's report: five requeues, all the test's own; exercised on real Slurm were the safety
-    stop when every worker fails at once, a preemption between two saves, the time-limit
-    signal, the time-limit signal during a stalled status check, and the watchdog with the job
-    shell stuck; 19 galaxies done with spectra plus the one deliberately bad id; job peak 9.5 GB.
-  - The one-fit-per-process version is kept for reference on branch
-    `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
-- **Owner:** the O5 thread ("NSS O5: restart test on queue workers").
-- **Next:** Wren's go-ahead for the thread's commit; the thread then merges the current
-  `nss-efsps` in and reruns its Mac rehearsals (fits now default to asynchronous chains); then
-  the merge. The test with two or more elements is step 5. Plan O5, step 2.
+### 3.3 The code is not organised by role
+- **What:** `nss/` mixes the fitter (22 of its 68 Python files) with tests, studies, builders
+  and data, so a new user cannot see what production needs. Three committed paths point to
+  folders on Wren's Mac (`make_csv.py`, `test_seed_noise.py`, `blanca/README.md`).
+- **Owner:** the coordinator. **Next:** additions follow the rules of PRODUCTION_PLAN §4.7;
+  the map of where things should go, and the move, are plan O11.
 
 ### 3.4 Stored draws weight the prior-start draws too high
 - **What:** each stored draw's weight is the average of 100 random estimates of its volume,
@@ -319,7 +321,7 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   galaxies: 4,163 from the tuning half, from which every ranking number comes, and 199
   confirmation-half galaxies at z ≥ 7 or faint at z < 1, used only for the two vetoes. Thin
   bins in the tuning half: z < 0.5 (41), z 9–11 (16), z > 11 (5), faint z < 1 (39). 24,295
-  fits, about 3.4k core-hours (estimate). The Prospector-β re-weighting is confirmed
+  fits. The Prospector-β re-weighting is confirmed
   trustworthy: same mass prior, a weight that depends on z alone, between 0.67 and 1.8, and
   every galaxy keeps at least 86% of its sample.
 - **Approved by Wren, 2026-12-08:** the full tuning half is kept; a set flat in redshift would
@@ -334,13 +336,16 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   log M 7.6) and its shares of S/N < 20 (59% against 58%) and log M < 8 (66% against 64%).
   There is no truth: it measures how far each prior moves the answers for faint, low-mass
   galaxies, against the seed-to-seed scatter. 8,375 fits (five priors at seed 0; production
-  at seed 1 on 320 galaxies), about 1.2k core-hours (estimate). Stages 2 and 3 together:
-  32,670 fits, about 4.6k core-hours, about 5.5–8 days of wall time at the Z1 run's pace
-  (estimate).
+  at seed 1 on 320 galaxies).
+- **Cost (the M5 thread's estimate, 2026-12-08, arithmetic checked by the coordinator):** with
+  queue workers and asynchronous chains a fit takes 0.40–0.54 of its Z1 time (§2.2). Stage 2:
+  about 1.4k–1.8k core-hours. Stage 3: about 0.5k–0.6k. Together 32,670 fits, about 2.2k
+  core-hours and 2.5–4.5 days of wall time on the cores Z1 had; time waiting in the queue does
+  not shrink. Not measured; stage 3's faint galaxies may cost less.
 - **Owner:** the M5 thread. **Next:** run stage 2 on the merged code with the fixes of §3.1
-  and §3.4 and with asynchronous chains, which should roughly halve the core-hours above
-  (§2.2; the M5 thread re-estimates); Wren
-  starts it on Blanca, with stage 3 in the same submission (Wren, 2026-12-08). Then
+  and §3.4 and with asynchronous chains; the task lists, prior files and subset catalogues
+  are ready. Wren starts it on Blanca, with stage 3 in the same submission (Wren,
+  2026-12-08). Then
   the damping-wing refits and the effect on mass posteriors. Plan Z3, Z4, M4.
 
 ### 3.6 NSS reads high at z ≥ 9
@@ -580,6 +585,26 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   mass uses a Chabrier table built with python-fsps (0.007–0.021 dex below Kroupa).
 - (c) `5bb6b66` (2026-11-16).
 
+**Restart test did not fit the queue workers.**
+- (a) The Blanca restart test with chaos (failures injected into a running job) acted on
+  single fit processes, one per galaxy, which no longer exist since fits run as queue workers
+  that each take many galaxies. It had not been run on the merged code.
+- (b) The stages now act on workers: a worker is frozen the moment it claims a fit, so that
+  fit is certainly in flight when a failure is injected, and is then let go, killed or left
+  hung. Every stage waits for events, not times, and names its reason if it cannot act; the
+  checker then fails. New cases: a worker killed mid-fit while fits wait in the queue (only
+  its fit is charged, the queued fits are taken by other workers), a hung worker that only
+  the time-limit signal ends, and a missing catalogue (Mac, real fitter: the circuit breaker
+  trips, nothing is charged). The test needs fewer fit slots than fits (5 cores, 4 slots, 20
+  task lines), or no worker takes a second fit. Blanca job 30189730 passed (72 checks, 1 h
+  36 min): every failure did what it should, one fit failure recorded (the killed worker's
+  fit, refitted), and the time-limit signal and the watchdog requeued on real Slurm. On the
+  Mac the whole test also passes with the asynchronous chains (76 checks, 22 min). Not
+  covered: a full disk, the limit on requeues, and two or more elements on `preemptable`
+  (plan step 5). The one-process-per-fit version is kept on branch
+  `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
+- (c) `62fffcb` (2026-12-08).
+
 **Likelihood evaluations wasted by slice chains in lockstep.**
 - (a) blackjax advances its slice chains in lockstep, each step waiting for the slowest chain:
   only about 35% of the likelihood evaluations it computed were needed by any chain.
@@ -607,7 +632,8 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   Z1 in `benchmark/v45/` (M5's studies, the dropped-posterior evidence and seed repeats in
   `m5/`), the spec-z truth in `benchmark/specz_v45/`, scale runs in `results/load_test/` and
   `load_test2/`, S2+S3 in `results/s2s3_compile_once/`, S5 in `lockstep_s5/`, M5's refits in
-  `results/m5_refit57/`, the merge tests in `results/merge_s5_m5_20261208/`.
+  `results/m5_refit57/`, the restart test on queue workers in `results/restart_test_workers/`,
+  seed noise in `seed_noise/`, the merge tests in `results/merge_*_20261208/`.
 - **On Blanca:** Z1 results in `/scratch/alpine/kasu8993/nss_results/z1_v45_{nomiri,miri}/mass/`;
   production writes to `/scratch/alpine/$USER` (purged 90 days after creation) and keeps
   finished shards in `/pl/active/suess-minerva/` (4.2 TB free, shared with Ikki); `/projects`

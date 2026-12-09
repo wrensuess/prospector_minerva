@@ -8,12 +8,22 @@ It plays Slurm's part: starts the element, sends USR1 before the time limit to t
 (as --signal=B:USR1), and on a `scontrol requeue` sends SIGTERM to every process of the run, then
 SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (same job id).
 
-  --mode chaos (default): one element with CHAOS=1 through the restart test's whole sequence
-      (blanca/chaos_monkey.sh), plus, here only: restart 4 gets a 70 s time limit (the watchdog),
-      restart 5 has no usable node-local folder at all (-> requeue away from the node, uncounted),
-      restart 6 an unusable LOCAL_BASE (-> the /dev/shm fallback), and a duplicate submission of
-      the element during restart 1 (-> exit 7, nothing touched). Then check_restart_test.py.
-      About 5 min.
+  --mode chaos (default): the restart test (blanca/chaos_monkey.sh, chaos_stages.py, CHAOS=1) on
+      elements of the size of blanca/restart_test_tasks.txt (20 lines, the BAD_INPUT id first),
+      each in a folder of its own, all at once, with 4 lb slots as on Blanca:
+        at_once: every fit takes 8 s, WORKER_FITS 10 (Blanca's settings), so the fits the stages
+          let run end in the same second;
+        spread: fits of 3-6 s, WORKER_FITS 4 (workers come and go), plus a duplicate submission
+          during restart 1 (-> exit 7, nothing touched);
+      both through the whole sequence, plus, here only: restart 4 gets a 70 s time limit (the
+      watchdog), restart 5 no usable node-local folder at all (-> requeued away from the node,
+      uncounted), restart 6 an unusable LOCAL_BASE (-> the /dev/shm fallback); each must pass
+      check_restart_test.py. And four runs that must NOT pass it, and must say why (CHAOS=0 after
+      the stage concerned, so they end quickly):
+        r1_gave_up: 4 fits, too few for restart 1;  r2_gave_up: 9 fits, too few for restart 2;
+        too_many_workers: 20 lb slots for 20 lines (restart 2 has no worker that takes a second fit);
+        preempted: Slurm preempts restart 1 4 s into it (a real preemption: the stages shift).
+      About 4 min.
   --mode load: N elements of K fits at once, no chaos; then the status by hand, timed.
 
   --mode real: the same as load, with --tasklist's fits run by the real nss_jax.py (its fit
@@ -25,6 +35,7 @@ Ends RESULT: PASS or RESULT: FAIL. Nothing is written outside --work.
 import argparse
 import glob
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -167,70 +178,157 @@ class Element:
         return state
 
 
-def run_chaos(a):
-    work = a.work
-    tl = setup(work, a.k, 1, bad_line=a.k // 2)
-    env = base_env(work, tl, "restart_test", a.k)
-    env["CHAOS"] = "1"
-    env.update({"CHAOS_PACK_EVERY": "8", "CHAOS_N_PACKED": "3", "CHAOS_KILL_AFTER": "8", "CHAOS_LB_AFTER": "6", "CHAOS_USR1_AFTER": "5"})
+CHAOS_ENV = {"CHAOS": "1", "CHAOS_PACK_EVERY": "8", "CHAOS_N_PACKED": "3", "CHAOS_USR1_AFTER": "5"}
+K = 20                                         # as blanca/restart_test_tasks.txt: 19 fits, BAD_INPUT first
 
-    def limits(r):
-        return 70.0 if r == 4 else 1800.0
+
+def scenario(work, name, k, env_all, chaos_until=99, killwait=10.0):
+    """One element of k task lines (the BAD_INPUT id first) in its own folder, CHAOS=1 for
+    restarts 0..chaos_until and CHAOS=0 after; env_all applies to every restart. As on Blanca
+    except, here only: restart 4 gets a 70 s time limit (the watchdog), restart 5 no usable
+    node-local folder at all (-> requeued away from the node, uncounted), restart 6 an unusable
+    LOCAL_BASE (-> the /dev/shm fallback)."""
+    w = os.path.join(work, name)
+    tl = setup(w, k, 1, bad_line=1)
+    env = dict(base_env(w, tl, "restart_test", k), **CHAOS_ENV, **env_all)
 
     def extra(r):
+        if r > chaos_until:
+            return {"CHAOS": "0"}
         if r == 5:
             return {"SHM_BASE": "/nonexistent/rehearsal_shm"}   # (the chaos hook drops the local one)
         if r == 6:
-            return {"LOCAL_BASE": f"{work}/not_a_folder/x"}
+            return {"LOCAL_BASE": f"{w}/not_a_folder/x"}
         return {}
 
-    el = Element(work, env, 0, a.killwait, limits, extra)
-    el.start()
+    el = Element(w, env, 0, killwait, lambda r: 70.0 if r == 4 else 1800.0, extra,
+                 log=lambda m: print(f"({name}) {m}", flush=True))
+    el.name, el.tl, el.env_all = name, tl, env
+    return el
+
+
+def checker(el, runs=None):
+    cmd = [sys.executable, f"{NSS}/blanca/check_restart_test.py", "--root", NSS, "--run", "restart_test",
+           "--tasklist", el.tl, "--results-root", f"{el.work}/results", "--out", el.out]
+    if runs:
+        cmd += ["--runs", runs]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def show(title, rows, ok):
+    print(f"\n{title}:")
+    for name, cond, det in rows:
+        ok &= bool(cond)
+        print(f"  [{'PASS' if cond else 'FAIL'}] {name}{': ' + str(det) if det else ''}")
+    return ok
+
+
+def together(el, pd, n):
+    """The largest number of a pass's fits that ended within 1 s of one another."""
+    t = sorted(os.path.getmtime(f) for f in glob.glob(f"{el.work}/node_local/{pd}/*_seed*.rc")
+               if not os.path.basename(f).startswith("9999999_"))
+    return max([sum(1 for u in t if x <= u <= x + 1.0) for x in t] or [0])
+
+
+def check_full(el, ok, dup_rc=None):
+    """A full sequence: rehearsal-only checks, then check_restart_test.py (its output shown)."""
+    runs = f"{el.work}/runs.txt"
+    open(runs, "w").write("".join(f"{r} {s} {t}\n" for r, s, t in el.ends))
+    upd = open(f"{el.work}/slurm/updates.log").read() if os.path.exists(f"{el.work}/slurm/updates.log") else ""
+    rows = [("runs", True, " ".join(f"r{r}:{s}({t}s)" for r, s, t in el.ends)),
+            ("restart 4 (stuck shell) ended REQUEUED, by the watchdog", any(r == 4 and s == "REQUEUED" for r, s, _ in el.ends), ""),
+            ("restart 5 (no node-local folder) requeued away from the node, uncounted",
+             any(r == 5 and s == "REQUEUED" for r, s, _ in el.ends) and "ExcNodeList=" in upd, upd.strip()),
+            ("the element ended COMPLETED", el.ends and el.ends[-1][1] == "COMPLETED", "")]
+    if dup_rc is not None or el.name == "spread":
+        rows.append(("duplicate submission exits 7 and leaves the lock to the running job", dup_rc == 7, f"exit {dup_rc}"))
+    if el.name == "at_once":       # fits that the stages saw end in the same second
+        nl = int(el.env_all["LB_WORKERS"])
+        for pd, what in (("*_r1/work/r1_p1", "restart 1"),):   # (restart 2 pass 1 lets fits go one by one)
+            n = together(el, pd, nl)
+            rows.append((f"{what}: {nl} fits (one per lb slot) ended within 1 s of one another", n >= nl,
+                         f"at most {n} within 1 s"))
+    ok = show(f"{el.name}: rehearsal-only checks", rows, ok)
+    r = checker(el, runs)
+    print(f"\n{el.name}: check_restart_test.py\n" + "\n".join("  " + l for l in r.stdout.splitlines()
+                                                              if not l.startswith("  CHAOS")))
+    if r.returncode != 0:
+        print(r.stderr[-2000:])
+    return ok and r.returncode == 0
+
+
+def check_not_designed(el, ok, line_part, check_name, result_part, in_out=True):
+    """A give-up or preemption case: the .out (a give-up) or the checker (a preemption) says so, and
+    the checker fails, naming the reason."""
+    out = open(el.out).read()
+    r = checker(el)
+    last = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+    return show(f"{el.name}: the test did not run as designed, and says so", (
+        (f"the {'.out' if in_out else 'checker'} says '{line_part}'", line_part in (out if in_out else r.stdout), ""),
+        ("check_restart_test.py fails, naming the reason", r.returncode == 1 and f"[FAIL] {check_name}" in r.stdout
+         and line_part in r.stdout and last.startswith(f"RESULT: FAIL (the test did not run as designed: {result_part}"), last),
+    ), ok)
+
+
+def run_chaos(a):
+    work = a.work
+    four = {"LB_WORKERS": "4", "LB_SLOTS": "4"}
+    full = [scenario(work, "at_once", K, dict(four, FAKE_FIT_S="8", WORKER_FITS="10")),   # Blanca's settings, every fit 8 s
+            scenario(work, "spread", K, dict(four, WORKER_FITS="4"))]                     # 3-6 s, workers take turns
+    short = [scenario(work, "r1_gave_up", 5, four, chaos_until=1),         # 4 fits: too few for restart 1
+             scenario(work, "r2_gave_up", 10, four, chaos_until=2),        # 9: too few for restart 2
+             scenario(work, "too_many_workers", K, {"LB_WORKERS": "20", "LB_SLOTS": "20"}, chaos_until=2),
+             scenario(work, "preempted", K, dict(four, FAKE_FIT_S="8"), chaos_until=2)]   # a real preemption
+    els = full + short
+    for e in els:
+        e.start()
+    done, preempted = set(), False
+    sp = full[1]
     dup, dup_rc, t_all = None, None, time.time()
-    while True:
-        if el.restart == 1 and dup is None and time.time() - el.t0 > 3:
-            set_job(work, "998_0", "2000", "RUNNING", time.time() + 600)
-            fo = open(f"{work}/out/duplicate_998_0.out", "w")
-            dup = subprocess.Popen(["bash", SCRIPT], stdout=fo, stderr=subprocess.STDOUT, cwd=work,
+    while len(done) < len(els):
+        if sp.restart == 1 and dup is None and time.time() - sp.t0 > 3:      # a duplicate submission
+            set_job(sp.work, "998_0", "2000", "RUNNING", time.time() + 600)
+            fo = open(f"{sp.work}/out/duplicate_998_0.out", "w")
+            dup = subprocess.Popen(["bash", SCRIPT], stdout=fo, stderr=subprocess.STDOUT, cwd=sp.work,
                                    start_new_session=True,
-                                   env=dict(env, SLURM_ARRAY_JOB_ID="998", SLURM_ARRAY_TASK_ID="0",
+                                   env=dict(sp.env_all, SLURM_ARRAY_JOB_ID="998", SLURM_ARRAY_TASK_ID="0",
                                             SLURM_JOB_ID="2000", SLURM_RESTART_COUNT="0"))
-            print("[998_0] duplicate submission of element 0 started")
+            print("(spread) [998_0] duplicate submission of the element started", flush=True)
         if dup is not None and dup_rc is None and dup.poll() is not None:
             dup_rc = dup.returncode
-            print(f"[998_0] duplicate ended with exit {dup_rc}")
-        st = el.step()
-        if st is not None or el.restart > a.max_restarts:
-            break
+            print(f"(spread) [998_0] duplicate ended with exit {dup_rc}", flush=True)
+        pe = short[3]
+        if not preempted and pe.restart == 1 and time.time() - pe.t0 > 4:     # Slurm preempts restart 1
+            set_job(pe.work, pe.ref, pe.jid, "PENDING", 0)
+            open(f"{pe.work}/slurm/requests/{pe.ref}", "w").write("preempt\n")
+            print("(preempted) a real preemption of restart 1, 4 s into it", flush=True)
+            preempted = True
+        for j, e in enumerate(els):
+            if j in done:
+                continue
+            if e.step() is not None or e.restart > a.max_restarts:
+                done.add(j)
         if time.time() - t_all > a.max_s:
             print(f"!! rehearsal took over {a.max_s} s: stopping")
-            el._stop("STOPPED")
+            for e in els:
+                if e.p.poll() is None:
+                    e._stop("STOPPED")
             break
         time.sleep(0.2)
-    runs = f"{work}/runs.txt"
-    open(runs, "w").write("".join(f"{r} {s} {t}\n" for r, s, t in el.ends))
-    print(f"\nruns ({time.time() - t_all:.0f} s in all):", " ".join(f"r{r}:{s}({t}s)" for r, s, t in el.ends))
-    upd = open(f"{work}/slurm/updates.log").read() if os.path.exists(f"{work}/slurm/updates.log") else ""
+    print(f"\nall runs ended after {time.time() - t_all:.0f} s")
     ok = True
-    print("\nrehearsal-only checks:")
-    for name, cond, det in (
-        ("duplicate submission exits 7 and leaves the lock to the running job", dup_rc == 7, f"exit {dup_rc}"),
-        ("restart 4 (stuck shell) ended REQUEUED, by the watchdog",
-         any(r == 4 and s == "REQUEUED" for r, s, _ in el.ends), ""),
-        ("restart 5 (no node-local folder) requeued away from the node, uncounted",
-         any(r == 5 and s == "REQUEUED" for r, s, _ in el.ends) and "ExcNodeList=" in upd, upd.strip()),
-        ("the element ended COMPLETED", el.ends and el.ends[-1][1] == "COMPLETED", ""),
-    ):
-        ok &= bool(cond)
-        print(f"  [{'PASS' if cond else 'FAIL'}] {name}{': ' + det if det else ''}")
-    leftovers = [l for l in subprocess.run(["pgrep", "-fl", work], capture_output=True, text=True).stdout.splitlines()]
-    ok &= not leftovers
-    print(f"  [{'PASS' if not leftovers else 'FAIL'}] no process of the rehearsal left running {leftovers[:3]}")
-    print("\ncheck_restart_test.py:")
-    rc = subprocess.run([sys.executable, f"{NSS}/blanca/check_restart_test.py", "--root", NSS,
-                         "--run", "restart_test", "--tasklist", tl, "--results-root", f"{work}/results",
-                         "--out", el.out, "--runs", runs]).returncode
-    ok &= rc == 0
+    leftovers = subprocess.run(["pgrep", "-fl", work], capture_output=True, text=True).stdout.splitlines()
+    ok = show("processes", [("no process of the rehearsal left running", not leftovers, leftovers[:3])], ok)
+    ok = check_full(full[0], ok)
+    ok = check_full(full[1], ok, dup_rc)
+    ok = check_not_designed(short[0], ok, "gave up: no simulated preemption between two packs:",
+                            "0b every CHAOS stage acted", "a CHAOS stage gave up")
+    ok = check_not_designed(short[1], ok, "[restart 2 pass 1 r2p1] gave up:", "0b every CHAOS stage acted",
+                            "a CHAOS stage gave up")
+    ok = check_not_designed(short[2], ok, "[restart 2 pass 1 r2p1] gave up:", "0b every CHAOS stage acted",
+                            "a CHAOS stage gave up")
+    ok = check_not_designed(short[3], ok, "restart 1 ended without any of the test's own requeues",
+                            "0a no real preemption", "a real preemption", in_out=False)
     print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
@@ -299,11 +397,107 @@ def run_load(a):
     return 0 if ok else 1
 
 
+def real_env(a, env):
+    """The real fitter and spectra in env (only Slurm and lb faked)."""
+    env.update(NSS_ENV=a.nss_env, EFSPS_ENV=a.efsps_env, EFSPS_SRC=a.efsps_src, EFSPS_LIB=a.efsps_lib,
+               EFSPS_PARENT=a.efsps_parent, EXTRA=a.extra, FIT_BUDGET_S="600",
+               LB_WORKERS=str(a.workers), LB_SLOTS=str(a.workers))
+    return env
+
+
+def run_real_chaos(a):
+    """The restart test's whole sequence with the real nss_jax.py fit workers and spectra_nss.py
+    on --tasklist (blanca/restart_test_tasks.txt), as on Blanca (4 lb slots, WORKER_FITS 10); runs
+    get 3600 s (restart 4: 70 s, the watchdog). Then check_restart_test.py."""
+    el = scenario(a.work, "real", 1, {})
+    tl = os.path.abspath(a.tasklist)
+    k = sum(1 for l in open(tl) if l.strip())
+    el.env_all.update(real_env(a, dict(el.env_all)), TASKLIST=tl, CHUNK=str(k), WORKER_FITS="10")
+    el.env, el.tl = el.env_all, tl
+    el.limits = lambda r: 70.0 if r == 4 else 3600.0
+    first = el.extra_env                       # restart 4 (70 s here) must still start a pass, whose
+    el.extra_env = lambda r: dict(first(r), **({"FIT_BUDGET_S": "10"} if r == 4 else {}))   # scan hangs
+    el.start()
+    t_all = time.time()
+    while el.step() is None and el.restart <= a.max_restarts:
+        if time.time() - t_all > a.max_s:
+            print(f"!! rehearsal took over {a.max_s} s: stopping")
+            el._stop("STOPPED")
+            break
+        time.sleep(0.5)
+    print(f"\nall runs ended after {time.time() - t_all:.0f} s")
+    leftovers = subprocess.run(["pgrep", "-fl", a.work], capture_output=True, text=True).stdout.splitlines()
+    ok = show("processes", [("no process of the rehearsal left running", not leftovers, leftovers[:3])], True)
+    ok = check_full(el, ok)
+    print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def run_missing(a):
+    """A catalogue that is not there (the real fitter): --n-missing task lines name a missing
+    catalogue, followed by the first --n-good lines of --tasklist. Every fit of the missing one
+    fails inside its worker (the worker goes on to its next fit); that is most of the pass, so
+    the circuit breaker trips (no failure recorded), the finished fits are packed, the element
+    requeues once, trips again and stops with exit 6."""
+    w = a.work
+    tl = os.path.join(w, "tasks_missing.txt")
+    setup(w, 1, 1)
+    good = [l for l in open(a.tasklist) if l.strip() and not l.split()[1].startswith("9999999")][:a.n_good]
+    with open(tl, "w") as fh:
+        for j in range(a.n_missing):
+            fh.write(f"minerva_missing_catalogue.fits {1000001 + j} production 0\n")
+        fh.writelines(good)
+    k = a.n_missing + len(good)
+    env = real_env(a, base_env(w, tl, "missing_catalogue", k))
+    env["TASKLIST"] = tl
+    el = Element(w, env, 0, a.killwait, lambda r: 3600.0, lambda r: {})
+    el.start()
+    t0 = time.time()
+    while el.step() is None and time.time() - t0 < a.max_s:
+        time.sleep(0.5)
+    out = open(el.out).read()
+    sys.path.insert(0, NSS)
+    import pipeline_status as PS
+    r = PS.Run(NSS, "missing_catalogue", tl, results_root=f"{w}/results")
+    states, fails = {}, {}
+    for line in r.lines:
+        f = r.classify(line, spectra=True, max_fails=10 ** 9)
+        states[os.path.basename(f.stem)] = f.state
+        fails[os.path.basename(f.stem)] = r.fails(f.stem)
+    nfail = {b: s.get("fits", 0) for b, s in fails.items() if s.get("fits", 0)}
+    wlogs = glob.glob(f"{w}/node_local/*/work/*/worker*.log")
+    went_on = [p for p in wlogs if re.search(r"rc 1 .*\n(.*\n)*.* rc 0 ", open(p).read())]
+    fit_logs = glob.glob(f"{w}/node_local/*/res/*/100000[1-9]_production_seed0.log")
+    why = ""
+    for p in fit_logs:
+        tb = [l for l in open(p) if "Error" in l or "error" in l]
+        if tb:
+            why = tb[-1].strip()[:200]
+            break
+    good_b = [f"{l.split()[1]}_{l.split()[2]}_seed{l.split()[3]}" for l in good]
+    ok = show("a missing catalogue (real fitter)", [
+        ("runs", True, " ".join(f"r{x}:{s}({t}s)" for x, s, t in el.ends)),
+        ("why a fit of the missing catalogue failed (its log)", bool(why), why),
+        ("the circuit breaker tripped, then tripped again: exit 6", el.ends and el.ends[-1][1] == "FAILED:6"
+         and out.count("CIRCUIT BREAKER") >= 2, f"{out.count('CIRCUIT BREAKER')} trips"),
+        ("no failure recorded for any fit (the breaker records none)", not nfail, str(nfail)),
+        (f"the {len(good_b)} good fits finished and packed (DONE)", all(states.get(b) == "DONE" for b in good_b),
+         {b: states.get(b) for b in good_b}),
+        ("a worker went on to a good fit after a failed one (rc 1 then rc 0 in one worker's log)",
+         bool(went_on), f"{len(went_on)} worker log(s)"),
+    ], True)
+    print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--work", required=True, help="an empty scratch folder (removed and remade)")
-    p.add_argument("--mode", choices=("chaos", "load", "real"), default="chaos",
-                   help="real: --tasklist's fits with the real nss_jax.py and spectra_nss.py")
+    p.add_argument("--mode", choices=("chaos", "load", "real", "real-chaos", "missing"), default="chaos",
+                   help="real: --tasklist's fits with the real nss_jax.py and spectra_nss.py; real-chaos: "
+                        "the restart test with them; missing: a missing catalogue with them")
+    p.add_argument("--n-missing", type=int, default=6, help="missing: lines naming the missing catalogue")
+    p.add_argument("--n-good", type=int, default=2, help="missing: good lines from --tasklist")
     p.add_argument("--tasklist", help="real: the task list (catalogue paths relative to nss/)")
     p.add_argument("--extra", default="--no-full-npz", help="real: EXTRA, extra nss_jax.py options")
     p.add_argument("--workers", type=int, default=4, help="real: fake lb's workers")
@@ -323,7 +517,7 @@ def main():
     if os.path.isdir(a.work):
         shutil.rmtree(a.work)
     os.makedirs(a.work)
-    return run_chaos(a) if a.mode == "chaos" else run_load(a)
+    return {"chaos": run_chaos, "real-chaos": run_real_chaos, "missing": run_missing}.get(a.mode, run_load)(a)
 
 
 if __name__ == "__main__":
