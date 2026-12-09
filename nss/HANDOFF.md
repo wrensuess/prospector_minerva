@@ -45,8 +45,8 @@ pushed). Also merged: the code of the seed-noise study (`89b825f`; STATUS §3.2)
 second round at 2,000 live points (`0fe2101`, 2026-12-09); both runs are analysed. Next:
 the M5 thread runs the stage-2 refits
 with the five priors Wren chose, on the galaxy set she approved, with the random photometric
-sample (stage 3) in the same submission (STATUS §3.5), on the merged code; the R9
-thread's two rounds are analysed and Wren chooses what the products quote (STATUS §3.2);
+sample (stage 3) in the same submission (STATUS §3.5), on the merged code; the seed-noise
+columns Wren chose (STATUS §3.2) are built with the collected products (plan P4);
 narrow solutions missed in some seeds get their own thread (STATUS §3.4, plan R11);
 then the order of work in PRODUCTION_PLAN §6. New code follows the rules of
 PRODUCTION_PLAN §4.7 until the code is re-organised (O11).
