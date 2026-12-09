@@ -1,8 +1,10 @@
-"""Builder of the M5 (prior choice) task lists for Blanca: stage 2, stage 3 and the 57-galaxy Prospector-beta
-check. Task lines are CATALOG ID PRIOR SEED (blanca/tasklist_layout.sbatch); PRIOR names a file in priors/.
+"""Builder of the M5 (prior choice) task lists for Blanca: stage 2, stage 3, their MIRI fits and the 57-galaxy
+Prospector-beta check. Task lines are CATALOG ID PRIOR SEED (blanca/tasklist_layout.sbatch); PRIOR names a file in
+priors/.
 
     python blanca/make_m5_tasks.py stage2     [--private DIR] [--out FILE]
     python blanca/make_m5_tasks.py stage3     [--private DIR] [--minerva DIR] [--out FILE]
+    python blanca/make_m5_tasks.py miri       [--catalogs DIR] [--tasks DIR] [--out FILE]
     python blanca/make_m5_tasks.py refit57-pb [--out FILE]
 
 Locations (no absolute paths here): the private folder comes from --private or $NSS_PRIVATE (the folder holding
@@ -25,8 +27,19 @@ stage3 (Wren approved 2026-12-08, same submission as stage 2): a random use_phot
   production seed 1 on 10 per stratum. Highest eazy z first.
   Private outputs (benchmark/v45/m5/stage3/): stage3_set.csv and minerva_{uds,cosmos,egs}_stage3.fits
   (catalogue rows, all columns, values unchanged and checked; Wren: catalogues and copies are never changed).
-  Copy the three FITS files into nss/ before make_bundle.sh. No MIRI anywhere: the fits leave MIRI out unless
-  --include-miri is given, and these lists never give it.
+  Copy the three FITS files into nss/ before make_bundle.sh. No MIRI in the stage-2 and stage-3 lines: the fits
+  leave MIRI out unless --include-miri is given, and their arrays never give it (the miri list below does).
+
+miri: one extra fit, prior tophat at seed 0, for every galaxy of the stage-2 and stage-3 lists that has at least
+  one usable MIRI band. These lines are run as their own Blanca array with EXTRA="--no-full-npz --include-miri"
+  (the MIRI switch is per array). Usable means exactly what the fitter's reader (photometry.read_fits with
+  include_miri=True) keeps: a MIRI band with an f_<band> column whose flux is finite, whose error
+  max(e_<band>, e_<band>_ap) is > 0, whose flag_mophongo_<band> is 0, and that is not strongly negative
+  (flux < 0 and flux + 5 x error < 0). A MIRI flux column without its flag_mophongo_ column is refused, as the
+  reader does. Galaxies: the distinct (catalogue, id) of m5_stage2_tasks.txt in order of first appearance, then
+  those of m5_stage3_tasks.txt. Inputs: those two lists (from --tasks, default next to this script) and the
+  catalogues they name (from --catalogs, default the nss/ folder, where the fits read them).
+  Output: m5_miri_tasks.txt.
 
 refit57-pb: the 57-galaxy refit list (m5_refit57_tasks.txt), production seed 0 lines, with the prior swapped to
   prospector_beta.
@@ -39,6 +52,7 @@ import numpy as np
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+NSS = os.path.dirname(HERE)                        # the nss/ folder: where the fits read their catalogues
 sys.path.insert(0, HERE)
 import make_benchmark_sample as MB  # noqa: E402  (band lists and the reader's valid-flux rule)
 
@@ -234,6 +248,88 @@ def stage3(a):
     write_lines(a.out or f'{HERE}/m5_stage3_tasks.txt', stage3_lines(T))
 
 
+# ---------------------------------------------------------------- miri
+# the fitter's MIRI bands (photometry.MIRI_BANDS; all of them are emulator bands)
+MIRI_BANDS = ('f560w', 'f770w', 'f1000w', 'f1130w', 'f1280w', 'f1500w', 'f1800w', 'f2100w', 'f2550w')
+
+
+def n_miri_usable(d, names, path=''):
+    """per row, the number of MIRI bands the fitter's reader keeps with include_miri=True (see the docstring).
+    The reader's flux-units factor is left out: it does not change which bands are kept."""
+    n = np.zeros(len(d), int)
+    for b in MIRI_BANDS:
+        if 'f_' + b not in names:
+            continue
+        if 'e_' + b not in names:
+            raise SystemExit(f'{path}: MIRI flux column f_{b} has no error column e_{b}')
+        if 'flag_mophongo_' + b not in names:
+            raise SystemExit(f'{path}: MIRI band {b} has no flag_mophongo_{b}; MIRI is fitted only from the '
+                             'mophongo SUPER catalogues')
+        f = np.asarray(d['f_' + b], float)
+        e = np.asarray(d['e_' + b], float)
+        if f'e_{b}_ap' in names:
+            e = np.fmax(e, np.asarray(d[f'e_{b}_ap'], float))
+        flag = np.asarray(d['flag_mophongo_' + b], float)
+        with np.errstate(invalid='ignore'):
+            n += MB.valid_flux(f, e) & np.isfinite(flag) & (flag == 0)
+    return n
+
+
+def norm_id(v):
+    """catalogue or task-list id as the reader matches it (1234, 1234.0 and '1234' are the same)."""
+    try:
+        f = float(v)
+        if f.is_integer():
+            return str(int(f))
+    except (TypeError, ValueError):
+        pass
+    return str(v).strip()
+
+
+def task_galaxies(path):
+    """the distinct (catalogue, id) of a task list, in order of first appearance."""
+    with open(path) as f:
+        return list(dict.fromkeys(tuple(ln.split()[:2]) for ln in f if ln.strip()))
+
+
+def miri_counts(galaxies, catalogs):
+    """{(catalogue, id): number of usable MIRI bands} for the given galaxies; catalogues read from `catalogs`."""
+    from astropy.io import fits
+    out = {}
+    for cat in dict.fromkeys(c for c, _ in galaxies):
+        path = f'{catalogs}/{cat}'
+        with fits.open(path, memmap=True) as hdul:
+            d = hdul[1].data
+            n = n_miri_usable(d, set(hdul[1].columns.names), path)
+            row = {norm_id(v): k for k, v in enumerate(d['id'])}
+        for c, i in galaxies:
+            if c == cat:
+                if norm_id(i) not in row:
+                    raise SystemExit(f'{path}: id {i} not found')
+                out[(c, i)] = int(n[row[norm_id(i)]])
+    return out
+
+
+def miri_lines(task_lists, catalogs):
+    """tophat seed-0 lines for the galaxies of each task list (in turn) with >= 1 usable MIRI band."""
+    L = []
+    for path in task_lists:
+        G = task_galaxies(path)
+        n = miri_counts(G, catalogs)
+        keep = [g for g in G if n[g] > 0]
+        per = ', '.join(f'{c} {sum(g[0] == c for g in keep)} of {sum(g[0] == c for g in G)}'
+                        for c in sorted({g[0] for g in G}))
+        print(f'{os.path.basename(path)}: {len(keep)} of {len(G)} galaxies with MIRI ({per})')
+        L += [f'{c} {i} tophat 0' for c, i in keep]
+    return L
+
+
+def miri(a):
+    tasks = a.tasks or HERE
+    L = miri_lines([f'{tasks}/m5_stage2_tasks.txt', f'{tasks}/m5_stage3_tasks.txt'], a.catalogs or NSS)
+    write_lines(a.out or f'{HERE}/m5_miri_tasks.txt', L)
+
+
 # ---------------------------------------------------------------- refit57-pb
 def refit57_pb_lines(src_lines):
     out = []
@@ -252,12 +348,15 @@ def refit57_pb(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=['stage2', 'stage3', 'refit57-pb'])
+    ap.add_argument('what', choices=['stage2', 'stage3', 'miri', 'refit57-pb'])
     ap.add_argument('--private', help='private folder holding benchmark/v45/ (default $NSS_PRIVATE)')
     ap.add_argument('--minerva', help='MINERVA survey folder holding UDS/ COSMOS/ EGS/ (default $MINERVA_SURVEYS)')
+    ap.add_argument('--catalogs', help='folder holding the catalogues the task lists name (miri; default nss/)')
+    ap.add_argument('--tasks', help='folder holding m5_stage2_tasks.txt and m5_stage3_tasks.txt (miri; '
+                    'default next to this script)')
     ap.add_argument('--out', help='task list to write (default next to this script)')
     a = ap.parse_args(argv)
-    {'stage2': stage2, 'stage3': stage3, 'refit57-pb': refit57_pb}[a.what](a)
+    {'stage2': stage2, 'stage3': stage3, 'miri': miri, 'refit57-pb': refit57_pb}[a.what](a)
 
 
 if __name__ == '__main__':

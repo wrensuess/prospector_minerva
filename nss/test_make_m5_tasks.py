@@ -1,4 +1,4 @@
-"""Tests of blanca/make_m5_tasks.py, the builder of the M5 stage-2, stage-3 and refit57-pb task lists.
+"""Tests of blanca/make_m5_tasks.py, the builder of the M5 stage-2, stage-3, miri and refit57-pb task lists.
 
  1. stage 2: every galaxy under all 5 priors at seed 0, every z >= 7 under all 5 at seed 1, production seed 1
     on 1,000 core galaxies at z < 7 only; highest z first; no duplicate line; the same draw every time;
@@ -9,11 +9,21 @@
  4. write_subset: rows copied with every value unchanged (NaN included), ids sorted, refuses use_phot != 1;
  5. refit57-pb: production seed-0 lines with the prior swapped, nothing else;
  6. locations: no --private and no $NSS_PRIVATE stops with a message;
- 7. only when $NSS_PRIVATE and $MINERVA_SURVEYS are set (private data): rebuilding gives the committed
-    blanca/m5_stage2_tasks.txt, m5_stage3_tasks.txt and m5_refit57_pb_tasks.txt byte for byte (~30 s);
-    otherwise SKIP.
+ 7. the usable-MIRI rule on a small made-up catalogue, one row per case: flag != 0, flag NaN, flux NaN, error
+    0 but aperture error > 0 (kept), strongly negative flux (masked), mildly negative flux (kept), the aperture
+    error saving a negative flux, no MIRI at all; a MIRI flux column without its flag column is refused;
+ 8. miri lines from two tiny task lists: galaxies of the stage-2 list in order of first appearance, then the
+    stage-3 list's; only those with MIRI; one tophat seed-0 line each; an id missing from its catalogue and a
+    galaxy in both lists are refused;
+ 9. only when efsps_photfit can be imported ($EFSPS_PARENT, the folder holding it, is put on the path): on the
+    made-up catalogue, the builder's count of usable MIRI bands per galaxy equals the number of MIRI bands the
+    fitter's reader (photometry.read_fits, include_miri=True) returns with an error; otherwise SKIP;
+10. rebuilding gives the committed task lists byte for byte: m5_miri_tasks.txt when the stage-2 and stage-3
+    catalogues sit in nss/ (~20 s); m5_stage2_tasks.txt, m5_stage3_tasks.txt and m5_refit57_pb_tasks.txt only
+    when $NSS_PRIVATE and $MINERVA_SURVEYS are set (private data, ~30 s); otherwise SKIP.
 
     python test_make_m5_tasks.py
+    EFSPS_PARENT=... NSS_PRIVATE=... MINERVA_SURVEYS=... python test_make_m5_tasks.py     (every section)
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import os
@@ -177,10 +187,123 @@ def t_location():
     check('argument wins', M.location('/x', 'NSS_PRIVATE', 'private') == '/x')
 
 
+# made-up MIRI catalogue: (id, {band: (flux, error, aperture error, flag)}, usable MIRI bands)
+# f560w has no aperture-error column; f444w is not MIRI and never counts
+UNIT = '10**1 nJy'
+MIRI_ROWS = [
+    (1, {'f770w': (10., 1., 1., 0), 'f1800w': (10., 1., 1., 1)}, 1),               # flag != 0
+    (2, {'f770w': (10., 1., 1., np.nan), 'f1800w': (np.nan, 1., 1., 0)}, 0),        # flag NaN; flux NaN
+    (3, {'f770w': (10., 0., 2., 0), 'f1800w': (-20., 1., 1., 0)}, 1),               # e = 0, e_ap > 0; f + 5e < 0
+    (4, {'f770w': (-3., 1., 1., 0), 'f1800w': (5., 1., np.nan, 0)}, 2),             # mildly negative; e_ap NaN
+    (5, {'f770w': (-20., 1., 5., 0), 'f560w': (4., 2., None, 0)}, 2),               # e_ap saves it; no _ap column
+    (6, {'f770w': (10., 0., np.nan, 0), 'f560w': (4., -1., None, 0)}, 0),           # no usable error
+    (7, {}, 0),                                                                     # no MIRI flux at all
+]
+
+
+def miri_catalogue(path, drop_flag=None):
+    from astropy.io import fits
+    ids = [r[0] for r in MIRI_ROWS]
+    blank = (np.nan, np.nan, np.nan, np.nan)
+    cols = [fits.Column('id', 'K', array=ids),
+            fits.Column('f_f444w', 'D', unit=UNIT, array=[1e4] * len(ids)),
+            fits.Column('e_f444w', 'D', unit=UNIT, array=[1.] * len(ids))]
+    for b in ('f560w', 'f770w', 'f1800w'):
+        v = np.array([[np.nan if x is None else x for x in r[1].get(b, blank)] for r in MIRI_ROWS], float)
+        cols += [fits.Column('f_' + b, 'D', unit=UNIT, array=v[:, 0]),
+                 fits.Column('e_' + b, 'D', unit=UNIT, array=v[:, 1])]
+        if b != 'f560w':
+            cols.append(fits.Column(f'e_{b}_ap', 'D', unit=UNIT, array=v[:, 2]))
+        if b != drop_flag:
+            cols.append(fits.Column('flag_mophongo_' + b, 'D', array=v[:, 3]))
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(cols)]).writeto(path)
+
+
+def t_miri_rule():
+    print('7. usable-MIRI rule')
+    from astropy.io import fits
+    with tempfile.TemporaryDirectory() as tmp:
+        miri_catalogue(f'{tmp}/cat.fits')
+        h = fits.open(f'{tmp}/cat.fits')[1]
+        got = M.n_miri_usable(h.data, set(h.columns.names))
+        want = np.array([r[2] for r in MIRI_ROWS])
+        check('usable MIRI bands per row', np.array_equal(got, want), f'{got.tolist()} vs {want.tolist()}')
+        miri_catalogue(f'{tmp}/noflag.fits', drop_flag='f1800w')
+        h = fits.open(f'{tmp}/noflag.fits')[1]
+        try:
+            M.n_miri_usable(h.data, set(h.columns.names))
+            check('MIRI band without flag_mophongo_ refused', False)
+        except SystemExit:
+            check('MIRI band without flag_mophongo_ refused', True)
+
+
+def t_miri_lines():
+    print('8. miri lines')
+    with tempfile.TemporaryDirectory() as tmp:
+        miri_catalogue(f'{tmp}/a.fits')
+        miri_catalogue(f'{tmp}/b.fits')
+        with open(f'{tmp}/m5_stage2_tasks.txt', 'w') as f:
+            f.write('a.fits 4 production 0\na.fits 2 production 0\na.fits 1 production 0\n'
+                    'a.fits 4 tophat 0\na.fits 3 tophat 1\na.fits 5 production 0\n')
+        with open(f'{tmp}/m5_stage3_tasks.txt', 'w') as f:
+            f.write('b.fits 7 production 0\nb.fits 5 production 0\nb.fits 1 production 0\nb.fits 5 tophat 0\n')
+        M.main(['miri', '--catalogs', tmp, '--tasks', tmp, '--out', f'{tmp}/miri.txt'])
+        got = open(f'{tmp}/miri.txt').read()
+        want = 'a.fits 4 tophat 0\na.fits 1 tophat 0\na.fits 3 tophat 0\na.fits 5 tophat 0\n' \
+               'b.fits 5 tophat 0\nb.fits 1 tophat 0\n'
+        check('stage 2 then stage 3, first-appearance order, MIRI galaxies only, tophat 0', got == want,
+              got.replace('\n', '; '))
+        with open(f'{tmp}/m5_stage3_tasks.txt', 'a') as f:
+            f.write('b.fits 99 production 0\n')
+        try:
+            M.main(['miri', '--catalogs', tmp, '--tasks', tmp, '--out', f'{tmp}/miri2.txt'])
+            check('id missing from its catalogue refused', False)
+        except SystemExit:
+            check('id missing from its catalogue refused', True)
+        with open(f'{tmp}/m5_stage3_tasks.txt', 'w') as f:
+            f.write('a.fits 1 production 0\n')
+        try:
+            M.main(['miri', '--catalogs', tmp, '--tasks', tmp, '--out', f'{tmp}/miri3.txt'])
+            check('a galaxy in both lists refused (duplicate line)', False)
+        except SystemExit:
+            check('a galaxy in both lists refused (duplicate line)', True)
+
+
+def t_miri_reader():
+    print('9. usable-MIRI rule = the fitter\'s reader')
+    if os.environ.get('EFSPS_PARENT'):
+        sys.path.insert(0, os.environ['EFSPS_PARENT'])
+    sys.path.insert(0, HERE)
+    try:
+        import photometry as P
+    except ImportError as e:
+        print(f'  SKIP (efsps_photfit not importable: {e}; set $EFSPS_PARENT to the folder holding it)')
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        miri_catalogue(f'{tmp}/cat.fits')
+        ids = [str(r[0]) for r in MIRI_ROWS]
+        ph = P.read_fits(f'{tmp}/cat.fits', ids, verbose=False, include_miri=True)
+        reader = [sum(1 for b, e in zip(p.bands, p.err) if b.split('_', 1)[-1] in P.MIRI_BANDS and np.isfinite(e))
+                  for p in ph]
+        from astropy.io import fits
+        h = fits.open(f'{tmp}/cat.fits')[1]
+        ours = M.n_miri_usable(h.data, set(h.columns.names)).tolist()
+        check('per-galaxy usable MIRI bands: builder = reader', ours == reader, f'{ours} vs {reader}')
+        check('the MIRI band lists agree', set(M.MIRI_BANDS) == set(P.MIRI_BANDS))
+
+
 def t_reproduce():
-    print('7. rebuild = committed task lists')
+    print('10. rebuild = committed task lists')
+    with tempfile.TemporaryDirectory() as tmp:
+        cats = [f'{HERE}/minerva_{f}_{s}.fits' for f in ('uds', 'cosmos', 'egs') for s in ('benchmark', 'stage3')]
+        if all(os.path.exists(c) for c in cats):
+            M.main(['miri', '--out', f'{tmp}/m5_miri_tasks.txt'])
+            same = open(f'{tmp}/m5_miri_tasks.txt').read() == open(f'{HERE}/blanca/m5_miri_tasks.txt').read()
+            check('m5_miri_tasks.txt identical', same)
+        else:
+            print('  SKIP m5_miri_tasks.txt (the stage-2 and stage-3 catalogues are not in nss/)')
     if not (os.environ.get('NSS_PRIVATE') and os.environ.get('MINERVA_SURVEYS')):
-        print('  SKIP (set $NSS_PRIVATE and $MINERVA_SURVEYS to run)')
+        print('  SKIP stage2, stage3, refit57-pb (set $NSS_PRIVATE and $MINERVA_SURVEYS to run)')
         return
     import shutil
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +319,8 @@ def t_reproduce():
 
 
 if __name__ == '__main__':
-    for t in (t_stage2, t_stage3, t_snr, t_subset, t_refit57, t_location, t_reproduce):
+    for t in (t_stage2, t_stage3, t_snr, t_subset, t_refit57, t_location, t_miri_rule, t_miri_lines,
+              t_miri_reader, t_reproduce):
         t()
     print('RESULT: ' + ('FAIL ' + ', '.join(FAIL) if FAIL else 'PASS'))
     sys.exit(1 if FAIL else 0)
