@@ -9,7 +9,8 @@ Inputs (all private, read only; give them on the command line):
   --catalog-dir folder holding the benchmark catalogues minerva_<field>_benchmark.fits
 Outputs:
   --out-csv     the private per-galaxy table (one row per galaxy)
-  --tasks       the public task list, one line per fit: CATALOG ID production SEED, sorted by
+  --tasks       the public task list (default seed_noise_tasks.txt next to this script), one
+                line per fit: CATALOG ID production SEED, sorted by
                 (catalogue, seed, id) so each array element of tasklist_layout.sbatch sees mostly
                 one catalogue (the fitter reuses its compiled engine within one band list).
                 Catalogue names are relative to nss_test/, as in the other task lists.
@@ -38,11 +39,12 @@ All random picks use one numpy default_rng (seed --seed) in a fixed order on tab
 Cost printed: fits x --core-hours-per-fit (0.115: Z1's charged 0.14 core-hours per production
 fit x 0.83 for queue-worker speed), and ceil(fits / CHUNK) array elements of 21 cores each.
 
-Example (run from nss/):
-  python blanca/make_seed_noise_sample.py \\
+Example (shown from the repository root; any working directory works, and the task list is
+written next to this script unless --tasks says otherwise):
+  python nss/blanca/make_seed_noise_sample.py \\
       --z1 <private>/z1_per_galaxy.csv --bench <private>/benchmark_sample.csv \\
       --dropped <private>/z1_dropped.csv --catalog-dir <private>/ \\
-      --out-csv <private>/seed_noise/sample.csv --tasks blanca/seed_noise_tasks.txt
+      --out-csv <private>/seed_noise/sample.csv
 """
 import argparse
 import math
@@ -64,7 +66,8 @@ ap.add_argument("--bench", required=True)
 ap.add_argument("--dropped", required=True)
 ap.add_argument("--catalog-dir", required=True)
 ap.add_argument("--out-csv", required=True)
-ap.add_argument("--tasks", default="blanca/seed_noise_tasks.txt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ap.add_argument("--tasks", default=os.path.join(HERE, "seed_noise_tasks.txt"))
 ap.add_argument("--prior", default="production")
 ap.add_argument("--n-seeds", type=int, default=10)
 ap.add_argument("--seed", type=int, default=20261208, help="random seed of the selection")

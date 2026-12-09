@@ -13,8 +13,8 @@ Definitions
 -----------
 Inputs per fit: the fit JSON (logZ, logZ_err, prior_start.log10_weight_fraction_dropped_discards,
 prior_start.weight_fraction_unrepresented and dropped_represented_by where present, status,
-settings.seed, catalog) and its _draws.npz (4000 equal-weight posterior draws; we use
-zred and logmass).
+settings.seed, settings.n_live, catalog, provenance.cpu_model, and the cost keys COST_KEYS) and its _draws.npz
+(4000 equal-weight posterior draws; we use zred and logmass).
 
   logZ, logZ_err  JSON logZ is the mean over 100 Monte Carlo draws of the nested-sampling volume
            shrinkage (incl. the Beta-distributed hand-over volume from the 1e6-draw prior start
@@ -99,6 +99,8 @@ GRID = np.linspace(0, np.log10(21), 2001)
 FIELDS = {'uds': 'UDS', 'cosmos': 'COSMOS', 'egs': 'EGS'}
 STEM_RE = re.compile(r'^(\d+)_(.+)_seed(\d+)$')
 MINOR_BINS = ((0.0, 0.05), (0.05, 0.2), (0.2, 1.0))
+# per-fit cost, copied from the fit JSON's top level (NaN where a fit lacks the key)
+COST_KEYS = ('wall_s', 'process_elapsed_s', 'iterations', 'n_dead', 'peak_memory_mb')
 
 
 # --------------------------------------------------------------------------- readers
@@ -134,7 +136,10 @@ def fit_record(d, npz=None, stem=None):
                status=status, logZ=_num(d.get('logZ')), logZ_err=_num(d.get('logZ_err')),
                log10_dropped=_num(v), dropped=dropped, unrepresented=unrep,
                represented_by=None if rb is None else str(rb),
-               z_spec_json=_num(zsp), z=None, logm=None)
+               z_spec_json=_num(zsp), z=None, logm=None,
+               n_live=_num((d.get('settings') or {}).get('n_live')),
+               cpu=(d.get('provenance') or {}).get('cpu_model') if isinstance(d.get('provenance'), dict) else None)
+    rec.update({k: _num(d.get(k)) for k in COST_KEYS})
     if npz is not None:
         names = [str(x) for x in npz['names']]
         D = npz['draws']
