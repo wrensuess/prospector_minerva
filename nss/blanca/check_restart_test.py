@@ -1,11 +1,16 @@
 """Checks the outcome of the restart test (blanca/README.md, "Restart test"): a task-list job run
-with CHAOS=1 (blanca/chaos_monkey.sh), i.e. a pass where every fit fails at once (every fit worker
-fails before taking a fit), a preemption between two packs, a shard damaged as a crash could, a fit
-worker in the middle of a fit, `mpirun lb` and a spectra drain killed, finished fits damaged on local disk, a time-limit requeue, a status scan stalled across
-the time-limit signal, a shell that does not act on it (the watchdog), and no node-local folder.
-Passes if the job nevertheless ended with every fit cleanly fitted, postprocessed, with spectra
-and in its shard, and no failure charged that was not a real one:
+with CHAOS=1 (blanca/chaos_monkey.sh, blanca/chaos_stages.py), i.e. a pass where every fit worker
+fails before taking a fit, a preemption between two packs, a shard damaged as a crash could, a fit
+worker killed in the middle of a fit with fits waiting in the queue, `mpirun lb` and a spectra drain
+killed, finished fits damaged on local disk, a hung worker and the time-limit signal, a status scan
+stalled across that signal, a shell that does not act on it (the watchdog), and no node-local
+folder. Passes if the job nevertheless ended with every fit cleanly fitted, postprocessed, with
+spectra and in its shard, and no failure charged that was not a real one:
 
+ 0. the test ran as designed: no real preemption (or node failure) cut a run short, which would
+    shift every later stage by one restart (seen as a run that ended without any of the test's
+    own requeues), and every CHAOS stage acted: none gave up (a "!! CHAOS ... gave up" line, e.g.
+    too few fits). If not, the reason is printed with RESULT: FAIL and the test must be rerun;
  1. every fit of the task list is DONE (pipeline_status.py, from the shard: fitted json, valid
     _post.h5 of the current format matching it, spectra) or BAD_INPUT (at least
     --expect-bad-input of them), nothing given up;
@@ -14,11 +19,13 @@ and in its shard, and no failure charged that was not a real one:
  3. every packed json is complete and records no unresolved postprocessing error; every packed
     _post.h5 opens and its draws and spectrum are finite;
  4. each damage in chaos_expect.txt had its expected outcome: the breaker tripped (and recorded
-    nothing); fits packed before the preemption were never redone; the killed append was cut off;
-    the zeroed member was found and its fit redone; locally damaged fits were refitted (their
-    earlier log is packed as .log.prev1) or rerun (rerun_standalone in the json); the fit its
-    worker was killed on has exactly one counted failure; the fits still in the queue then (taken
-    by other workers) and fits killed by the preemption or by mpirun's death have none;
+    nothing); fits packed before the preemption were never redone, those finished but not packed
+    then have no failures; the killed append was cut off; the zeroed member was found and its fit
+    redone; locally damaged fits were refitted (their earlier log is packed as .log.prev1) or rerun
+    (rerun_standalone in the json); the fit its worker was killed on has exactly one counted
+    failure; the fits that worker had finished before have none and (unless damaged afterwards)
+    were never redone; the fits still in the queue then were taken by other workers and have none;
+    fits killed by the preemption, by mpirun's death or with the hung worker have none;
     the stalled scan ended in a requeue by the trap and the stuck shell in one by the watchdog;
  5. failure counts overall: no fit has a fits failure except the SIGKILLed one; at most one
     spectra failure in all; the BAD_INPUT task has none;
@@ -69,6 +76,26 @@ def main():
     import shards as SH
     r = PS.Run(a.root, a.run, a.tasklist, results_root=a.results_root, verify=True)
     res = r.res
+    out = open(a.out).read() if os.path.exists(a.out) else ""
+    runs = re.split(r"(?m)^(?====== .* restart \d+$)", out)
+    by_restart = {}
+    for seg in runs:
+        m = re.match(r"===== .* restart (\d+)$", seg, re.M)
+        if m:
+            by_restart.setdefault(int(m.group(1)), "")
+            by_restart[int(m.group(1))] += seg
+
+    # 0. the test ran as designed: no real preemption, no CHAOS stage gave up
+    own = ("requeueing ", "simulated preemption between two packs", "WATCHDOG: requeued")
+    cut = [k for k in sorted(by_restart)[:-1] if not any(x in by_restart[k] for x in own)]
+    not_designed = [f"restart {k} ended without any of the test's own requeues: a real preemption (or "
+                    f"node failure) happened there, so every later stage ran one restart late; rerun the "
+                    f"test (on bgpu-casa1 / blanca-casa, never preempted)" for k in cut]
+    check("0a no real preemption during the test (every run but the last ended by the test's own requeue)",
+          not cut, " | ".join(not_designed))
+    gave_up = re.findall(r"^!! CHAOS .*$", out, re.M)
+    check("0b every CHAOS stage acted (none gave up)", not gave_up, " | ".join(gave_up))
+    not_designed += gave_up
 
     # 1. states
     fits = [r.classify(line, spectra=True, max_fails=10 ** 9) for line in r.lines]
@@ -79,8 +106,8 @@ def main():
     check(f"1b {a.expect_bad_input} BAD_INPUT task(s) (an id not in its catalogue)",
           len(badin) == a.expect_bad_input, [f"{os.path.basename(f.stem)}: {f.reason}" for f in badin])
     fails = {os.path.basename(f.stem): r.fails(f.stem) for f in fits}
-    gave_up = [b for b, s in fails.items() if max(s.get(k, 0) for k in ("fits", "spectra")) >= 3]
-    check("1c nothing reached the give-up count", not gave_up, str(gave_up) if gave_up else "")
+    given_up = [b for b, s in fails.items() if max(s.get(k, 0) for k in ("fits", "spectra")) >= 3]
+    check("1c nothing reached the give-up count", not given_up, str(given_up) if given_up else "")
     check("1d every fit came from a shard", all(f.where.startswith("shard") for f in fits),
           sorted({f.where for f in fits}))
 
@@ -133,20 +160,13 @@ def main():
           "; ".join(probs[:5]))
 
     # 4. each damage had its expected outcome
-    out = open(a.out).read() if os.path.exists(a.out) else ""
-    runs = re.split(r"(?m)^(?====== .* restart \d+$)", out)
-    by_restart = {}
-    for seg in runs:
-        m = re.match(r"===== .* restart (\d+)$", seg, re.M)
-        if m:
-            by_restart.setdefault(int(m.group(1)), "")
-            by_restart[int(m.group(1))] += seg
     exp_file = os.path.join(res, "chaos_expect.txt")
     expect = [l.split() for l in open(exp_file) if l.strip()] if os.path.exists(exp_file) else []
     whats = {e[1] for e in expect}
     need = {"all_fits_fail", "packed_before_requeue", "killed_append", "damaged_member",
             "truncated_json", "deleted_post", "deleted_post_and_npz", "stale_tmp_files",
-            "truncated_openable_post", "killed_fit", "mpirun_killed", "killed_drain", "usr1",
+            "truncated_openable_post", "killed_fit", "finished_by_killed_worker", "queued_at_worker_kill",
+            "mpirun_killed", "frozen_worker", "finished_unpacked", "preempted", "killed_drain", "usr1",
             "stalled_scan_usr1", "stuck_shell"}
     check("4 chaos_expect.txt lists every kind of damage", need <= whats, f"missing {sorted(need - whats)}")
     # failures each fit is expected to have: one per deliberate SIGKILL (killed_fit), none for
@@ -158,6 +178,10 @@ def main():
             killed[e[0]] = killed.get(e[0], 0) + 1
     by_base = {os.path.basename(f.stem): f for f in fits}
     damaged_later = {e[0] for e in expect if e[1] == "damaged_member"}
+    damaged_local = {e[0] for e in expect if e[1] in ("truncated_json", "deleted_post", "deleted_post_and_npz",
+                                                      "stale_tmp_files", "truncated_openable_post", "damaged_member")}
+    killed_worker = {e[0]: (e[4] if len(e) > 4 else "") for e in expect if e[1] == "killed_fit"}
+    killers = set(killed_worker.values())
     for e in expect:
         base, what, outcome = e[0], e[1], e[2]
         detail = e[4] if len(e) > 4 else ""
@@ -171,7 +195,7 @@ def main():
         if outcome == "cut_off":
             check("4 the killed append was found and cut off", "a killed append" in out)
             continue
-        if what == "preempted_unpacked" or what == "killed_drain":
+        if what in ("preempted_unpacked", "killed_drain", "gave_up"):     # (gave_up: checked in 0)
             continue                                   # informational / checked in 5b
         if outcome == "requeued":
             check("4 USR1 -> a pack and a self-requeue", "(time limit; self-requeue" in out)
@@ -191,10 +215,18 @@ def main():
         if f is None:
             check(f"4 {base} {what}", False, "not in the task list")
             continue
-        if f.state != "DONE" and not (outcome == "zero_fails" and f.state == "BAD_INPUT"):
+        if f.state != "DONE" and not (outcome in ("zero_fails", "kept") and f.state == "BAD_INPUT"):
             check(f"4 {base} {what}", False, f"not DONE ({f.state})")
             continue
         e_, _ = r.packed[base]
+        if what == "finished_by_killed_worker":
+            n = fails[base].get("fits", 0) - killed.get(base, 0)
+            check(f"4 {base} finished by the worker before it was SIGKILLed (worker {detail}) -> no failure",
+                  n == 0, f"fails {fails[base]}")
+            if base not in damaged_local:
+                check(f"4 {base} finished by the killed worker, not damaged later -> its result kept, never refitted",
+                      ".log.prev1" not in e_["m"], "no earlier log packed as .log.prev1")
+            continue
         if outcome == "kept":
             if base in damaged_later:
                 continue
@@ -217,8 +249,15 @@ def main():
         elif outcome == "zero_fails":
             n = fails[base].get("fits", 0) - killed.get(base, 0)
             note = f" (its {killed[base]} SIGKILL failure set aside)" if base in killed else ""
-            how = "left to the other workers, not charged" if what == "queued_at_worker_kill" else "killed, not failed"
+            how = {"queued_at_worker_kill": "left to the other workers, not charged",
+                   "finished_unpacked": "finished but not packed at the preemption -> DONE",
+                   "frozen_worker": "its worker hung until the time-limit requeue -> killed, not failed"}.get(
+                what, "killed, not failed")
             check(f"4 {base} {what} -> {how} (zero failures{note})", n == 0, f"fails {fails[base]}")
+            if what == "queued_at_worker_kill":
+                check(f"4 {base} in the queue when worker(s) {' '.join(sorted(killers))} were killed -> taken by "
+                      f"another worker in that pass", detail not in ("", "-") and detail not in killers,
+                      f"taken by {detail or 'nobody'}")
         if what == "killed_fit":
             n = fails[base].get("fits", 0)
             check(f"4 {base} the fit its worker was SIGKILLed on counted as exactly one failure",
@@ -241,8 +280,9 @@ def main():
           f"restarts seen {restarts}")
     chaos = re.findall(r"^CHAOS .*$", out, re.M)
     for key in ("every fit of this pass will fail", "simulated preemption between two packs",
-                "truncated_json", "deleted_post", "SIGKILL fit", "SIGKILL mpirun", "SIGKILL spectra drain",
-                "USR1 to the job", "status scan hangs", "not acted on", "node-local folder is made unusable"):
+                "truncated_json", "deleted_post", "SIGKILL fit worker", "SIGKILL mpirun", "hangs (frozen",
+                "SIGKILL spectra drain", "USR1 to the job", "status scan hangs", "not acted on",
+                "node-local folder is made unusable"):
         check(f"6b CHAOS action '{key}' happened", any(key in c for c in chaos))
     check("6c one run used /dev/shm (the fallback) and said so", "!! using " in out and "instead" in out)
     last = out.split("===== ")[-2:] if out else ["", ""]
@@ -253,7 +293,12 @@ def main():
         check("6e no run ended as TIMEOUT", not any(x[1] == "TIMEOUT" for x in ends),
               " ".join(f"r{x[0]}:{x[1]}" for x in ends))
     print("\nCHAOS log:\n" + "\n".join("  " + c for c in chaos))
-    print(f"\nRESULT: {'PASS' if ok_all else 'FAIL'}")
+    if not_designed:
+        print("\nThe restart test did not run as designed, so the checks above say little; rerun it:\n"
+              + "\n".join("  " + g for g in not_designed))
+    print(f"\nRESULT: {'PASS' if ok_all else 'FAIL'}"
+          + (" (the test did not run as designed: "
+             + ("a real preemption" if cut else "a CHAOS stage gave up") + "; see above)" if not_designed else ""))
     return 0 if ok_all else 1
 
 

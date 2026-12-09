@@ -373,35 +373,80 @@ fits 0.9 s; each `_post.h5` checked adds ~30 ms).
 
 Proves that an element ends with everything done and packed, and that only real failures are
 charged, although it is interrupted every way it can be. `blanca/chaos_monkey.sh` (only with
-`CHAOS=1`), by restart: 0, every fit worker of a pass fails before taking a fit, as with a
-broken setup (expect the circuit breaker: no failures, one requeue); 1, a requeue once 3 fits are packed and more have finished unpacked (a
-preemption between two packs: packed fits are never redone, the fits it kills have no
-failures); 2, junk written after the shard's committed length (a pack killed mid-append: cut
-off) and half of one packed `_post.h5` zeroed inside the tar (found by crc32, redone); then a
-fit worker SIGKILLed in the middle of a fit (that fit: one counted failure, refitted; fits still in
-the queue then are taken by the other workers, no failures; with 10 fits on 20 cores the queue
-is usually empty by then on Blanca, while the Mac rehearsal's 4 cores have some) and `mpirun lb`
-itself (the fits in flight: killed, no failures); then, on the node's disk, a truncated json, a deleted `_post.h5` (with and without
-its full `.npz`), stale temporary files and a `_post.h5` cut to 70% and padded with zeros;
-then a spectra drain SIGKILLed while it computes and, once the refits have ended, the
-time-limit signal (pack, requeue); 3, the status scan hangs and the time-limit signal arrives
-(the trap must act at once: REQUEUED, not TIMEOUT); 4, the status scan hangs and the signal is
-not acted on (the watchdog must requeue 5 min before the limit: this run lasts until then,
-hence the short `--time`); 5, no usable `$SLURM_SCRATCH` (the `/dev/shm` fallback); 6, nothing:
-everything must finish. With `CHAOS=1` the element packs every 60 s (`CHAOS_PACK_EVERY`; in
-restart 2 only after passes). The task list `blanca/restart_test_tasks.txt` has 9 quick fits and one
-id that is not in its catalogue (expect `BAD_INPUT`, not retried). One element, full `.npz`
-kept (`EXTRA=`) so the postprocessing rerun is exercised. Expected ~2.5-3 h on CASA's own node
-(never preempted, so the only requeues are the test's; restart 4 alone takes ~55 min; it needs
-21 free cores there, i.e. 42 idle CPUs in `sinfo -p blanca-casa -N -o "%N %C"`). From
+`CHAOS=1`) injects the faults; the stages that act on fit workers, the shard and local files are
+in `blanca/chaos_stages.py`. Every stage waits for events (a claim, fits finished, a drain
+starting a galaxy), never for a time, so it acts the same whether fits take 3 s or 20 min and
+whether they end together or spread out. It sees the workers only through the worker interface
+(the pass's queue folder, each worker's `<worker>.claimed`, the exit codes, the worker
+processes), and its one tool is freezing: a worker is stopped (SIGSTOP) the moment it has
+claimed a fit, so that fit is certainly in flight (claimed, no exit code) until the worker is let
+go or killed. By restart:
+- 0: every fit worker of a pass fails before taking a fit, as with a broken setup (expect the
+  circuit breaker: no failures, one requeue).
+- 1: a preemption between two packs. Nothing is packed until the monkey asks, and the pass is
+  held open. Two fits are frozen in flight as they are claimed; once 5 others have finished, one
+  pack (the job script's own) takes every finished fit but the 2 seen finishing last, and the
+  monkey requeues. Expect: packed fits never redone; the fits in flight and the 2 left unpacked
+  without failures (the SIGTERM handler's pack takes those 2, or they are refitted).
+- 2: at the start, junk written after the shard's committed length (a pack killed mid-append:
+  cut off) and half of one packed `_post.h5` zeroed inside the tar (found by crc32, redone).
+  Pass 1: every claim is held and let go so that exactly 5 fits finish first; then a worker that
+  has finished a fit of this pass, held on its next claim, is SIGKILLed while fits still wait in
+  the queue (expect: that fit one counted failure, refitted; the fits it finished before: no
+  failure, kept; the queued fits taken by other workers, no failures); the first fit claimed
+  after that is frozen and, once the queue is empty, `mpirun lb` is SIGKILLed (the fits in flight:
+  killed, no failures). After pass 1, finished fits are damaged on the node's disk: a truncated
+  json, a deleted `_post.h5` with and without its full `.npz` (the first: a postprocessing
+  rerun), stale temporary files, a `_post.h5` cut to 70% and padded with zeros. Pass 2 (held
+  open): a hung worker (frozen on its first claim, never let go), a spectra drain SIGKILLed the
+  moment it starts a galaxy (at most that galaxy charged one spectra failure), and once every
+  other fit of the pass has ended, the time-limit signal (pack, requeue; the hung worker's fit
+  killed with the job, no failure).
+- 3: the status scan hangs and the time-limit signal arrives (the trap must act at once:
+  REQUEUED, not TIMEOUT).
+- 4: the status scan hangs and the signal is not acted on (the watchdog must requeue 5 min
+  before the limit: this run lasts until then, hence the short `--time`).
+- 5: no usable `$SLURM_SCRATCH` (the `/dev/shm` fallback); then everything must finish.
+
+With `CHAOS=1` the element packs every 60 s (`CHAOS_PACK_EVERY`; in restart 1 only when the
+monkey asks, in restart 2 only after passes). A stage that cannot act (e.g. too few fits)
+prints a `!! CHAOS ... gave up` line, lets the element go on, and `check_restart_test.py` then
+fails with that reason. Restart 2 pass 1 needs fits waiting in the queue while workers come and
+go, so the test runs with fewer lb slots than fits: `--ntasks=5` and `LB_SLOTS=4` (4 fit lines
+at once, as in the Mac rehearsal; with 20 slots every fit is claimed in the first second and no
+worker ever takes a second one, and the stage gives up). The task list
+`blanca/restart_test_tasks.txt` has 20 lines: one id that is not in its catalogue (expect
+`BAD_INPUT`, not retried; never frozen to be killed: `CHAOS_BAD_IDS`), and 19 spec-z galaxies
+(`use_phot` = 1); restart 1 needs 7 of them, restart 2 pass 1 about 10 (5 to finish, one held
+per worker, one left in the queue). `CHUNK=20`, one element. Fits with 200 live points
+(`EXTRA="--n-live 200 --num-delete 20"`: quick, and without `--no-full-npz`, so the full `.npz`
+is kept and the postprocessing rerun is exercised), `FIT_BUDGET_S=600` (~3x a 200-live-point
+fit), `--time=01:00:00`: no fit starts later than 40 min into a run, and restart 2 runs about 8
+rounds of 4 fits before the monkey's time-limit signal. A missing catalogue (every fit of a pass
+failing inside its worker: the breaker's other branch) is not part of this job; it is checked on
+the Mac with the real fitter (see below). A full disk is not injected.
+
+Expected on CASA's own node (bgpu-casa1, never preempted, so the only requeues are the test's),
+with ~3 min fits: restart 0 ~3 min, 1 ~10 min, 2 ~25-30 min, 3 ~2 min, 4 ~55 min (the watchdog),
+5 ~5-10 min, plus ~1-2 min of queue after each of the 5 requeues: ~1.75-2 h in all (job 30189730:
+1 h 36 min). A node change
+at a requeue is fine (each stage uses only its own run's node-local files). A real preemption (or
+node failure) during the test is not: that run ends without the test's own requeue, and every
+later stage runs one restart late. `check_restart_test.py` detects it (check 0a) and fails; rerun
+from scratch. So use `blanca-casa`, as below, not the preemptable partition. From
 `nss_test/blanca`, after `module load slurm/blanca`:
-`rm -rf /scratch/alpine/$USER/nss_results/restart_test && sbatch --array=0 --partition=blanca-casa --qos=blanca-casa --time=01:00:00 --export=ALL,TASKLIST=blanca/restart_test_tasks.txt,RUN=restart_test,CHUNK=10,EXTRA=,CHAOS=1,FIT_BUDGET_S=1200,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
-When `squeue` no longer lists it (~1 min plus the wait for a slot):
+`rm -rf /scratch/alpine/$USER/nss_results/restart_test && sbatch --array=0 --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --ntasks=5 --mem=20G --time=01:00:00 --export=ALL,TASKLIST=blanca/restart_test_tasks.txt,RUN=restart_test,CHUNK=20,LB_SLOTS=4,EXTRA="--n-live 200 --num-delete 20",CHAOS=1,FIT_BUDGET_S=600,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
+When `squeue` no longer lists it:
 `cd .. && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python blanca/check_restart_test.py --root . --run restart_test --tasklist blanca/restart_test_tasks.txt --results-root /scratch/alpine/$USER/nss_results --out blanca/nss_tasklist_<jobid>_0.out`
-It must end `RESULT: PASS`. The per-file version of this test passed on Blanca 2026-11-16 (job
-29641695, bgpu-casa1, 18/18, ~35 min); this version (shards, node-local disk, watchdog) passed
-the local rehearsal below on 2026-12-07, and again with fit workers (faked) the same day; Blanca
-not yet run. The pure-logic cases (every
+It must end `RESULT: PASS`. A run that did not go as designed ends `RESULT: FAIL (the test did
+not run as designed: ...)` with the reason above it: rerun it. History: the per-file version
+passed on Blanca 2026-11-16 (job 29641695, bgpu-casa1, 18/18, ~35 min); the shard version ran on
+Blanca 2026-12-07 on the preemptable partition (job 30166994) and its restart 1 never acted
+because its fits finished together, which led to the event-driven stages; this worker version
+passed the Mac rehearsal below on 2026-12-08, with fake fits and with the real fitter and spectra,
+and passed on Blanca the same day (job 30189730, bgpu-casa1, 72 checks, 1 h 36 min; one fit
+failure recorded, the fit whose worker was killed, then refitted; 19 DONE + 1 BAD_INPUT). The
+pure-logic cases (every
 damaged-file state, json statuses, failure attribution, circuit breaker, exit codes, the shard
 file killed mid-append, cut short, zero-filled or without its index, a requeue between two
 packs, the spectra drains, the fit workers (a worker dying charges only its fit; every worker
@@ -416,14 +461,26 @@ everything it started) and requeue counter (an unreadable one never resets the b
 
 **Local rehearsal** (the Mac, ~4 min): the real job script, `pipeline_status.py`, `shards.py` and
 the spectra queue, with Slurm (`scontrol`, `squeue`, USR1, SIGTERM then SIGKILL on a requeue),
-`mpirun lb`, the fits (the fit workers too: 4 lb slots there, `LB_SLOTS=4`, `WORKER_FITS=4`) and the spectra
-computation faked (`blanca/rehearsal/`). It plays the whole
-sequence above, plus a duplicate submission (exit 7) and a run with no usable node-local folder
-at all (requeued away from the node, uncounted), then runs `check_restart_test.py`:
+`mpirun lb`, the fits (the fit workers too) and the spectra computation faked
+(`blanca/rehearsal/`). Six elements of their own at once, each with the BAD_INPUT id first like
+the real task list and 4 lb slots like the Blanca run: two play the whole sequence above with 20
+lines, one with every fit taking the same 8 s and `WORKER_FITS=10` (the fits restart 1 lets run
+end in the same second) and one with fits of 3-6 s and `WORKER_FITS=4` (workers come and go;
+plus a duplicate submission, exit 7), each with, here only, a run with no usable node-local
+folder at all (requeued away from the node, uncounted) before the `/dev/shm` one; both must pass
+`check_restart_test.py`. Four must make it fail, and say why: 4 fits (too few for restart 1), 9
+fits (too few for restart 2), 20 lb slots for 20 lines (restart 2 pass 1 cannot act), and a real
+preemption of restart 1:
 `cd /Users/wren/Projects/minerva/prospector_minerva_nss/nss && /Users/wren/envs/nss/bin/python blanca/rehearsal/rehearse.py --work /private/tmp/nss_rehearsal`
-It must end `REHEARSAL RESULT: PASS`. `--mode load -n 8 -k 12` runs 8 elements at once without
-chaos; `--mode real --tasklist T` runs real fits (real fit workers) and spectra (only Slurm and
-loadbalance faked).
+It must end `REHEARSAL RESULT: PASS`. With the real fitter and spectra (only Slurm and
+loadbalance faked; the private catalogues in `nss/`, and `--efsps-env ~/envs/efsps --efsps-src
+<E-FSPS> --efsps-lib <slim library> --efsps-parent <efsps-photfit>`): `--mode real-chaos
+--tasklist blanca/restart_test_tasks.txt --extra "--n-live 200 --num-delete 20"` plays the
+whole restart test (33 min on the Mac; PASS 2026-12-08, every stage acted on the real workers); `--mode missing --tasklist blanca/restart_test_tasks.txt`
+has 6 fits name a catalogue that is not there and 2 good ones: every fit of the missing one fails
+inside its worker, which goes on to its next fit; the breaker trips twice (no failure recorded),
+the good fits are packed, exit 6 (~7 min). `--mode load -n 8 -k 12` runs 8 elements at once
+without chaos; `--mode real --tasklist T` runs real fits (real fit workers) and spectra.
 
 ## Load test (100 elements: enough to fill the 2,000-core preemptable limit)
 

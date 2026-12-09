@@ -212,7 +212,7 @@ JOBID=${SLURM_JOB_ID:-$JOBREF}           # scontrol call uses it; never JOBID, w
                                          # array). JOBID is only this run's own mark (lock owner, kept
                                          # across requeues)
 RESTART=${SLURM_RESTART_COUNT:-0}
-if [ "${CHAOS:-0}" = 1 ]; then       # restart test: packs often, except in restart 2 (see chaos_monkey.sh)
+if [ "${CHAOS:-0}" = 1 ]; then       # restart test: packs often, except in restarts 1 (only when chaos_stages.py asks) and 2 (see chaos_monkey.sh)
     PACK_EVERY=${CHAOS_PACK_EVERY:-60}; [ "$RESTART" = 2 ] && PACK_EVERY=1000000
 fi
 T_START=$(date +%s)
@@ -534,7 +534,7 @@ packer() {          # $1: s to wait for another packer of this element
 }
 
 # ---- prepare: the shard checked and its index on local disk; earlier results found ---------
-chaos() { if [ "${CHAOS:-0}" = 1 ]; then BATCH_PID=$$ SCONTROL=$SCONTROL JOBREF=$JOBREF RES=$RES RUN=$RUN \
+chaos() { if [ "${CHAOS:-0}" = 1 ]; then NSS_ROOT=$NSS_ROOT BATCH_PID=$$ SCONTROL=$SCONTROL JOBREF=$JOBREF RES=$RES RUN=$RUN \
           L=$L WORK=$L/work RESTART=$RESTART SHARD=$SHARD bash "$NSS_ROOT/blanca/chaos_monkey.sh" "$@"; fi; }
 chaos before_prepare 0
 echo "$(date) preparing (shard check, earlier results)"
@@ -620,6 +620,15 @@ watchdog() {        # its own process: requeues if the shell has not, WATCHDOG_L
 watchdog & WD_PID=$!
 pack_loop() {       # every PACK_EVERY s while fits run; skipped if another pack is running
     trap - USR1 TERM
+    if [ "${CHAOS:-0}" = 1 ] && [ "$RESTART" = 1 ]; then   # restart test: only when chaos_stages.py asks
+        while sleep 1; do
+            [ -f "$L/finished" ] && return 0
+            [ -f "$L/.chaos_pack_now" ] || continue
+            echo "CHAOS [restart $RESTART] $(date) a pack, as chaos_stages.py asks"
+            bounded "$PACK_TIMEOUT" packer 5; echo $? > "$L/.chaos_pack_rc.tmp"
+            rm -f "$L/.chaos_pack_now"; mv "$L/.chaos_pack_rc.tmp" "$L/.chaos_pack_rc"
+        done
+    fi
     while sleep "$PACK_EVERY"; do
         [ -f "$L/finished" ] && return 0
         bounded "$PACK_TIMEOUT" packer 5 || echo "!! a pack did not end within $PACK_TIMEOUT s"
