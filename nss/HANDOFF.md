@@ -24,8 +24,9 @@ had passed.
 **Merged 2026-12-08 in one merge commit, `a4b4b59` (each tested on Blanca and committed first on its own
 branch):** S5, the lockstep waste (`12b3803`: asynchronous slice chains, the same fits with
 2.63× fewer likelihood evaluations, 1.65× less total core time in the production layout;
-adopted by Wren 2026-12-08, but it still runs only through `lockstep_fit.py`, not yet wired into
-`nss_jax.py` / `fit_engine.py`), M5, the mass and
+adopted by Wren 2026-12-08; since `b37064f` of the same day it runs inside the fitter and is the
+default of `nss_jax.py`, `--strategy async`, after its queue-worker test on Blanca passed:
+the same fits, whole fits 1.99× faster on EPYC 9354 and 1.53× on Xeon Gold 6230), M5, the mass and
 redshift prior options (`c455cf8`: COSMOS2020, a mass function flat below a break,
 counts-weighted z, eleven prior files; production prior unchanged; Wren chose the five priors of
 the stage-2 refits on 2026-12-08, STATUS §3.5), and S2+S3, compile once per worker process
@@ -33,21 +34,22 @@ the stage-2 refits on 2026-12-08, STATUS §3.5), and S2+S3, compile once per wor
 galaxy to the next; on Blanca identical results and 0.83 of the old process time per fit on EPYC
 9354; the one-galaxy command line is unchanged). **Open since 2026-12-07:** stored posterior
 draws can leave out part of the posterior (STATUS §3.1, PRODUCTION_PLAN R8; pitfall in
-§9); Wren chose the fix, a weighted resample, on 2026-12-08, and it is being built. **Not passed
-on the code as merged:** the Blanca restart test (STATUS §3.3). The thread "NSS restart test on
-queue workers" (Wren, 2026-12-08; branch `claude/nss-restart-test-workers-8de605`, cut from
-`aebc1fc`, not committed) has ported the chaos monkey of 2026-12-07 to queue workers and passes
-its Mac rehearsals with fake and real fits; the one-fit-per-process version is kept for
-reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed).
-The restart test was started on Blanca by Wren on 2026-12-08 (~1.75–2 h, 5 cores on CASA's own
-node); its result is pending. Next:
-the S2+S3 thread builds the dropped-posterior fix (R8; the
-weighted resample Wren chose), then prepares its Blanca refit of the affected Z1 fits for her to
-start; the S5 thread wires the asynchronous slice chains into the
-fitter and runs them inside queue workers on Blanca; the M5 thread prepares the stage-2 refits
+§9); Wren chose the fix, a weighted resample, on 2026-12-08. It is built, together with a fix
+for the stored draws' weights that its tests found (STATUS §3.4, PRODUCTION_PLAN R10), and the
+Blanca refit of 1,223 Z1 fits was submitted (job 30192167); neither is committed. **Passed
+on Blanca, not yet committed:** the restart test on queue workers (STATUS §3.3). The thread "NSS
+O5: restart test on queue workers" (Wren, 2026-12-08; branch
+`claude/nss-restart-test-workers-8de605`, cut from `aebc1fc`) has ported the chaos monkey of
+2026-12-07 to queue workers; it passes its Mac rehearsals with fake and real fits and the
+Blanca run (job 30189730, 2026-12-08: `RESULT: PASS`, 72 checks, 1 h 36 min on CASA's own
+node). The one-fit-per-process version is kept for reference on branch
+`restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not pushed). Next:
+the R8 thread analyses its Blanca refit, then its commit and merge (R8 and R10);
+the M5 thread prepares the stage-2 refits
 with the five priors Wren chose, on the galaxy set she approved, with the random photometric
-sample (stage 3) in the same submission (STATUS §3.5), run once R8's fix is in; a new thread
-measures the seed noise on two-solution galaxies (STATUS §3.2); then
+sample (stage 3) in the same submission (STATUS §3.5), run once those fixes are merged; the R9
+thread's seed-repeat run of 127 galaxies × 10 seeds, started by Wren on 2026-12-08 on the R8
+thread's code (STATUS §3.2), is analysed; the O5 thread commits the restart test; then
 the order of work in PRODUCTION_PLAN §6.
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
 `nss/`. Unreleased MINERVA photometry and MINERVA-specific results are NOT in this public
@@ -128,10 +130,10 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `prior_candidates.py` | (M5) Every candidate mass/redshift prior as a plain density (no data): the reference for M5's re-weighting analysis and the prior-file tests. |
 | `test_mass_prior_kinds.py` | (M5) Tests of the new prior kinds: draws through the fitter's prior transform against the independent densities for all 12 priors, JAX against numpy. |
 | `jax_model.py` | `JaxLogLike`: prior transform + w256 emulator + efsps Gaussian likelihood, pure JAX. `NSS_EMU_DTYPE=float32` runs the network's hidden layers in float32 (opt-in, off by default; PRODUCTION_PLAN task S4). Since S2+S3 (merged 2026-12-08): `PhotArgs`, the photometry as an argument padded to a fixed band count, and the `_p` methods that take it (band sums in units of each band's error, so padded bands are exact zeros); the old API is unchanged. `mass_marginal.py` has the same `_p` methods, plus `features` and `logprior_and_loglike_f` (the network output computed once, reused per galaxy). |
-| `fit_engine.py` | (S2+S3, merged 2026-12-08) Compile once per process: an engine of compiled functions per worker process, keyed on the settings and the prior (fingerprint of everything but the photometry), at most one per process; every shape fixed or padded, so no fit after a worker's first compiles again; the cache of the 10⁶ prior draws' network outputs, reused at the same seed; peak memory per fit; the one place blackjax's `nss` is built (`nss_algorithm`). The docstring is the design. |
+| `fit_engine.py` | (S2+S3, merged 2026-12-08) Compile once per process: an engine of compiled functions per worker process, keyed on the settings and the prior (fingerprint of everything but the photometry), at most one per process; every shape fixed or padded, so no fit after a worker's first compiles again; the cache of the 10⁶ prior draws' network outputs, reused at the same seed; peak memory per fit; the one place the sampler is built (`nss_algorithm(strategy=...)`: "async", S5's asynchronous slice chains, or "blackjax", blackjax's own). The strategy is part of the engine key, so an engine is never reused across strategies. The docstring is the design. |
 | `photometry.py` | One reader for UNCOVER and MINERVA SUPER catalogues (FITS) and efsps CSV. mu = 1 if no `mu` column; drops F098M (no emulator band); masks fluxes < -5 sigma (as prospector does). MIRI only with `include_miri` (`--include-miri`), from the mophongo catalogues: `flag_mophongo` = 0, e = max(e, e_ap). |
 | `nss_efsps.py` | `build(phot, priors=...)`: the `FitModel` from a prior file (efsps table through efsps's own `config.apply_overrides`, then `nss_priors.apply_nss_priors`), and `summarise`; used by `nss_jax.py` and the analysis scripts. Its own command-line runner (the first numpy-callback prototype) is retired since 2026-12-07: fit with `nss_jax.py`. |
-| `nss_jax.py` | **The runner**: NSS with the pure-JAX likelihood. **Open caveat (2026-12-07; STATUS §3.1, PRODUCTION_PLAN R8):** the prior start keeps the positions of only the best n_live plus `--keep-discards` (default 10,000) of its 1e6 draws, so the stored draws, percentiles, z50, p(z) and ESS leave out the posterior weight of the rest (log Z is right); the JSON records that weight as `prior_start.log10_weight_fraction_dropped_discards`, which nothing checks yet. `--keep-discards 999000` keeps everything (~2.2× the time on the Mac). Prior from `--priors FILE` (default `priors/production.toml`; `--fagn-prior` and `--dust-prior` are removed); the summary JSON stores the full prior, its sha256 and the final emulator-clipped bounds, plus settings, photometry handling, a `status` (ok / timed_out / capped / nonfinite / bad_input; defaults `--max-iterations 5000`, `--max-seconds 5400`) and provenance (`provenance.py`: code commit, library versions, host, CPU, Slurm ids, catalogue and emulator checksums). Tests of the guards: `test_fit_guards.py`. **`--worker` (S2+S3, merged 2026-12-08):** the queue mode the job scripts use: takes fits one after another from a queue folder (`--queue`, `--pass-dir`, `--worker-id`, `--max-fits`, default 10), each with its own files, log, JSON, status, time guard and exit code, as the one-galaxy command line would make them (the interface is in `blanca/README.md`); the JSON also records `engine` (reused or compiled, compiles this fit), `peak_memory_mb`, `peak_memory_how` and `peak_rss_how`. Starts from the best n_live of 1e6 prior draws by default (`--n-prior-start`; 0 = standard start); see §5. Defaults since 2026-11-11 are the production setting: n_live 1000, num_delete 100, tabulated mass prior, mass integrated out (`--mass-coord marginal`, `mass_marginal.py`), 32 inner steps (130 if `--mass-coord cdf`, which refuses a prior file with the A_V cap on). The reasons: PRODUCTION_PLAN §3 (the decisions of 2026-11-09 and 2026-11-11), STATUS §2.3 and STATUS §4 ('Redshift solutions lost early in the run', 'Parameters disagreed between seeds'). |
+| `nss_jax.py` | **The runner**: NSS with the pure-JAX likelihood. **Open caveat (2026-12-07; STATUS §3.1, PRODUCTION_PLAN R8):** the prior start keeps the positions of only the best n_live plus `--keep-discards` (default 10,000) of its 1e6 draws, so the stored draws, percentiles, z50, p(z) and ESS leave out the posterior weight of the rest (log Z is right); the JSON records that weight as `prior_start.log10_weight_fraction_dropped_discards`, which nothing checks yet. `--keep-discards 999000` keeps everything (~2.2× the time on the Mac). Prior from `--priors FILE` (default `priors/production.toml`; `--fagn-prior` and `--dust-prior` are removed); the summary JSON stores the full prior, its sha256 and the final emulator-clipped bounds, plus settings, photometry handling, a `status` (ok / timed_out / capped / nonfinite / bad_input; defaults `--max-iterations 5000`, `--max-seconds 5400`) and provenance (`provenance.py`: code commit, library versions, host, CPU, Slurm ids, catalogue and emulator checksums). Tests of the guards: `test_fit_guards.py`. **`--worker` (S2+S3, merged 2026-12-08):** the queue mode the job scripts use: takes fits one after another from a queue folder (`--queue`, `--pass-dir`, `--worker-id`, `--max-fits`, default 10), each with its own files, log, JSON, status, time guard and exit code, as the one-galaxy command line would make them (the interface is in `blanca/README.md`); the JSON also records `engine` (reused or compiled, compiles this fit), `peak_memory_mb`, `peak_memory_how` and `peak_rss_how`. Starts from the best n_live of 1e6 prior draws by default (`--n-prior-start`; 0 = standard start); see §5. Defaults since 2026-11-11 are the production setting: n_live 1000, num_delete 100, tabulated mass prior, mass integrated out (`--mass-coord marginal`, `mass_marginal.py`), 32 inner steps (130 if `--mass-coord cdf`, which refuses a prior file with the A_V cap on). The reasons: PRODUCTION_PLAN §3 (the decisions of 2026-11-09 and 2026-11-11), STATUS §2.3 and STATUS §4 ('Redshift solutions lost early in the run', 'Parameters disagreed between seeds'). `--strategy async\|blackjax` chooses the slice chains' update strategy (default async since 2026-12-08, D10; recorded in the JSON's `settings.strategy` and `engine.key`). |
 | `test_compile_once.py` | (S2+S3) The likelihoods with the photometry as an argument against the code before and numpy, across z; an engine reused for another galaxy; the prior start with the cache against without; the prior fingerprint; no compile after a worker's first galaxy; the worker end to end and its failure paths. ~10 min; needs the private MINERVA subsets. |
 | `postprocess_nss.py` | Per-galaxy postprocessing, run at the end of every fit by `nss_jax.py` (or standalone on a full `.npz`): one `<id>_<tag>_post.h5` with percentiles from the full posterior, 1,000 draws with each draw's likelihood, best fit and chi², SFH, stellar mass, SFRs, MWA, model photometry. Surviving mass uses the Chabrier table (`surviving_fraction_mist_chabrier.npz`, built by `build_survival_table.py`). Spectra are added later by `spectra_nss.py` (PRODUCTION_PLAN §3, the decision of 2026-11-13). Rebuilds the model from the prior stored with the fit; a fit made before prior files needs `--priors FILE`, checked against what its JSON recorded. Tests: `test_postprocess_nss.py`. |
 | `make_catalog_nss.py` | The one script after the fits: gathers every `_post.h5` (as files, or read in place from the shards below `--indir`, checksum-checked) into the `quant_`/`sfh_`/`chains_`/`spec_` HDF5 files and the FITS SPS catalogue (old column names, plus a column for every other free parameter of the fits; the prior file's name and sha256 in the header). |
@@ -146,11 +148,13 @@ For MINERVA galaxies, copy `minerva_uds_test9.fits` from the private folder into
 | `prior_start_check.py` | Offline diagnostic: share of the best n_live of N prior draws near a target redshift, for N = 1e3..1e7 (finds a galaxy's volume bottleneck without sampling). |
 | `analyze_prior_start.py` | Prior-start vs standard runs on the agreed criteria (found rate, logZ, median shifts, iterations/time). |
 | `test_jax_prior.py`, `test_jax_loglike.py`, `test_tabulated_mass_prior.py` | Numerics tests vs numpy, by redshift bin, `--catalog/--id/--mass-prior`. Run before trusting any change. |
-| `profile_nss.py` | Where the time goes inside the real NSS step (component doubling, lane counts, variants). Reads blackjax's per-chain `update_info`, which S5's asynchronous strategy does not return. |
-| `lockstep_strategy.py` | (S5, merged 2026-12-08, adopted by Wren 2026-12-08, not yet wired into the fitter) Update strategies for `blackjax.ns`: `lockstep_strategy` (blackjax's slice kernel copied, with per-chain counters) and `async_strategy` (asynchronous slice chains: the same algorithm and random numbers, each chain advancing as soon as it is ready), plus cost models. |
-| `lockstep_fit.py` | (S5) Runs `nss_jax.py` unchanged with a chosen strategy: `python lockstep_fit.py --strategy blackjax\|lockstep\|async -- <nss_jax args>`; writes `<id>_<tag>_counts.npz`. Today the only way to run the asynchronous strategy, until the S5 thread wires it into `nss_jax.py` / `fit_engine.py` (`fit_engine.nss_algorithm`). |
+| `profile_nss.py` | Where the time goes inside the real NSS step (component doubling, lane counts, variants). Default strategy blackjax (its reference numbers are blackjax's); `--strategy async` profiles the asynchronous strategy, whose per-chain counts come from the strategy's own recorder. |
+| `diagnose_nss.py` | Per-iteration diagnostics of a fit. Default strategy blackjax; `--strategy async` records the counts from the strategy's recorder (shrinks, expansions, accepted, insertion ranks). Trajectory checkpoints only with blackjax's strategy (the trajectories are identical). |
+| `lockstep_strategy.py` | (S5, adopted 2026-12-08; the fitter uses `async_strategy` through `fit_engine.nss_algorithm(strategy="async")`) Update strategies for `blackjax.ns`: `lockstep_strategy` (blackjax's slice kernel copied, with per-chain counters) and `async_strategy` (asynchronous slice chains: the same algorithm and random numbers, each chain advancing as soon as it is ready), plus cost models. |
+| `lockstep_fit.py` | (S5) Runs `nss_jax.py` unchanged with a chosen strategy: `python lockstep_fit.py --strategy blackjax\|lockstep\|async -- <nss_jax args>`; writes `<id>_<tag>_counts.npz`. For measurements (the per-chain counts files); it sets `nss_jax.py`'s own strategy to blackjax and injects the one asked for. Production fits use `nss_jax.py --strategy async`. |
 | `test_lockstep.py` | (S5) Identity with blackjax on toys (always) and full 26-d Gaussian and banana runs against the known answers (`--seeds N --k K`; logs `logs/test_lockstep_toys_k32.log`, `_k130.log`, plots in `logs/lockstep_toys/`). |
-| `lockstep_analyze.py`, `lockstep_compare.py` | (S5) Where the waste is, and the cost of the alternatives, from counts files; strategy A against B (same-seed agreement, seed scatter, solution weights with a fixed solution finder, R-hat, evaluations, paired one-core timing by CPU type). |
+| `lockstep_analyze.py`, `lockstep_compare.py` | (S5) Where the waste is, and the cost of the alternatives, from counts files; strategy A against B (same-seed agreement, seed scatter, solution weights with a fixed solution finder, R-hat, evaluations, paired one-core timing by CPU type). `lockstep_compare.py` also reads queue-worker shards unpacked with `tar -xf` (`--a-tag production_seed`) and compares runs from different jobs by CPU type (paired ratios only on the same CPU model). |
+| `test_lockstep_wiring.py` | (S5) The strategy inside the fitter: `nss_algorithm` against `blackjax.nss` bit for bit on toys, `run_nss_core` with both strategies, engines never reused across strategies, the `--strategy` option and that workers inherit it, refusals. ~30 s. |
 | `blanca/lockstep_layout.sbatch`, `blanca/lockstep_*.txt` | (S5) The Blanca runs: the paired speed test (job 30172392) and the 21 × 20 run with both strategies (job 30174500). |
 | `blanca/m5_refit57_tasks.txt` | (M5) The 741-fit refit (57 galaxies × 12 priors plus a second production seed; job 30174552). |
 | `blanca/s3_timing_tasks.txt`, `blanca/conv21_production_tasks.txt` | (S2+S3) The 114-galaxy timing set (jobs 30186452/30186453) and the 21 galaxies × 20 seeds with the production prior (jobs 30186454/30186455). |
@@ -347,9 +351,9 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   2026-12-08, 21 × 20 with spectra, job 30186455, EPYC 9354): a fit 1.48 GB median, 1.77 max
   (1.68 max with one catalogue per job; the 1.77 is a worker that built a second engine for
   COSMOS), spectra up to 3.09 GB, job peak 30.1 and 31.9 GB of the 40; 40 GB stays.
-- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Running on
-  Blanca since 2026-12-08: the restart test on the merged code (~1.75–2 h, 5 cores on CASA's own
-  node), ported to queue workers by the restart-test thread (STATUS §3.3).
+- Runs may use up to the 2,000 preemptable cores at once (Wren, 2026-12-07). Submitted on
+  Blanca on 2026-12-08: the R8 refit (job 30192167) and R9's seed-repeat run, both from the
+  R8 thread's code folder (STATUS §3.1, §3.2).
 
 ## 9. Pitfalls already hit (don't rediscover)
 
@@ -361,8 +365,8 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   time - hence the tabulated prior. "Fixes" that kept the mass function (two-point gather,
   tables + two-point) were *slower* on one x86 core.
 - blackjax vmaps its slice while-loops over `num_delete` chains in lockstep: only ~35% of
-  likelihood lanes are needed by any chain. Measured and addressed by S5 (merged and adopted
-  2026-12-08, not yet wired into the fitter): `lockstep_fit.py --strategy async` gives the same fits with 2.63× fewer
+  likelihood lanes are needed by any chain. Measured and addressed by S5 (2026-12-08): the fitter's default,
+  `nss_jax.py --strategy async`, gives the same fits with 2.63× fewer
   evaluations. Drawing several candidates per slice step instead was costed in S5 and
   dropped: it would compute 4–9× more.
 - **Stored draws can leave out part of the posterior** (found 2026-12-07; fix chosen 2026-12-08,

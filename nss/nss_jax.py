@@ -149,6 +149,7 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
 
 def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                 max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
+                strategy="blackjax",     # fit_engine.STRATEGIES (engine key); the CLI default is async
                 keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None,
                 engines=None, phot=None):
     """dust_cap: None (default) = the A_V cap of the prior the model was built from
@@ -170,6 +171,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
     engines = ENGINES if engines is None else engines
     c0 = COMPILES.snapshot()
     eng, how = engines.get(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
+                           strategy=strategy,
                            dust_cap=dust_cap)
     eng_compile0 = eng.compile_s
     phot = phot_args(model) if phot is None else phot
@@ -191,6 +193,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
         "key": {"bands": len(eng.key[0]), "prior_sha256": eng.key[1], "emulator_md5": eng.key[2],
                 "mass_coord": eng.key[3], "mass_prior": eng.key[4], "n_live": eng.key[5],
                 "num_delete": eng.key[6], "num_inner_steps": eng.key[7],
+                "strategy": eng.key[10],
                 "prior_batch": eng.key[8], "emu_dtype": eng.key[9]},
         "prior_fingerprint": eng.fingerprint,
         "build_s": eng.build_s if how != "reused" else 0.0,
@@ -213,12 +216,13 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
 class _PlainSampler:
     """run_nss_core's functions of u, compiled for this call (no photometry argument)."""
 
-    def __init__(self, loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x):
+    def __init__(self, loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x,
+                 strategy="blackjax"):
         self.loglike_u = loglike_u
         self.d, self.d_u = d, d_u
         self.other = to_x is not None
         self._to_x = to_x
-        self.algo = nss_algorithm(logprior, loglike, num_inner_steps, num_delete)
+        self.algo = nss_algorithm(logprior, loglike, num_inner_steps, num_delete, strategy=strategy)
         self.cache_info = {"cache": "off"}
 
     def prior_evaluator(self, k0, n_total, batch):
@@ -242,6 +246,7 @@ class _PlainSampler:
 
 def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                  max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
+                 strategy="blackjax",    # update strategy: fit_engine.STRATEGIES
                  keep_discards=10000, logprior=None, d_u=None, loglike_u=None, to_x=None,
                  max_iterations=None):
     """NSS on the unit cube for a single-row log-likelihood u -> log L (pure JAX).
@@ -264,7 +269,8 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
         logprior = cube_logprior
     d_u = d if d_u is None else d_u
     loglike_u = loglike if loglike_u is None else loglike_u
-    sampler = _PlainSampler(loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x)
+    sampler = _PlainSampler(loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x,
+                            strategy=strategy)
     return _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
                     prior_batch, keep_discards, max_iterations)
 
@@ -403,6 +409,12 @@ def build_parser():
     # defaults = the production setting validated on Blanca (STATUS.md §2.1)
     p.add_argument("--n-live", type=int, default=1000)
     p.add_argument("--num-delete", type=int, default=100)
+    p.add_argument("--strategy", choices=list(fit_engine.STRATEGIES), default="async",
+                   help="the slice chains' update strategy. async (default, plan S5): the same "
+                        "slice algorithm and random numbers as blackjax, chains not waiting for "
+                        "each other, about 2.5x fewer likelihood evaluations, about 2x faster "
+                        "whole fits with compile-once (Blanca, 2026-12-08). blackjax: blackjax's "
+                        "own (chains in lockstep), identical results")
     p.add_argument("--num-inner-steps", type=int, default=None,
                    help="slice steps per new point. Default 32 with --mass-coord marginal "
                         "(chosen 2026-11-11 from 20-seed Blanca tests at 16-78 on 21 galaxies), "
@@ -555,6 +567,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
         raise SystemExit("--mass-coord marginal needs --mass-prior tabulated")
     res = run_nss_jax(model, args.n_live, args.num_delete, args.num_inner_steps, args.seed,
                       args.termination, args.max_seconds, n_prior_start=args.n_prior_start,
+                      strategy=args.strategy,
                       keep_discards=args.keep_discards, mass_coord=args.mass_coord,
                       max_iterations=args.max_iterations, engines=engines)
     summary, theta = summarise(model, res, phot, args, args.tag)
@@ -565,6 +578,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     summary = {"status": status, **summary}
     summary["settings"]["n_prior_start"] = args.n_prior_start
     summary["settings"]["max_iterations"] = args.max_iterations
+    summary["settings"]["strategy"] = args.strategy
     summary["settings"]["max_seconds"] = args.max_seconds
     if "prior_start" in res:
         summary["prior_start"] = res["prior_start"]

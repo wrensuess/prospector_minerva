@@ -12,7 +12,8 @@ one Engine per process holds the compiled functions:
 
 What the engine is keyed on (EngineRegistry.get): the band list, the resolved prior's sha256,
 the emulator's md5, the mass coordinate and mass-prior method, the sampler settings (n_live,
-num_delete, num_inner_steps, prior batch) and the network dtype. Before an engine is reused for
+num_delete, num_inner_steps, prior batch), the network dtype and the update strategy
+(nss_algorithm: "blackjax" or "async"). Before an engine is reused for
 a galaxy, a fingerprint of that galaxy's prior side must equal the engine's (prior_fingerprint:
 every array and number of the built FitModel that the JAX prior transform, JaxLogLike and
 MassMarginal read, i.e. everything but the photometry, plus the emulator's md5, bands and
@@ -83,11 +84,59 @@ BACKEND_COMPILE_EVENT = "/jax/core/compile/backend_compile_duration"
 
 
 # ------------------------------------------------------------------ the sampler
-def nss_algorithm(logprior_fn, loglikelihood_fn, num_inner_steps, num_delete):
+#: update strategies of nss_algorithm: "blackjax" = blackjax's own (update_with_mcmc_take_last,
+#: its slice chains in lockstep); "async" = lockstep_strategy.async_strategy, the same slice
+#: algorithm with the same random numbers, each chain moving on by itself (PRODUCTION_PLAN S5)
+STRATEGIES = ("blackjax", "async")
+
+
+def _blackjax_nss_default(name):
+    """A default of blackjax.nss's own signature (blackjax.ns.nss.as_top_level_api: max_steps
+    10, max_shrinkage 100 in 1.7.1), read so the async strategy's caps cannot drift from what
+    blackjax's kernel uses."""
+    import inspect
+    from blackjax.ns import nss as _bj_nss
+    return inspect.signature(_bj_nss.as_top_level_api).parameters[name].default
+
+
+def async_levels(num_delete):
+    """Batch widths of the async strategy: num_delete, then halves and quarters (100 -> (100, 50,
+    25)), dropping widths that are zero or not smaller than the one before."""
+    out = []
+    for w in (int(num_delete), int(num_delete) // 2, int(num_delete) // 4):
+        if w >= 1 and (not out or w < out[-1]):
+            out.append(w)
+    return tuple(out)
+
+
+def nss_algorithm(logprior_fn, loglikelihood_fn, num_inner_steps, num_delete,
+                  strategy="blackjax", recorder=None):
     """The NSS algorithm of every fit (blackjax.nss). The one place it is built: nss_jax's
-    run_nss_core and the Engine below both call this."""
+    run_nss_core and the Engine below both call this.
+
+    strategy "blackjax" (default): blackjax.nss exactly as before. "async":
+    lockstep_strategy.async_strategy (levels async_levels(num_delete), blackjax.nss's own
+    caps on stepping out and shrinking) as blackjax.nss's update_strategy; the same new points
+    as blackjax, with fewer likelihood evaluations. recorder (async only): called once per
+    iteration with each chain's counts (lockstep_strategy's info: n_left, n_right, n_shrink,
+    accepted, insertion_rank, insertion_nsurv, passes, widths); blackjax has no recorder (its
+    counts are in the step's update_info)."""
+    if strategy not in STRATEGIES:
+        raise ValueError(f"unknown update strategy {strategy!r}; one of {STRATEGIES}")
+    if strategy == "blackjax":
+        if recorder is not None:
+            raise ValueError("a recorder needs strategy \"async\": blackjax's own strategy "
+                             "reports its counts in the step's update_info")
+        return blackjax.nss(logprior_fn=logprior_fn, loglikelihood_fn=loglikelihood_fn,
+                            num_inner_steps=num_inner_steps, num_delete=num_delete)
+    from lockstep_strategy import async_strategy
+    st = async_strategy(logprior_fn, loglikelihood_fn,
+                        max_expansions=_blackjax_nss_default("max_steps"),
+                        max_shrinkage=_blackjax_nss_default("max_shrinkage"),
+                        levels=async_levels(num_delete), recorder=recorder)
     return blackjax.nss(logprior_fn=logprior_fn, loglikelihood_fn=loglikelihood_fn,
-                        num_inner_steps=num_inner_steps, num_delete=num_delete)
+                        num_inner_steps=num_inner_steps, num_delete=num_delete,
+                        update_strategy=st)
 
 
 def cube_logprior(u):
@@ -325,12 +374,15 @@ def z_per_galaxy(model):
     return src is not None and getattr(src, "z_kind", None) == "catalog"
 
 
-def engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch, emu_dtype=None):
-    """What an engine is looked up by (the fingerprint must match too)."""
+def engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch, emu_dtype=None,
+               strategy="blackjax"):
+    """What an engine is looked up by (the fingerprint must match too). The update strategy is
+    the last element (key[10]), so an engine is never reused across strategies."""
     return (tuple(model.bands), getattr(model, "nss_prior_sha256", None), model.emu.md5,
             mass_coord, "tabulated" if hasattr(model.mprior, "cum_table") else "exact",
             int(n_live), int(num_delete), int(num_inner_steps), int(prior_batch),
-            emu_dtype or os.environ.get("NSS_EMU_DTYPE") or "float64")
+            emu_dtype or os.environ.get("NSS_EMU_DTYPE") or "float64",
+            str(strategy))
 
 
 # ------------------------------------------------------------------ the engine
@@ -338,8 +390,11 @@ class Engine:
     """The compiled functions of one (band list, prior, settings), each taking PhotArgs."""
 
     def __init__(self, model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
-                 dust_cap=None, key=None, fingerprint=None):
+                 dust_cap=None, key=None, fingerprint=None, strategy="blackjax"):
         check_threefry_partitionable()
+        if strategy not in STRATEGIES:
+            raise ValueError(f"unknown update strategy {strategy!r}; one of {STRATEGIES}")
+        self.strategy = strategy
         t0 = time.time()
         c0 = COMPILES.snapshot()
         self.key, self.fingerprint = key, fingerprint
@@ -385,7 +440,7 @@ class Engine:
 
     def _algo(self, phot):
         return nss_algorithm(self._logprior, partial(self._loglike_p, phot=phot),
-                             self.num_inner_steps, self.num_delete)
+                             self.num_inner_steps, self.num_delete, strategy=self.strategy)
 
     def init(self, live0, phot):
         f = self._compiled("init", lambda: lambda lv, ph: self._algo(ph).init(lv), live0, phot)
@@ -588,9 +643,13 @@ class EngineRegistry:
         self.n_built = 0
 
     def get(self, model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
-            dust_cap=None):
-        """-> (engine, how): how is "reused", "new" or "new (prior fingerprint differs ...)"."""
-        key = engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch)
+            dust_cap=None, strategy="blackjax"):
+        """-> (engine, how): how is "reused", "new" or "new (prior fingerprint differs ...)".
+        strategy: nss_algorithm's update strategy (part of the key: never reused across)."""
+        if strategy not in STRATEGIES:             # before any engine is dropped
+            raise ValueError(f"unknown update strategy {strategy!r}; one of {STRATEGIES}")
+        key = engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
+                         strategy=strategy)
         fp = prior_fingerprint(model, mass_coord, dust_cap)
         k = (key, fp)
         if k in self._d:
@@ -602,7 +661,7 @@ class EngineRegistry:
         while len(self._d) >= self.max_engines:    # drop the old engine (and its cache) first
             self._drop_oldest()
         eng = Engine(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
-                     dust_cap=dust_cap, key=key, fingerprint=fp)
+                     dust_cap=dust_cap, key=key, fingerprint=fp, strategy=strategy)
         self._d[k] = eng
         self.n_built += 1
         return eng, how
