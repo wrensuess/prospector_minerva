@@ -1,6 +1,6 @@
 # NSS fitter: current status
 
-**As of 2026-12-08.** The current state of the NSS fitter (blackjax nested slice sampling with
+**As of 2026-12-09.** The current state of the NSS fitter (blackjax nested slice sampling with
 the E-FSPS emulator, branch `nss-efsps`, folder `nss/`). The other path, dynesty + Parrot on
 branch `speedup-dynesty`, is not covered here. What is left to do, in what order, and every
 decision with its date: [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md). Setup, code map and
@@ -23,13 +23,15 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   (`b37064f`; §2.1, §2.2). Then the restart test on queue workers (`62fffcb`; §2.5, §4) and
   the code of the seed-noise study (`89b825f`; §3.2). On 2026-12-09: the two fixes to the
   stored draws (`0477777`; §4), then the code of the seed-noise study's second round
-  (`0fe2101`; §3.2). Each was tested on Blanca and committed on its own branch first.
-- **Being worked on:** the stage-2 and stage-3 photo-z refits, ready to run on the merged
-  code (M5 thread). Narrow solutions missed in some seeds (R11 thread; §3.4). Details in
-  §3.
+  (`0fe2101`; §3.2); each of these was tested on Blanca and committed on its own branch first.
+  Then the study of narrow solutions that some seeds miss (`bbba4d7`; §3.4), Mac fits only.
+- **Being worked on:** the stage-2 and stage-3 photo-z refits, running on Blanca since
+  2026-12-09 (M5 thread; §3.5). The weighted-sample store and re-weighting tool (P1 thread;
+  §3.9). Details in §3.
 - **Open:** photo-z still trails eazy (10.3% outliers against 6.7%); the split between two
   redshift solutions moves from seed to seed by more than any quoted error (§3.2); a narrow
-  solution is found by only some seeds in a few galaxies (§3.4); NSS reads high at z ≥ 9; the
+  solution is found by only some seeds in a few galaxies, with no sign of it in a single fit
+  and no fix for now (§3.4); NSS reads high at z ≥ 9; the
   emulator is being retrained by Joel; BB-only and MIRI band sets and a random sample are not
   yet validated; the production products and the run driver are not built; the code is not yet
   organised by role (§3.3). All in §3.
@@ -284,7 +286,7 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   galaxies (R4, R5).
 
 ### 3.3 The code is not organised by role
-- **What:** `nss/` mixes the fitter (22 of its 74 Python files) with tests, studies, builders
+- **What:** `nss/` mixes the fitter (22 of its 78 Python files) with tests, studies, builders
   and data, so a new user cannot see what production needs. Three committed files hold paths
   to folders on Wren's Mac (`make_csv.py`, `blanca/make_benchmark_sample.py`,
   `blanca/README.md`), and `blanca/m5_refit57_tasks.txt` has no builder.
@@ -293,21 +295,37 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
 
 ### 3.4 A narrow solution is found by only some seeds
 - **What:** in a few galaxies a narrow redshift solution is found by some seeds and not by
-  others. The seeds that find it report a log Z higher by 1.4–3.3 nats, so the others miss
-  real posterior mass: their p(z) and log Z are wrong, and nothing in a single fit shows it.
-  More live points do not fix it.
-- **Evidence** (seed repeats of §3.2; the coordinator's scan, private
-  `seed_noise/coordinator_check_round2/`):
-  - COSMOS 2187194 (z_spec 9.29): a solution at z 3.4 in 2 of 10 seeds at 1,000 live points
-    and 5 of 10 at 2,000. The best fits put about 94% of the evidence there, so the usual fit
-    is right only because it misses the solution the model prefers.
-  - EGS 3428557 (z_spec 8.80): a peak at z 9.6 in 6 of 10 seeds, log Z 3.3 nats higher. Here
-    the missed solution is the right one.
-  - COSMOS 2182782 (z_spec 5.85): weaker, a z 0.54 solution with a 2.2-nat gap.
-  - 3 of 127 galaxies, in a sample picked for two solutions: not a catalogue rate.
-- **Owner:** the R11 thread (started 2026-12-09). **Next:** why the solution is lost (the
-  start keeps the best 1,000 of 10⁶ prior draws), how to tell from one fit, how common, and
-  the cheapest robust fix. Plan R11.
+  others. New live points are copies of survivors in the same solution, so a solution held by
+  a handful of live points can lose them all and is then gone. That happens at the hand-over
+  from the prior start, or in the middle of the run. Nothing in a single fit shows it; only
+  another seed does, by a best log L higher by more than about 2 nats.
+- **Evidence** (R11 thread: Mac reruns that reproduce the Blanca fits, with the live points
+  followed at every iteration; headline numbers rechecked by the coordinator; private
+  `results/r11_missed_solutions/REPORT.md`):
+  - COSMOS 2187194 (z_spec 9.29): its z 3.4 solution gets 0–3 of the 1,000 live points at the
+    start. Found in 2 of 10 seeds; in 5 of 10 at 2,000 live points (2.1× the time); in 8 of 10
+    with a start of 10⁷ prior draws (about 3.3× the time, peak memory 0.8 → 3.5 GB per fit).
+  - EGS 3428557 (z_spec 8.80): 73–100 live points start near its z 9.58 peak and all die
+    mid-run in 4 of 10 seeds. Found in 9 of 10 at 2,000 live points; 64 slice steps do not
+    help (6 of 10).
+  - 4 of the 127 seed-repeat galaxies show it, in about 2% of their fits: these two, EGS
+    3285197 (a z 2.49 solution in 2 of 10 seeds) and COSMOS 2182782 (which may be plain seed
+    noise). Over 10 seeds the best log L differs by a median of 0.47 nats; only 3428557
+    (17.7), 2187194 (10.0) and 3285197 (4.3) exceed 3. The sample was picked for two
+    solutions, so this is not a catalogue rate; that needs a second seed on a random sample.
+  - Finding the solution does not help the photo-z. It makes 2187194 and 2182782 outliers (a
+    dusty log M 8.9 galaxy at z 3.4; a z 0.77 dwarf with an AGN), each with higher evidence
+    than the right redshift. That is a prior question (§3.5).
+- **Decided by Wren (2026-12-09):** no fix for now: no sampler change and no larger start.
+- **Owner:** none; R11 is finished (`bbba4d7`). **Next:** the M5 thread reports these
+  galaxies under each stage-2 prior (2182782 is in none of its lists); the product
+  documentation says that a single fit can miss a narrow solution (plan P6). Only if missed
+  solutions turn up often, two untested options:
+  - after each fit, a short optimisation from the best prior-start draws of each redshift
+    group the fit dropped, and a refit when one beats the fit's best log L by about 2 nats (a
+    few per cent of a fit; how often it flags a normal galaxy is not known);
+  - if bright two-solution galaxies are refitted with three pooled seeds (§3.2), a flag on
+    pools whose seeds differ by more than 2 nats in best log L.
 
 ### 3.5 Photo-z gap to eazy, and the stage-2 refits
 - **What:** NSS trails eazy (§2.4). Re-weighting finds levers (mass prior, zero points, MIRI,
@@ -344,10 +362,11 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   about 1.4k–1.8k core-hours. Stage 3: about 0.5k–0.6k. Together 32,670 fits, about 2.2k
   core-hours and 2.5–4.5 days of wall time on the cores Z1 had; time waiting in the queue does
   not shrink. Not measured; stage 3's faint galaxies may cost less.
-- **Owner:** the M5 thread. **Next:** run stage 2 on the merged code (both stored-draw fixes,
-  asynchronous chains); the task lists, prior files and subset catalogues are ready. Wren
-  starts it on Blanca, with stage 3 in the same submission (Wren, 2026-12-08). Then the
-  damping-wing refits and the effect on mass posteriors. Plan Z3, Z4, M4.
+- **Owner:** the M5 thread. **Next:** Wren submitted the runs on Blanca on 2026-12-09 (stage
+  2 job 30199982, stage 3 job 30199983), with 4,069 top-hat fits that include MIRI (job
+  30200034, her request). The task lists are on the thread's branch, not yet merged. Then the
+  analysis, with the galaxies of §3.4 by name; the damping-wing refits and the effect on mass
+  posteriors. Plan Z3, Z4, M4.
 
 ### 3.6 NSS reads high at z ≥ 9
 - **What:** the emulator's training spectra use Madau (1995) IGM only, with no Lyα damping wing.
@@ -388,7 +407,8 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   UDS and COSMOS and rebuilds everything (plan O1, O2, P5).
 - Not built: the copy of finished shards to `/pl/active/suess-minerva/`, the space check
   before submit; not known whether `/pl/active` is visible inside a job (plan O3, O9).
-- Owner: none yet (steps 4–5).
+- Owner: P1, the P1 thread (started 2026-12-09; design approved by Wren). The rest: none yet
+  (steps 4–5).
 
 ### 3.10 Slow CPU types
 - The Gold 6230 ran 1.98× the EPYC 9354 at full node load, against 1.36× with 8 fits per node;

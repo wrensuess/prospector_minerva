@@ -43,11 +43,11 @@ own node) and, with asynchronous chains, on the Mac. The one-fit-per-process ver
 for reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not
 pushed). Also merged: the code of the seed-noise study (`89b825f`; STATUS §3.2) and of its
 second round at 2,000 live points (`0fe2101`, 2026-12-09); both runs are analysed. Next:
-the M5 thread runs the stage-2 refits
-with the five priors Wren chose, on the galaxy set she approved, with the random photometric
-sample (stage 3) in the same submission (STATUS §3.5), on the merged code; the seed-noise
-columns Wren chose (STATUS §3.2) are built with the collected products (plan P4);
-narrow solutions missed in some seeds get their own thread (STATUS §3.4, plan R11);
+the stage-2 refits with the five priors Wren chose and the random photometric sample (stage 3)
+were submitted on Blanca on 2026-12-09 and are analysed by the M5 thread (STATUS §3.5); the
+seed-noise columns Wren chose (STATUS §3.2) are built with the collected products (plan P4);
+the study of narrow solutions missed in some seeds is finished and merged (`bbba4d7`), with
+no fix for now (STATUS §3.4); the weighted-sample store has its own thread (plan P1);
 then the order of work in PRODUCTION_PLAN §6. New code follows the rules of
 PRODUCTION_PLAN §4.7 until the code is re-organised (O11).
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
@@ -167,6 +167,8 @@ a test, a validation study, a one-off builder or a run input; a new file's row s
 | `analyze_seed_noise_rounds.py`, `test_analyze_seed_noise_rounds.py` | (R9; validation study and its test) Two seed-repeat rounds of the same galaxies compared in common redshift solutions: per-galaxy spread of the solution weights, flips, log Z error ratio and cost per fit, for single seeds of each round and for pools of round-one seeds; four plots. The test takes ~1 s. |
 | `blanca/make_seed_noise_sample.py`, `blanca/seed_noise_tasks.txt` | (R9) Builds the 127-galaxy spec-z sample from Z1 (two-solution galaxies spread over redshift, S/N and weight; named galaxies; controls) and its task list of 1,270 fits, which ran as job 30192265. |
 | `blanca/make_seed_noise_round2_tasks.py`, `blanca/seed_noise_nlive2000_tasks.txt` | (R9; builder and run input) The second round: the 27 two-solution galaxies with total S/N ≥ 50, picked from round one's per-galaxy table (private, given by argument), × 10 seeds = 270 fits. The 2,000 live points are not in the task list; they are given at submission (`EXTRA="--no-full-npz --n-live 2000"`). Ran as job 30194011. |
+| `r11_missed_solutions.py`, `test_r11_missed_solutions.py` | (R11, validation study) Where a fit's live points sit in redshift. `census` redoes a fit's prior start exactly and keeps the best draws; `track` runs a normal fit while recording every iteration's live and deleted points (the fit itself is unchanged, which the test checks); `summary` counts the live points in a redshift window and plots them. Outputs for MINERVA galaxies go outside the repo. |
+| `r11_fix_prototypes.py`, `test_r11_fix_prototypes.py` | (R11, validation study) Candidate fixes for a narrow mode that some seeds lose, on the toys of `test_prior_start.py`: a larger prior start, more live points only at the start, protecting groups of live points that have separated; compared with more live points and pooled seeds by how often the mode is lost and by cost. None is adopted (STATUS §3.4). |
 | `test_nss_jax.py` | (R8, R10; test) The stored draws: toys with known posteriors for both fixes, positions rebuilt from the seed, identical sampling with and without the resample, the `exact` guard. ~2–3 min on the Mac. |
 | `blanca/make_r8_refit_tasks.py`, `blanca/r8_refit_tasks.txt` | (R8; builder and run input) The 1,223 Z1 fits with more than 1% of the posterior in the prior start, built from the Z1 task list and fit results given as arguments; ran as job 30192167. |
 | `blanca/chaos_monkey.sh`, `blanca/chaos_stages.py`, `blanca/check_restart_test.py`, `blanca/restart_test_tasks.txt` | (O5) The restart test with injected failures, on queue workers: `chaos_stages.py` holds the stages that act on the workers, the shard and the node's files (a worker is frozen as it claims a fit, then let go, killed or left hung); `check_restart_test.py` judges the run and fails if a stage could not act. Blanca: `CHAOS=1` with `--ntasks=5` and 20 task lines, ~1.6 h on CASA's own node (`blanca/README.md`). |
@@ -412,8 +414,10 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   between seeds against a quoted 0.08, and the correct solution's share 0.47–0.70; STATUS §3.2),
   so judge per-galaxy differences against seed repeats, not one fit.
 - **A fit can miss a narrow solution** (STATUS §3.4): COSMOS 2187194 and EGS 3428557 have one
-  that only some seeds find, with log Z 1.4–3.3 nats higher where found. A log Z that differs
-  between seeds by more than a nat is the sign; more live points do not cure it.
+  that only some seeds find. A single fit shows no sign of it. Between seeds the sign is a best
+  log L that differs by more than about 2 nats; log Z need not differ. 2,000 live points or a
+  ten times larger start help only in part, at 2.1–3.3× the time. Wren decided no fix for now
+  (2026-12-09).
 - Running full NSS in every z window costs ~1 full fit per window (rejected approach).
 - macOS deletes old files in `/private/tmp`: never keep environments or results there.
 - `EXTRA` in `tasklist_layout.sbatch` replaces the default `--no-full-npz`, so a MIRI run needs
