@@ -14,13 +14,25 @@ The bookkeeping is split in two:
   contour is the last deleted point, the (n_live+1)-th best of N, so the volume left is
   X_h ~ Beta(n_live + 1, N - n_live), sampled exactly per Monte Carlo draw. The discards'
   own evidence uses the expected volumes.
+- posterior weights: each sample's weight is the mean of its Monte Carlo weights (its
+  likelihood times its expected volume element), in both phases.
 - NSS phase: a standard run inside the constrained prior L > L* (its live points are iid
   uniform there). blackjax's weights for it are relative to that volume, and are scaled
   by X_h.
 Termination uses the NSS-phase evidence alone, which is stricter than the total
 (the total also includes the discard phase).
-Only the best `keep_discards` discarded points keep their positions; the summary records
-the posterior weight of the rest, which must be negligible.
+Only the best `keep_discards` discarded points keep their positions; the rest (the "dropped"
+discards, ~989,000 at the defaults) enter logZ but have no stored position. Their posterior
+weight (each ~ L / N, so the lowest-likelihood discards) is not always negligible: when the
+posterior is broad (e.g. a lower-peak second redshift solution with a large prior volume) they
+can hold a large share. With --resample-dropped M (default 10000) they are represented by M
+draws from them with probability proportional to weight (systematic resampling with its own
+random stream, positions regenerated from the prior start's keys), each carrying 1/M of their
+weight, so the stored posterior is complete; the live set, every NSS iteration and logZ are the
+same as with M = 0. The summary records the dropped share (prior_start.
+log10_weight_fraction_dropped_discards) and the share missing from the stored posterior
+(weight_fraction_unrepresented: 0 when resampled, the dropped share with M = 0, then warned
+about in the log above 1%).
 
 Compile once per process (fit_engine.py): the photometry is an argument of every compiled
 function, and an engine per (band list, prior, settings) holds them, so a process fitting many
@@ -87,12 +99,66 @@ def _log1mexp(x):
     return np.where(x > -0.693, np.log(-np.expm1(x)), np.log1p(-np.exp(x)))
 
 
+#: default of --resample-dropped: posterior points drawn from the dropped discards by weight
+RESAMPLE_DROPPED = 10000
+#: folded into the prior start's key data to seed the resampling's own numpy stream (no jax key
+#: is split or folded for it, so the live set, the NSS run and logZ do not depend on it)
+_RESAMPLE_STREAM = 0x5D0B
+
+
+def _regenerate_rows(key, idx, batch, d):
+    """The prior draws with these original indices (prior_start's numbering: batch b = idx //
+    batch, row idx % batch), regenerated exactly as prior_start's loop drew them:
+    uniform(fold_in(key, b), (batch, d)) per batch, then those rows. -> (len(idx), d)."""
+    idx = np.asarray(idx, np.int64)
+    out = np.empty((idx.size, d))
+    bs = idx // batch
+    for b in np.unique(bs):
+        sel = np.flatnonzero(bs == b)
+        u = np.asarray(jax.random.uniform(jax.random.fold_in(key, int(b)), (batch, d),
+                                          dtype=jnp.float64))
+        out[sel] = u[idx[sel] - b * batch]
+    return out
+
+
+def _resample_dropped(key, order_dropped, logw_dropped_each, logw_dropped, n_res, batch, d):
+    """Represent the dropped discards (original indices order_dropped, log weights
+    logw_dropped_each, total logw_dropped) in the posterior. If there are no more of them than
+    n_res: all of them, each with its own weight ("all"). Otherwise n_res systematic draws with
+    probability proportional to weight (duplicates allowed), each carrying logw_dropped -
+    log(n_res) ("resampled"). The resampling's random offset comes from its own numpy stream,
+    seeded from the key's data and _RESAMPLE_STREAM (the key itself is not used up).
+    -> (u, index into the dropped set, log w, how)."""
+    n_drop = order_dropped.size
+    if n_drop <= n_res:
+        pick = np.flatnonzero(np.isfinite(logw_dropped_each))    # zero weight: left out
+        lw, how = logw_dropped_each[pick], "all"
+    else:
+        p = np.exp(logw_dropped_each - logw_dropped)          # sums to 1 (up to rounding)
+        cdf = np.cumsum(p)
+        cdf /= cdf[-1]
+        kd = (jax.random.key_data(key) if jnp.issubdtype(key.dtype, jax.dtypes.prng_key)
+              else key)
+        rng = np.random.default_rng([int(v) for v in np.asarray(kd, np.uint32).ravel()]
+                                    + [_RESAMPLE_STREAM])
+        pos = (rng.uniform() + np.arange(n_res)) / n_res
+        pick = np.minimum(np.searchsorted(cdf, pos, side="right"), n_drop - 1)
+        lw, how = np.full(n_res, logw_dropped - np.log(n_res)), "resampled"
+    u = _regenerate_rows(key, order_dropped[pick], batch, d)
+    return u, pick, lw, how
+
+
 def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discards=10000,
-                batch_eval=None):
+                batch_eval=None, resample_dropped=0):
     """Evaluate n_total prior draws; return the best n_live as the first live set, plus
     the bookkeeping of the n_total - n_live points deleted without replacement.
     Batch b is u = uniform(fold_in(key, b), (batch, d)), ranked by loglike_batch(u), or by
-    batch_eval(b, u) if given (fit_engine: the batch index finds cached network outputs)."""
+    batch_eval(b, u) if given (fit_engine: the batch index finds cached network outputs).
+    The best keep_discards discards keep their positions (kept_u, kept_l, kept_logw: by L,
+    descending). resample_dropped = M > 0 also represents the rest (the "dropped" discards):
+    res_u, res_l, res_logw are M draws from them by weight, each with weight logw_dropped -
+    log M, or all of them with their own weights if there are no more than M (_resample_dropped);
+    their positions are regenerated from the key. M = 0: none (res_* empty), as before."""
     n_batches = -(-n_total // batch)
     all_l = np.empty(n_total)
     m_keep = n_live + keep_discards
@@ -118,7 +184,15 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
     # blackjax's integrator. Done in chunks to keep memory at ~one copy of the N values.
     n_disc = n_total - n_live
     n_kept = min(keep_discards, n_disc)
-    all_l.sort()                                          # ascending = deletion order
+    cut = n_disc - n_kept                                 # first index whose position is kept
+    resample = resample_dropped > 0 and cut > 0
+    if resample:
+        # the same ascending values, plus each one's original index (to regenerate its draw)
+        order = np.argsort(all_l)
+        all_l = all_l[order]
+        drop_logw = np.empty(cut)                         # log weight of each dropped discard
+    else:
+        all_l.sort()                                      # ascending = deletion order
     logz_disc = logw_dropped = -np.inf
     kept_logw_asc = np.empty(n_kept)
     logx_prev, chunk = 0.0, 1_000_000
@@ -130,9 +204,10 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
         logw = all_l[a:b] + prev + _log1mexp(-1.0 / n_i)
         logw = np.where(np.isfinite(logw), logw, -np.inf)
         logz_disc = np.logaddexp(logz_disc, np.logaddexp.reduce(logw))
-        cut = n_disc - n_kept                             # first index whose position is kept
         if a < cut:
             logw_dropped = np.logaddexp(logw_dropped, np.logaddexp.reduce(logw[:max(cut - a, 0)]))
+            if resample:
+                drop_logw[a:min(b, cut)] = logw[:min(b, cut) - a]
         if b > cut:
             lo = max(cut, a)
             kept_logw_asc[lo - cut:b - cut] = logw[lo - a:]
@@ -140,18 +215,28 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
     logx_end = logx_prev
     kept_l = buf_l[n_live:n_live + n_kept]                # descending = last deletions first
     kept_logw = kept_logw_asc[::-1].copy()
+    res_u, res_l, res_logw, res_how, resample_s = np.empty((0, d)), np.empty(0), np.empty(0), \
+        "none", 0.0
+    if resample and np.isfinite(logw_dropped):
+        t1 = time.time()
+        res_u, pick, res_logw, res_how = _resample_dropped(
+            key, order[:cut], drop_logw, logw_dropped, int(resample_dropped), batch, d)
+        res_l = all_l[pick]                               # all_l is in the sorted order here
+        resample_s = time.time() - t1
     return dict(live_u=buf_u[:n_live], threshold=float(buf_l[n_live - 1]),
                 kept_u=buf_u[n_live:n_live + n_kept], kept_l=kept_l, kept_logw=kept_logw,
                 logz_disc=float(logz_disc), logw_dropped=float(logw_dropped),
                 logx_expected=float(logx_end), eval_s=eval_s,
-                n_total=n_total, n_live=n_live)
+                n_total=n_total, n_live=n_live, n_dropped=int(cut),
+                res_u=res_u, res_l=res_l, res_logw=res_logw, res_how=res_how,
+                resample_s=resample_s)
 
 
 def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                 max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
                 strategy="blackjax",     # fit_engine.STRATEGIES (engine key); the CLI default is async
                 keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None,
-                engines=None, phot=None):
+                engines=None, phot=None, resample_dropped=RESAMPLE_DROPPED):
     """dust_cap: None (default) = the A_V cap of the prior the model was built from
     (model.nss_prior_config, the prior file's av_cap); "none" = no cap; a dict (dust2 units)
     replaces it (mass_marginal.model_dust_cap). The cap lives in the mass integral, so
@@ -177,7 +262,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
     phot = phot_args(model) if phot is None else phot
     sampler = eng.sampler(phot)
     res = _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
-                   prior_batch, keep_discards, max_iterations)
+                   prior_batch, keep_discards, max_iterations, resample_dropped)
     res["emu_dtype"] = eng.emu_dtype
     if mass_coord == "marginal":
         res["mass_marginal"] = eng.mm
@@ -248,7 +333,7 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
                  max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
                  strategy="blackjax",    # update strategy: fit_engine.STRATEGIES
                  keep_discards=10000, logprior=None, d_u=None, loglike_u=None, to_x=None,
-                 max_iterations=None):
+                 max_iterations=None, resample_dropped=RESAMPLE_DROPPED):
     """NSS on the unit cube for a single-row log-likelihood u -> log L (pure JAX).
 
     Stops when log Z_live - log Z < termination (status "ok"), or, earlier, when that
@@ -272,13 +357,18 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
     sampler = _PlainSampler(loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x,
                             strategy=strategy)
     return _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
-                    prior_batch, keep_discards, max_iterations)
+                    prior_batch, keep_discards, max_iterations, resample_dropped)
 
 
 def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_every=50,
-             n_prior_start=None, prior_batch=20000, keep_discards=10000, max_iterations=None):
+             n_prior_start=None, prior_batch=20000, keep_discards=10000, max_iterations=None,
+             resample_dropped=RESAMPLE_DROPPED):
     """The NSS run of run_nss_core / run_nss_jax, driving `sampler` (prior_evaluator, to_x,
-    init, compile_step: fit_engine.EngineSampler or _PlainSampler)."""
+    init, compile_step: fit_engine.EngineSampler or _PlainSampler).
+
+    The returned samples (u, logl, w) are, in this order: the kept discards, the NSS phase's
+    dead points, then (resample_dropped > 0, prior start) the points standing in for the
+    dropped discards (prior_start). Nothing downstream relies on the order."""
     d, d_u, other = sampler.d, sampler.d_u, sampler.other
     key = jax.random.PRNGKey(seed)
     key, k0 = jax.random.split(key)
@@ -287,11 +377,12 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
     if n_prior_start is not None and n_prior_start > n_live:
         batch_eval, compile_prior_s = sampler.prior_evaluator(k0, int(n_prior_start), prior_batch)
         ps = prior_start(None, d_u, n_live, int(n_prior_start), k0, prior_batch,
-                         keep_discards, batch_eval=batch_eval)
+                         keep_discards, batch_eval=batch_eval, resample_dropped=resample_dropped)
         sampler.prior_done()
         if other:
             ps["live_u"] = sampler.to_x(ps["live_u"])
             ps["kept_u"] = sampler.to_x(ps["kept_u"]) if len(ps["kept_u"]) else np.empty((0, d))
+            ps["res_u"] = sampler.to_x(ps["res_u"]) if len(ps["res_u"]) else np.empty((0, d))
         malloc_tools.release_free_memory()       # memory only (malloc_tools.py)
         print(f"  prior start: {ps['n_total']} draws in {ps['eval_s']:.1f} s; threshold "
               f"log L {ps['threshold']:.2f}; E[log X] at handover {ps['logx_expected']:.3f}",
@@ -372,7 +463,17 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
         logw = np.concatenate([kept, logw])
         u_out = np.concatenate([ps["kept_u"], u_out])
         logl_out = np.concatenate([ps["kept_l"], logl_out])
+        n_res = int(ps["res_u"].shape[0])
+        if n_res:
+            # the dropped discards' stand-ins, after the dead points (so the earlier rows, and
+            # their mass draws, are those of a run without them); weights as kept_logw's
+            logw = np.concatenate([logw, np.repeat(ps["res_logw"][:, None], logw.shape[1], axis=1)])
+            u_out = np.concatenate([u_out, ps["res_u"]])
+            logl_out = np.concatenate([logl_out, ps["res_l"]])
         z_mean = float(np.mean(logz_draws))
+        log10_drop = float((ps["logw_dropped"] - z_mean) / np.log(10))
+        frac_drop = 10.0 ** log10_drop                  # 0.0 when nothing was dropped (-inf)
+        frac_unrep = 0.0 if n_res else frac_drop
         extra = {"prior_start": {
             "n_prior_start": ps["n_total"], "threshold_logL": ps["threshold"],
             "logX_handover_expected": ps["logx_expected"],
@@ -380,13 +481,37 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
             "logX_handover_draws_std": float(log_xh.std()),
             "logZ_discard_phase": ps["logz_disc"],
             "n_discards_with_positions": int(ps["kept_u"].shape[0]),
-            "log10_weight_fraction_dropped_discards":
-                float((ps["logw_dropped"] - z_mean) / np.log(10)),
+            # the share of the posterior in the discards outside that top set ("dropped")
+            "log10_weight_fraction_dropped_discards": log10_drop,
+            "n_dropped_discards": ps["n_dropped"],
+            # how they are represented in the stored posterior: "resampled" (n_dropped_resampled
+            # draws by weight, each with an equal share of their weight), "all" (each with its
+            # own weight), "none" (not represented: --resample-dropped 0, or no weight to carry)
+            "resample_dropped": int(resample_dropped),
+            "dropped_represented_by": ps["res_how"],
+            "n_dropped_resampled": n_res,
+            "resample_s": ps["resample_s"],
+            # the share of the posterior missing from the stored samples (0 once represented)
+            "weight_fraction_unrepresented": frac_unrep,
             "eval_s": ps["eval_s"]}}
+        if frac_unrep > 0.01:
+            print(f"  WARNING: {100 * frac_unrep:.1f}% of the posterior weight is in "
+                  f"{ps['n_dropped']} dropped prior-start discards that are NOT in the stored "
+                  "posterior (--resample-dropped 0); percentiles and z weights are biased "
+                  "towards the higher-likelihood solution", flush=True)
+        elif n_res:
+            print(f"  prior start: the {ps['n_dropped']} dropped discards ("
+                  f"{100 * frac_drop:.2g}% of the posterior weight) are represented by {n_res} "
+                  f"points ({ps['res_how']}, {ps['resample_s']:.2f} s)", flush=True)
         wall += ps["eval_s"]
     else:
         logz_draws = logsumexp_np(logw, axis=0)
-    lw = logw.mean(axis=1)
+    # Each sample's posterior weight: the MEAN of its Monte Carlo weights (log-mean-exp), i.e. its
+    # likelihood times its expected volume element, as the discard phase's weights are. The mean
+    # of the log weights (used before R8's weight fix) sat ln 2 - psi(2) = 0.27 nats lower for the
+    # NSS-phase points (blackjax's trapezoid volume element), so it overweighted the prior-start
+    # discards against them by ~1.3x.
+    lw = logsumexp_np(logw, axis=1) - np.log(logw.shape[1])
     with np.errstate(invalid="ignore"):            # all -inf gives NaN weights: "nonfinite"
         lw -= lw.max()
         w = np.exp(lw)
@@ -436,7 +561,17 @@ def build_parser():
                         "Default 1e6, adopted 2026-11-09 after the Blanca test on 9 MINERVA "
                         "galaxies; 0 (or any value <= n_live) gives the standard start")
     p.add_argument("--keep-discards", type=int, default=10000,
-                   help="discarded prior draws whose positions are kept for the posterior")
+                   help="the best this many discarded prior draws keep their positions for the "
+                        "posterior (the rest are the 'dropped' discards; see --resample-dropped)")
+    p.add_argument("--resample-dropped", type=int, default=RESAMPLE_DROPPED, metavar="M",
+                   help="represent the dropped discards (the prior-start draws outside the best "
+                        "n_live + --keep-discards) in the posterior by M draws from them with "
+                        "probability proportional to weight, each carrying 1/M of their weight "
+                        "(all of them, each with its own weight, if there are no more than M). "
+                        f"Default {RESAMPLE_DROPPED}. 0: leave them out, as before (logZ and the "
+                        "sampling are the same either way; their weight share is then missing "
+                        "from the posterior, recorded as prior_start.weight_fraction_unrepresented "
+                        "and warned about above 1%%)")
     p.add_argument("--mass-coord", choices=["cdf", "marginal"], default="marginal",
                    help="marginal (default, adopted 2026-11-11): integrate mass out of the "
                         "likelihood (mass_marginal.py; needs --mass-prior tabulated); cdf: sample "
@@ -505,6 +640,28 @@ def main(argv=None):
     fit_one(args, t_fit0=_T_PROCESS0, elapsed_from="process start (imports included)", peak=pm)
 
 
+def _refuse_exact_mass_prior(cfg, mass_prior):
+    """--mass-prior exact evaluates the mass function per call; refused (SystemExit) for a prior
+    whose mass prior is a table already (the top hat), or one that the exact path would not
+    evaluate as written (a tabulated mass function such as cosmos2020, or a flat_below floor):
+    it would silently run the table and record "exact". getattr: such priors' config fields
+    may not exist in this version of fit_config."""
+    if mass_prior != "exact":
+        return
+    if cfg.mass_kind == "uniform":
+        raise SystemExit(f"REFUSED: {cfg.label()} has the top-hat mass prior (logmass prior "
+                         "\"uniform\"), a table that is already exact "
+                         "(tabulated_mass_prior.TopHatMassPrior): use --mass-prior tabulated "
+                         "(the default)")
+    mf, fb = getattr(cfg, "mass_function", None), getattr(cfg, "flat_below", None)
+    if mf == "cosmos2020" or fb is not None:
+        what = " and ".join(([f"mass_function {mf!r}"] if mf == "cosmos2020" else [])
+                            + ([f"flat_below {fb!r}"] if fb is not None else []))
+        raise SystemExit(f"REFUSED: {cfg.label()} has a tabulated mass prior ({what}), which "
+                         "--mass-prior exact does not evaluate: use --mass-prior tabulated "
+                         "(the default)")
+
+
 def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     """One galaxy's fit, exactly as the one-galaxy command line runs it (args: the parsed
     options with --catalog/--id/--out/--tag/--seed/--priors set). Writes <out>/<id>_<tag>.json
@@ -524,11 +681,9 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
         raise SystemExit(f"REFUSED: {cfg.label()} sets av_cap, which lives in the mass integral: "
                          f"it needs --mass-coord marginal, not {args.mass_coord} (or a prior file "
                          "with av_cap = \"none\")")
-    if cfg.mass_kind == "uniform" and args.mass_prior == "exact":
-        raise SystemExit(f"REFUSED: {cfg.label()} has the top-hat mass prior (logmass prior "
-                         "\"uniform\"), a table that is already exact "
-                         "(tabulated_mass_prior.TopHatMassPrior): use --mass-prior tabulated "
-                         "(the default)")
+    _refuse_exact_mass_prior(cfg, args.mass_prior)
+    if args.resample_dropped < 0:
+        raise SystemExit(f"REFUSED: --resample-dropped {args.resample_dropped}: must be >= 0")
 
     # deterministic input failures: recorded once as status bad_input (exit code 0, so job
     # scripts judge by the file, and pipeline_status.py never retries it); anything else
@@ -559,7 +714,8 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     print(f"[{phot.id}] JAX model: {model.n_dim} free params, {int(model.valid.sum())} bands, "
           f"n_live={args.n_live}, num_delete={args.num_delete}, "
           f"num_inner_steps={args.num_inner_steps}, seed={args.seed}, mass prior {args.mass_prior}, "
-          f"prior start {args.n_prior_start}, mass coordinate {args.mass_coord}, "
+          f"prior start {args.n_prior_start} (dropped discards resampled to "
+          f"{args.resample_dropped}), mass coordinate {args.mass_coord}, "
           f"emulator {C.net_for_md5(model.emu.md5)} ({model.emu.md5})",
           flush=True)
     print(f"[{phot.id}] {cfg.summary_line()}", flush=True)
@@ -569,7 +725,8 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
                       args.termination, args.max_seconds, n_prior_start=args.n_prior_start,
                       strategy=args.strategy,
                       keep_discards=args.keep_discards, mass_coord=args.mass_coord,
-                      max_iterations=args.max_iterations, engines=engines)
+                      max_iterations=args.max_iterations, engines=engines,
+                      resample_dropped=args.resample_dropped)
     summary, theta = summarise(model, res, phot, args, args.tag)
     status = res["status"]
     if status != "nonfinite" and not (np.isfinite(summary["logZ"]) and np.isfinite(summary["logZ_err"])
@@ -580,6 +737,8 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     summary["settings"]["max_iterations"] = args.max_iterations
     summary["settings"]["strategy"] = args.strategy
     summary["settings"]["max_seconds"] = args.max_seconds
+    summary["settings"]["keep_discards"] = args.keep_discards
+    summary["settings"]["resample_dropped"] = args.resample_dropped
     if "prior_start" in res:
         summary["prior_start"] = res["prior_start"]
     summary["likelihood"] = ("pure JAX (jax_model.JaxLogLike)" if args.mass_coord == "cdf" else
