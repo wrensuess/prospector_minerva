@@ -307,6 +307,16 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   switch points) and reports by z bin. Use **real galaxies, not mocks**.
 - Test before committing, on every branch (on Blanca where the task needs it); commit/push
   only when Wren says; commit messages describe the change in words.
+- **Testing is sized to the change** (Wren, 2026-12-09: "really small changes shouldn't need
+  whole fits to be re-run"). A doc, a path, a task-list builder or an analysis script gets
+  its own quick test and nothing else. A merge that does not touch the fitter is checked by
+  its diff and the tests of the files it touches. Fits are re-run only when a fit's result
+  could change: a few on the Mac across redshift first. A Blanca run is asked for only with
+  the reason why existing fits or a Mac test cannot answer the question.
+- **Storage** (Wren, 2026-12-09; her Mac disk is short). Bundles are never written to the
+  home folder and are deleted after the copy (§8). Every run ends with a clean-up: fit files
+  that nothing pending reads are deleted from the Mac and Blanca once the numbers are
+  recorded; Wren approves the list (`blanca/README.md`, "Clean up when a run is done").
 - **How the work is organised since 2026-12-07:** the plan is run from one coordinator
   session, with a separate thread session per task, each on its own branch (and worktree).
   Threads do not edit `STATUS.md`, `PRODUCTION_PLAN.md` or this file: they report, and the
@@ -353,7 +363,9 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   one core must come from Slurm/mpirun binding.
 - `--constraint=skylake` can land on Cascade Lake (the bhpc-c7 nodes are labelled skylake).
 - Build the bundle with `EFSPS_PARENT=... bash nss/blanca/make_bundle.sh`; it unpacks to the
-  `nss_test/` + `efsps-photfit/` layout the job scripts expect.
+  `nss_test/` + `efsps-photfit/` layout the job scripts expect. It is written to `bundles/`
+  at the top of the repository (git-ignored), never the home folder, and deleted after the
+  copy, on the Mac and on Blanca.
 - Production-style runs set `RESULTS_ROOT=/scratch/alpine/$USER/nss_results`; results are one
   shard per array element in `RESULTS_ROOT/<RUN>/shards/` (since 2026-12-07; tested on the Mac;
   the Blanca load test, job 30165525, ran 2,000 short fits in 36 min, and the second run, job

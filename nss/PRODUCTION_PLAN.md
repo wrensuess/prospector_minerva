@@ -162,10 +162,15 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-08 | Wren | The fix for the stored draws' weights (R10) goes into the same change as R8's resample; the Blanca refit widens from 368 to 1,223 Z1 fits. |
 | 2026-12-08 | Wren | A second round of the seed-noise run: the 27 bright two-solution galaxies × 10 seeds at 2,000 live points (R9). |
 | 2026-12-09 | Wren | Seed noise goes into the products, not into the fits: a weight error per redshift solution, a "preferred solution uncertain" flag, and the quoted log Z error × 1.5 (× 2.5 at S/N ≥ 50). No refit of bright two-solution galaxies now; three pooled seeds is the route if the bright fits give trouble (R9; STATUS §3.2). |
+| 2026-12-09 | Wren | Storage: bundles stay out of the home folder and are deleted once copied to Blanca; unneeded results are deleted from the Mac and Blanca when a run is done. |
+| 2026-12-09 | Wren | Testing is sized to the change: small changes (docs, paths, builders, analysis scripts) do not need fits re-run; fits only when a fit's result could change. |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
 galaxies and report by z bin; MIRI only in the MIRI run; never commit to Joel's or Emily's
-repos (fork first); exact copy-paste commands for every Blanca step.
+repos (fork first); exact copy-paste commands for every Blanca step; bundles never in the
+home folder and deleted after the copy; a finished run's fit files that nothing pending
+reads are deleted from the Mac and Blanca, on Wren's yes; testing is sized to the change (no
+fits re-run for a change that cannot alter a fit's result). Both in HANDOFF §7.
 
 ## 4. Design choices this plan rests on
 
@@ -202,7 +207,7 @@ repos (fork first); exact copy-paste commands for every Blanca step.
    as the numerical method. Syntax and every kind: `fit_config.py`'s docstring, README §4,
    HANDOFF §4.
 7. **Organise the code once it is built; keep it movable until then** (D11, O11). `nss/` mixes
-   the fitter (22 of its 68 Python files) with tests, studies, builders and data. The
+   the fitter (22 of its 74 Python files) with tests, studies, builders and data. The
    structure is not fixed now: the driver and the products (O2, P1–P5) will change what
    belongs together. The goal: tests, validation studies and builders in their own folders,
    superseded code in `legacy/`, eventually an installable package as mophongo is; the fitter

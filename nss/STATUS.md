@@ -671,7 +671,9 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   `load_test2/`, S2+S3 in `results/s2s3_compile_once/`, S5 in `lockstep_s5/`, M5's refits in
   `results/m5_refit57/`, the stored-draw fixes in `results/r8_dropped_posterior/`, the restart
   test on queue workers in `results/restart_test_workers/`,
-  seed noise in `seed_noise/`, the merge tests in `results/merge_*/`.
+  seed noise in `seed_noise/`, the merge tests in `results/merge_*/`. The fit files of the
+  finished runs (load tests, S2+S3, S5 and the older studies) were deleted on 2026-12-09;
+  their logs, per-fit JSONs and reports remain.
 - **On Blanca:** Z1 results in `/scratch/alpine/kasu8993/nss_results/z1_v45_{nomiri,miri}/mass/`;
   production writes to `/scratch/alpine/$USER` (purged 90 days after creation) and keeps
   finished shards in `/pl/active/suess-minerva/` (4.2 TB free, shared with Ikki); `/projects`

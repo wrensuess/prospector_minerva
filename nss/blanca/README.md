@@ -24,11 +24,13 @@ Layout on Blanca (next to the prospector session's `/projects/$USER/speedtest/`)
 1. On the Mac, build the bundle. It prints an md5 to compare on Blanca, and records the
    commits it was built from in `nss_test/BUNDLE_INFO.txt`:
    `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
-2. On the Mac, copy it (Duo push):
-   `scp ~/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/`
-3. On Blanca (`ssh <curc-user>@login.rc.colorado.edu`), unpack and check. Unpacking replaces
-   the code and keeps `results/`:
-   `mkdir -p /projects/$USER/nss_blanca && cd /projects/$USER/nss_blanca && tar -xzf ../nss_blanca_bundle.tar.gz && md5sum ../nss_blanca_bundle.tar.gz && cat nss_test/BUNDLE_INFO.txt`
+2. On the Mac, copy it (Duo push), then delete it (it is rebuilt from its commit if needed;
+   bundles never go in the home folder):
+   `scp /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/`
+   `rm /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz`
+3. On Blanca (`ssh <curc-user>@login.rc.colorado.edu`), unpack, check, and delete the copied
+   file. Unpacking replaces the code and keeps `results/`:
+   `mkdir -p /projects/$USER/nss_blanca && cd /projects/$USER/nss_blanca && tar -xzf ../nss_blanca_bundle.tar.gz && md5sum ../nss_blanca_bundle.tar.gz && cat nss_test/BUNDLE_INFO.txt && rm ../nss_blanca_bundle.tar.gz`
 
 ## Environments (once; done: nss 2026-10-08, efsps 2026-11-16)
 
@@ -185,6 +187,22 @@ A run made before shards (per-file layout; never copy the full per-fit `*_seed<S
 The job `.out` files:
 `rsync -av --partial '<curc-user>@login.rc.colorado.edu:/projects/<curc-user>/nss_blanca/nss_test/blanca/nss_tasklist_<jobid>_*.out' /Users/wren/Projects/minerva/nss_private_handoff/results/blanca/`
 Results stay in the private folder (MINERVA results never go in this public repo).
+
+## Clean up when a run is done
+
+Disk is short on the Mac and on `/projects`, and `/scratch/alpine` is purged 90 days after
+creation. When a run's numbers are recorded (STATUS) and nothing pending reads its fits:
+
+1. List what is kept (and what reads it) and what goes, with sizes; Wren approves the list.
+2. On Blanca, delete the run and its job output:
+   `rm -rf /scratch/alpine/$USER/nss_results/<RUN>`
+   `rm /projects/$USER/nss_blanca/nss_test/blanca/nss_tasklist_<jobid>_*.out`
+3. On the Mac, delete the run's fit files (shards, unpacked fits), keeping reports, plots,
+   logs and summary tables:
+   `rm -rf /Users/wren/Projects/minerva/nss_private_handoff/results/<RUN>/shards`
+
+A run that later work compares against (a benchmark, a reference refit) is kept and named in
+STATUS §5.
 
 ## What to look at
 
@@ -493,9 +511,9 @@ Blanca (`module load slurm/blanca` first).
 
 1. Mac, the bundle (~1 min) and its copy (~1 min, Duo push):
    `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
-   `scp ~/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/`
+   `scp /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/ && rm /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz`
 2. Blanca, unpack (~1 min) and make the task list (seconds):
-   `mkdir -p /projects/$USER/nss_blanca && cd /projects/$USER/nss_blanca && tar -xzf ../nss_blanca_bundle.tar.gz && md5sum ../nss_blanca_bundle.tar.gz && cat nss_test/BUNDLE_INFO.txt`
+   `mkdir -p /projects/$USER/nss_blanca && cd /projects/$USER/nss_blanca && tar -xzf ../nss_blanca_bundle.tar.gz && md5sum ../nss_blanca_bundle.tar.gz && cat nss_test/BUNDLE_INFO.txt && rm ../nss_blanca_bundle.tar.gz`
    `cd /projects/$USER/nss_blanca/nss_test/blanca && { awk 'NF {$3 = "production"; $4 = 0; print}' pp_specz1k_tasks.txt; awk 'NF {$3 = "production"; $4 = 1; print}' pp_specz1k_tasks.txt; } | head -2000 > load_test_tasks.txt && wc -l load_test_tasks.txt`
    (must say 2000: elements 0-99.)
 3. Blanca, submit (seconds):

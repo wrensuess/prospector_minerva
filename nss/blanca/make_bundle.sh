@@ -4,14 +4,17 @@
 # efsps-photfit/ (a clean clone of jrleja/efsps-photfit at the pinned commit).
 #
 #   EFSPS_PARENT=~/path/to/efsps-photfit bash nss/blanca/make_bundle.sh [OUT]
-#                                                   -> OUT (default ~/nss_blanca_bundle.tar.gz)
+#       -> OUT (default bundles/nss_blanca_bundle.tar.gz at the top of this repository; the
+#          bundles/ folder is git-ignored). Never the home folder. Delete the bundle once it
+#          is copied to Blanca: it can be rebuilt from its commit.
 # The private MINERVA test catalogues (minerva_*.fits subsets, e.g. minerva_uds_test9.fits,
 # minerva_cosmos_bimodal12.fits; NOT in the public repo) are included if they sit in nss/
 # (copy them there from the private handoff folder first).
 set -euo pipefail
 NSS=$(cd "$(dirname "$0")/.." && pwd)
 EFSPS=${EFSPS_PARENT:?set EFSPS_PARENT to your efsps-photfit clone}
-OUT=${1:-$HOME/nss_blanca_bundle.tar.gz}
+OUT=${1:-$(dirname "$NSS")/bundles/nss_blanca_bundle.tar.gz}
+mkdir -p "$(dirname "$OUT")"
 PIN=6d5ab6d                                   # efsps-photfit commit the NSS code was validated with
 if [ -d "$EFSPS/.git" ] && [ "$(git -C "$EFSPS" rev-parse --short=7 HEAD)" != "$PIN" ]; then
     echo "WARNING: $EFSPS is at $(git -C "$EFSPS" rev-parse --short=7 HEAD), not the validated $PIN" >&2
@@ -67,3 +70,4 @@ EFSPS_MOD=$(modified "$EFSPS")
 find "$STAGE" \( -name '__pycache__' -o -name '.DS_Store' \) -prune -exec rm -rf {} +
 tar -czf "$OUT" -C "$STAGE" nss_test efsps-photfit
 echo "wrote $OUT ($(du -h "$OUT" | cut -f1)); md5 $(md5 -q "$OUT" 2>/dev/null || md5sum "$OUT" | cut -d' ' -f1)"
+echo "delete it once it is copied to Blanca: rm $OUT"
