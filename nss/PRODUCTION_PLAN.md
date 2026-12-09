@@ -11,9 +11,8 @@
   Wren 2026-12-08; ready to run on the merged code, which has both stored-draw fixes,
   `0477777`); R11, narrow solutions missed in some seeds (thread started 2026-12-09); then the
   rest of §6.
-- **Waiting on Wren:** her choice of what the products quote about seed noise (R9; STATUS
-  §3.2); starting the stage-2 and stage-3 refits on Blanca once prepared; S4's default; her
-  look at M1's `show` output;
+- **Waiting on Wren:** starting the stage-2 and stage-3 refits on Blanca once prepared; S4's
+  default; her look at M1's `show` output;
   sending the two notes to Joel (J1), or confirming they were sent.
 - **Waiting on others:** Joel's retrained emulator, needed at Gate A (D7), not by steps 2–5.
 - **New on 2026-12-08:** the thread on seed noise on two-solution galaxies (R9; STATUS §3.2);
@@ -83,7 +82,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 
 | Goal | Tasks |
 |---|---|
-| Reliable | R1, R8, R10 (done), R2–R7, R9, R11 |
+| Reliable | R1, R8, R9, R10 (done), R2–R7, R11 |
 | Fast | S1–S7 (S2, S3, S5 done) |
 | Photo-z | Z1 (two band sets done), Z1b (done), Z2–Z4, J1, M4, M5 (done) |
 | Products | P1–P6, O4 (done) |
@@ -162,6 +161,7 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-08 | Wren | The asynchronous slice chains are the default of `nss_jax.py`, after their queue-worker test on Blanca passed (D10 met). |
 | 2026-12-08 | Wren | The fix for the stored draws' weights (R10) goes into the same change as R8's resample; the Blanca refit widens from 368 to 1,223 Z1 fits. |
 | 2026-12-08 | Wren | A second round of the seed-noise run: the 27 bright two-solution galaxies × 10 seeds at 2,000 live points (R9). |
+| 2026-12-09 | Wren | Seed noise goes into the products, not into the fits: a weight error per redshift solution, a "preferred solution uncertain" flag, and the quoted log Z error × 1.5 (× 2.5 at S/N ≥ 50). No refit of bright two-solution galaxies now; three pooled seeds is the route if the bright fits give trouble (R9; STATUS §3.2). |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
 galaxies and report by z bin; MIRI only in the MIRI run; never commit to Joel's or Emily's
@@ -230,10 +230,10 @@ and must land before Gate A; other tasks are judged by D9's limits. "Step N" is 
 | R3 | Seed rule in the manifest; library versions and CPU recorded per fit [S] | two submissions of one manifest on one CPU type agree for 20 galaxies within D9 | todo (step 4) | — |
 | R4 | Convergence in each band set: 21 galaxies × 20 seeds for BB, BB+MB, BB+MB+MIRI [M + Blanca] | the acceptance criteria reported per band set; any setting change decided by Wren | todo (Gate B) | STATUS §2.3, §3.8 |
 | R5 | Representative two-seed test: ~2,000 random `use_phot = 1` galaxies by field and F444W, each band set [M + Blanca] | report of seed-pair \|Δz50\|/(1+z) > 0.15, weight and Δlog M differences by magnitude; Wren sets the pass line | todo (Gate B) | STATUS §3.2, §3.8 |
-| R6 | High-precision reference for ~5 galaxies (one at z > 7); log Z error inflation factor in the products [S + Blanca] | width criterion checked; factor in the catalogue header | todo (Gate B) | STATUS §3.8 |
+| R6 | High-precision reference for ~5 galaxies (one at z > 7); log Z error inflation factor in the products [S + Blanca] | width criterion checked; factor in the catalogue header | todo (Gate B); the factor is decided: × 1.5, × 2.5 at S/N ≥ 50 (STATUS §3.2) | STATUS §3.8 |
 | R7 | Mass integral on real faint galaxies and BB-only fits, incl. the unguarded `A1 ≤ 0` path (`mass_marginal.py:312-326`) [S; maybe numerics] | within 0.01 nats of brute force where the posterior is, on ≥ 20 real galaxies with total S/N < 5 | todo (step 4); also the UDS 1201575 test failure | STATUS §3.11 |
 | R8 | Stored draws that cover the whole posterior: the weighted resample, a warning above 1% left out, the `exact` guard [S–M + Blanca; numerics] | see note R8 | ✓ done (`0477777`); Blanca refit of 1,223 Z1 fits: same sampling, stored percentiles corrected, photo-z unchanged | STATUS §4 "Stored draws left out part of the posterior" |
-| R9 | Seed noise on two-solution galaxies: how far the split between solutions and log Z move from seed to seed, what predicts it, and what the products should quote [M + Blanca] | measured on the existing two-seed fits and on a seed-repeat run of 127 spec-z galaxies × 10 seeds; z 7–9, 9–11 and > 11 separate; a recommendation Wren decides on (weight error and flag in the products, the 0.10 criterion, any sampler change) | doing (R9 thread): the seed-repeat run is analysed and its code merged (`89b825f`); the second round at 2,000 live points is analysed (2.1× the time, 0.79× the noise; pooling three seeds is as good per core-hour), its code not committed; the product choices wait for Wren | STATUS §3.2 |
+| R9 | Seed noise on two-solution galaxies: how far the split between solutions and log Z move from seed to seed, what predicts it, and what the products should quote [M + Blanca] | measured on the existing two-seed fits and on a seed-repeat run of 127 spec-z galaxies × 10 seeds; z 7–9, 9–11 and > 11 separate; a recommendation Wren decides on (weight error and flag in the products, the 0.10 criterion, any sampler change) | ✓ done (`89b825f`, `0fe2101`): two seed-repeat runs analysed; 1,000 live points stay; Wren chose three products (built in P4) and no refit of bright galaxies | STATUS §3.2 |
 | R10 | Stored draws weighted by their expected volume: the mean of the 100 Monte Carlo weights, not of their logs [S + Blanca; numerics] | toys: stored draws match the exact posterior; real fits: the prior-start draws' share of the stored weight equals their share of log Z; the R8 refit | ✓ done (`0477777`), in the same change as R8 | STATUS §4 "Stored weights favoured the prior-start draws" |
 | R11 | Narrow solutions found by only some seeds: why they are lost, a sign of it in a single fit, how common, the cheapest robust fix [M + Blanca; numerics] | on the known galaxies the solution is found in 10 of 10 seeds; nothing worse across redshift, z 7–9, 9–11 and > 11 separate; cost measured on one Blanca core; Wren decides any setting | doing: thread started 2026-12-09 | STATUS §3.4 |
 
@@ -346,9 +346,11 @@ production prior. The fit's own prior is read from the copy stored with it; `sub
 refit list.
 
 **Note P4.** FITS catalogue with quality columns (`status`, χ², bands used, ESS, convergence
-flag, number of redshift solutions, second solution's z and weight, source run); p(z) on a
-common grid to z = 15 from the full weighted posterior; a redshift-solution table; chains, SFH
-and spectra as now; full provenance in headers; units as attributes.
+flag, number of redshift solutions, second solution's z and weight, source run) and the
+seed-noise columns of STATUS §3.2 (weight error per solution, "preferred solution uncertain"
+flag, inflated log Z error); p(z) on a common grid to z = 15 from the full weighted posterior;
+a redshift-solution table; chains, SFH and spectra as now; full provenance in headers; units
+as attributes.
 
 ## 6. Order of work, gates and expected timing
 
@@ -363,7 +365,7 @@ cost of R8's fix, and the date of Joel's emulator.
 | 1. Prior file | M1 and the code parts of M2, M3 | — | ✓ done (`ddb1a2b`) |
 | 2. Running at scale | O3, O10, S6's time limit and spectra in the pool; then the one-element restart test on the merged code (O5); O9 (a). Every later Blanca run depends on it | restart test 1 h 36 min on CASA's own node (5 cores) | ✓ done except O9 (a) (`20b31e2`; restart test `62fffcb`, job 30189730) |
 | 3. Photo-z confirmation | Stage-2 refits (note Z3); damping-wing refits on the 57-galaxy list, then the tuning half; mass posteriors; a random photometric sample; what is left of Z2; M2's and M3's tests; the notes to Joel | ~1–2 days agent work for the correction, ~2–3 days analysis; stages 2 and 3 ~2.2k core-hours (estimate) | doing: stage-2 set approved, task lists and prior files ready; ready to run on the merged code |
-| 4. Foundations | Rest of O1, R3, then P1 → P2, P3; R8, R10; R9; R11; S4's default; S5 wired in and made the default (done); S1; R7 | ~2 weeks, partly alongside step 3 | doing: R8 and R10 done (`0477777`); R9's two rounds analysed, its product choices wait for Wren; R11 started; S5 done |
+| 4. Foundations | Rest of O1, R3, then P1 → P2, P3; R8, R10; R9; R11; S4's default; S5 wired in and made the default (done); S1; R7 | ~2 weeks, partly alongside step 3 | doing: R8 and R10 done (`0477777`); R9 done; R11 started; S5 done |
 | 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements; then O11's map | ~1½–2 weeks + Blanca chaos test | todo |
 | 6. **Gate A, configuration freeze** | Joel's retrained emulator swapped in; D8's choices in the production prior file; R8's and R10's fixes in (done); S5 the sampler (done); one commit the manifest names; every numerics suite passes (below the table) | not before early January; nearer mid-January at the task sizes | todo |
 | 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4's confirmation (9,642 × 3), O5: ~45k fits, ~6k core-hours. Reported criterion by criterion, outliers and σ_NMAD side by side, z 7–9 / 9–11 / > 11 separate; Wren decides pass | ~1 week | todo |
@@ -391,8 +393,9 @@ the fit changed.
 - **Tuning priors on the test sample.** Hence the tuning/confirmation split.
 - **Fits made before the stored-draw fixes** (R8, R10; `0477777`) store biased draws; anything
   built on them, Z1's MIRI numbers included, inherits it until refitted. STATUS §3.1.
-- **Seed noise on two-solution galaxies** exceeds the quoted errors, most in bright galaxies;
-  it bears on Gate B's solution-weight criterion. STATUS §3.2.
+- **Seed noise on two-solution galaxies** exceeds the quoted errors, most in bright galaxies.
+  The products will quote it; the bright galaxies are not refitted. It bears on Gate B's
+  solution-weight criterion. STATUS §3.2.
 - **A narrow solution missed in some seeds (R11)** leaves a fit's p(z) and log Z wrong with no
   sign of it, and two of the three known cases have z_spec > 8.8. STATUS §3.4.
 - **Small model changes change the sampling problem.** A free `afe` adds a dimension the 32

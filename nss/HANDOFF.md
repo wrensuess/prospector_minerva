@@ -41,12 +41,12 @@ both (STATUS §3.1; pitfall in §9).
 workers, and passed on Blanca (job 30189730: `RESULT: PASS`, 72 checks, 1 h 36 min on CASA's
 own node) and, with asynchronous chains, on the Mac. The one-fit-per-process version is kept
 for reference on branch `restart-test-one-process-per-fit` (`f78b679`, on Wren's Mac, not
-pushed). Also merged: the code of the seed-noise study (`89b825f`; STATUS §3.2), whose
-seed-repeat run of 127 galaxies × 10 seeds is analysed. Next:
+pushed). Also merged: the code of the seed-noise study (`89b825f`; STATUS §3.2) and of its
+second round at 2,000 live points (`0fe2101`, 2026-12-09); both runs are analysed. Next:
 the M5 thread runs the stage-2 refits
 with the five priors Wren chose, on the galaxy set she approved, with the random photometric
-sample (stage 3) in the same submission (STATUS §3.5), on the merged code; the R9
-thread's two rounds are analysed and Wren chooses what the products quote (STATUS §3.2);
+sample (stage 3) in the same submission (STATUS §3.5), on the merged code; the seed-noise
+columns Wren chose (STATUS §3.2) are built with the collected products (plan P4);
 narrow solutions missed in some seeds get their own thread (STATUS §3.4, plan R11);
 then the order of work in PRODUCTION_PLAN §6. New code follows the rules of
 PRODUCTION_PLAN §4.7 until the code is re-organised (O11).
@@ -163,8 +163,10 @@ a test, a validation study, a one-off builder or a run input; a new file's row s
 | `test_lockstep.py` | (S5) Identity with blackjax on toys (always) and full 26-d Gaussian and banana runs against the known answers (`--seeds N --k K`; logs `logs/test_lockstep_toys_k32.log`, `_k130.log`, plots in `logs/lockstep_toys/`). |
 | `lockstep_analyze.py`, `lockstep_compare.py` | (S5) Where the waste is, and the cost of the alternatives, from counts files; strategy A against B (same-seed agreement, seed scatter, solution weights with a fixed solution finder, R-hat, evaluations, paired one-core timing by CPU type). `lockstep_compare.py` also reads queue-worker shards unpacked with `tar -xf` (`--a-tag production_seed`) and compares runs from different jobs by CPU type (paired ratios only on the same CPU model). |
 | `test_lockstep_wiring.py` | (S5) The strategy inside the fitter: `nss_algorithm` against `blackjax.nss` bit for bit on toys, `run_nss_core` with both strategies, engines never reused across strategies, the `--strategy` option and that workers inherit it, refusals. ~30 s. |
-| `seed_noise.py`, `analyze_seed_noise.py`, `test_seed_noise.py` | (R9, validation study) Seed noise on two-solution galaxies: reads a seed-repeat run from shards or folders, finds each galaxy's redshift solutions with boundaries pooled over all seeds, and gives per-galaxy and seed-pair spreads of the solution weights and of log Z, the noise model a·√(p(1−p)), flips, and the outlier fraction per seed by z bin, with plots. The test takes ~2 s; it holds a path to a private file on Wren's Mac and skips that comparison elsewhere (STATUS §3.3). |
+| `seed_noise.py`, `analyze_seed_noise.py`, `test_seed_noise.py` | (R9, validation study) Seed noise on two-solution galaxies: reads a seed-repeat run from shards or folders, finds each galaxy's redshift solutions with boundaries pooled over all seeds, and gives per-galaxy and seed-pair spreads of the solution weights and of log Z, the noise model a·√(p(1−p)), flips, and the outlier fraction per seed by z bin, with plots. The test takes ~2 s; its comparison with the private `assess_z1.py` runs only when the environment variable `NSS_ASSESS_Z1` names that file. |
+| `analyze_seed_noise_rounds.py`, `test_analyze_seed_noise_rounds.py` | (R9; validation study and its test) Two seed-repeat rounds of the same galaxies compared in common redshift solutions: per-galaxy spread of the solution weights, flips, log Z error ratio and cost per fit, for single seeds of each round and for pools of round-one seeds; four plots. The test takes ~1 s. |
 | `blanca/make_seed_noise_sample.py`, `blanca/seed_noise_tasks.txt` | (R9) Builds the 127-galaxy spec-z sample from Z1 (two-solution galaxies spread over redshift, S/N and weight; named galaxies; controls) and its task list of 1,270 fits, which ran as job 30192265. |
+| `blanca/make_seed_noise_round2_tasks.py`, `blanca/seed_noise_nlive2000_tasks.txt` | (R9; builder and run input) The second round: the 27 two-solution galaxies with total S/N ≥ 50, picked from round one's per-galaxy table (private, given by argument), × 10 seeds = 270 fits. The 2,000 live points are not in the task list; they are given at submission (`EXTRA="--no-full-npz --n-live 2000"`). Ran as job 30194011. |
 | `test_nss_jax.py` | (R8, R10; test) The stored draws: toys with known posteriors for both fixes, positions rebuilt from the seed, identical sampling with and without the resample, the `exact` guard. ~2–3 min on the Mac. |
 | `blanca/make_r8_refit_tasks.py`, `blanca/r8_refit_tasks.txt` | (R8; builder and run input) The 1,223 Z1 fits with more than 1% of the posterior in the prior start, built from the Z1 task list and fit results given as arguments; ran as job 30192167. |
 | `blanca/chaos_monkey.sh`, `blanca/chaos_stages.py`, `blanca/check_restart_test.py`, `blanca/restart_test_tasks.txt` | (O5) The restart test with injected failures, on queue workers: `chaos_stages.py` holds the stages that act on the workers, the shard and the node's files (a worker is frozen as it claims a fit, then let go, killed or left hung); `check_restart_test.py` judges the run and fails if a stage could not act. Blanca: `CHAOS=1` with `--ntasks=5` and 20 task lines, ~1.6 h on CASA's own node (`blanca/README.md`). |
