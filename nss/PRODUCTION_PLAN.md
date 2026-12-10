@@ -10,14 +10,16 @@
   default (`b37064f`, D10).
 - **Next:** the production mass prior: Wren has tentatively chosen Leja+20 made flat below
   10⁹, final after she talks to Joel (STATUS §3.5). Meanwhile the code of steps 4 and 5,
-  which waits on neither Joel nor the prior: the first move of `nss/` (O11; the map is
-  approved in outline), then in parallel threads O1, P2, the numerics loose ends (R7, M2,
-  M3), the Blanca facts (O9, S1, O3's copy) and readiness for the new emulator; the driver
-  and the products follow, before the emulator arrives if it is late (Wren, 2026-12-09).
+  which waits on neither Joel nor the prior. The first move of `nss/` is done (O11,
+  2026-12-10); next, in parallel threads, O1, P2, the numerics loose ends (R7, M2, M3), the
+  Blanca facts (O9, S1, O3's copy) and readiness for the new emulator; the driver and the
+  products follow, before the emulator arrives if it is late (Wren, 2026-12-09).
 - **Waiting on Wren:** the final word on the mass prior; S4's default; her look at M1's
   `show` output.
 - **Waiting on others:** Joel's retrained emulator, needed at Gate A (D7), not by steps 2–5.
   He confirmed the retrain on 2026-12-09; the date and whether the inputs change are open.
+- **New on 2026-12-10:** the files of `nss/` are sorted into folders by role, with the run
+  code left at the top and unchanged (O11's first move; STATUS §4, last entry).
 - **New on 2026-12-09:** the stored weighted posterior and the re-weighting tool are done and
   merged (P1; STATUS §2.6). The stage-2 and stage-3 prior refits are done and analysed (STATUS
   §2.4, §3.5), and their task lists are merged. The damping wing is in E-FSPS and comes with
@@ -113,7 +115,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 | D8 | 2026-12-07 | Wren | The prior file as built (§4.6) is confirmed; whether production adopts the top-hat or a free `afe` follows M4's report. The user guide states the AGN and dust prior options and why they are not flat. |
 | D9 | 2026-12-07 | Wren | A change meant not to alter the science must give meaningfully the same results; the limits are under the table, and a narrow miss goes to Wren, not straight to "fail". |
 | D10 | 2026-12-08 | Wren | S5's asynchronous slice chains become the fitter's sampler and then the production default, once wired in and tested inside queue workers on Blanca (S5). |
-| D11 | 2026-12-08, -12-09 | Wren | `nss/` is to be well organised, and eventually an installable package (not soon). The map of where things go is drawn now (2026-12-09; first it was to wait until the code was built); until the move, additions follow the rules of §4.7 (O11). |
+| D11 | 2026-12-08, -12-09 | Wren | `nss/` is to be well organised, and eventually an installable package (not soon). The map of where things go was drawn and approved on 2026-12-09 (first it was to wait until the code was built) and the first move made on 2026-12-10; new files follow the rules of §4.7 (O11). |
 
 **D3, band sets.** BB = every HST band + JWST wide bands + F410M. MB = every other NIRCam medium
 band (F140M, F162M, F182M, F210M, F250M, F300M, F335M, F360M, F430M, F460M, F480M). MIRI = the
@@ -178,8 +180,10 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-09 | Wren | The driver and the catalogue products may be built before the new emulator arrives. |
 | 2026-12-09 | Wren | The stored posterior is 2,000 weighted points per fit, kept with chance ∝ weight^0.7, in place of the 4,000 equal-weight draws, in the same file. No separate Blanca run to test it: the first run with it is the check. |
 | 2026-12-09 | Wren | Production mass prior, tentative: Leja+20 made flat below 10⁹, uniform redshift; final after she talks to Joel. The other prior files are not deleted. |
-| 2026-12-09 | Wren | The map of `nss/` (O11): old logs and results leave the tree; task lists are kept, in `blanca/runs/`; the private catalogue subsets go to a catalogue folder outside the repository. |
+| 2026-12-09 | Wren | The map of `nss/` (O11): old logs and results leave the tree; task lists are kept, in `blanca/runs/`; the private catalogue subsets go to a catalogue folder outside the repository. The move goes ahead as in the revised map (made on 2026-12-10). |
+| 2026-12-09 | Wren | A finished fit is re-weighted to a new prior when it keeps at least half of its effective sample size, and refitted otherwise (`reweight.py --min-ess-frac 0.5`; STATUS §2.6). |
 | 2026-12-09 | Wren | Narrow solutions missed in some seeds (R11): no fix for now, no sampler change and no larger prior start. If they turn up often, the option to try is a short optimisation after each fit from the best prior-start draws of each redshift group the fit dropped, with a refit when one beats the fit by about 2 nats (untested; STATUS §3.4). |
+| 2026-12-10 | Wren | The move of `nss/` is committed as it is; then the run files are cleaned up in a thread (O11): the plot commands in a file of their own, retired code to `legacy/`, the update production uses kept compact and simple, repeated functions in one shared file, comments that explain the code with no history and no plan labels, and the review's findings (STATUS §3.11) fixed in the same work. |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
 galaxies and report by z bin; MIRI only in the MIRI run; never commit to Joel's or Emily's
@@ -222,21 +226,25 @@ fits re-run for a change that cannot alter a fit's result). Both in HANDOFF §7.
    `flat_below` and redshift `prior = "galaxy_counts"`; `--mass-prior {tabulated,exact}` stays
    as the numerical method. Syntax and every kind: `fit_config.py`'s docstring, README §4,
    HANDOFF §4.
-7. **Organise the code by role; keep it movable until the move** (D11, O11). `nss/` mixes
-   the fitter (22 of its 79 top-level Python files) with tests, studies, builders and data.
-   The goal: tests, validation studies and builders in their own folders, superseded code in
-   `legacy/`, private catalogue subsets out of the folder, eventually an installable package
-   as mophongo is. Two moves. The first takes everything but the fitter's own 22 files, so no
-   fit can change; it follows Wren's approval of the map, once the P1 branch is merged and
-   before new threads start. The second gives the fitter its own layout (a package); it
-   edits the fitter's code, a change under D9, so it lands before Gate A or after production.
-   Rules until the first move:
-   - no file moves; a new file's row in HANDOFF §4 says what kind it is;
-   - the fitter imports only the fitter, never a test, a study or a builder;
+7. **Code organised by role** (D11, O11). Since 2026-12-10 the top of `nss/` holds only the
+   run code (24 Python files), the three data files it reads and the docs. Tests are in
+   `tests/`, validation studies in `studies/`, scripts that make input files in
+   `make_inputs/`, the task lists of finished runs with the scripts that build them in
+   `blanca/runs/<run>/`, superseded code in `legacy/`; the private catalogue subsets are
+   outside the repository, in `nss_private_handoff/catalogs/` (HANDOFF §4). Still to come:
+   a clean-up inside the run files (STATUS §3.3: files that do several jobs, retired code,
+   repeated code), and the run code as an installable package, as mophongo is. That move edits the run code, a
+   change under D9, so it lands before Gate A or after production.
+   Rules for new files:
+   - a new file goes in the folder for its kind and gets a row in HANDOFF §4; the top of
+     `nss/` takes run code only;
+   - the run code imports only run code, never a test, a study or a script from another
+     folder;
    - no absolute paths and no dependence on the working directory; a private location comes
      from an argument or an environment variable;
    - one `test_<module>.py` per module;
-   - a task list is committed with the script that builds it.
+   - a task list is committed with the script that builds it, in its run's folder;
+   - no photometry, per-galaxy results, logs or fit outputs in the repository folder.
 
 ## 5. Tasks
 
@@ -249,7 +257,7 @@ and must land before Gate A; other tasks are judged by D9's limits. "Step N" is 
 | ID | Task | Done when | Status | Numbers |
 |---|---|---|---|---|
 | R1 | Guards: caps, NaN-safe end, a `status` per fit honoured by the status check and catalogue [S] | toy with all log L = −inf ends; a test per status; a `timed_out` fit is not DONE | ✓ done (`8442ac2`) | STATUS §4 "Fits that never ended" |
-| R2 | Per-fit diagnostics in the JSON: insertion-rank test, slice summary, redshift-solution table [M] | reproduces `analyze_rhat.py`'s solution weights on the 21 galaxies, its finder fixed; insertion ranks uniform on the toy | todo (step 5); the solution finder needs its fix first | STATUS §3.11 |
+| R2 | Per-fit diagnostics in the JSON: insertion-rank test, slice summary, redshift-solution table [M] | reproduces `studies/analyze_rhat.py`'s solution weights on the 21 galaxies, its finder fixed; insertion ranks uniform on the toy | todo (step 5); the solution finder needs its fix first | STATUS §3.11 |
 | R3 | Seed rule in the manifest; library versions and CPU recorded per fit [S] | two submissions of one manifest on one CPU type agree for 20 galaxies within D9 | todo (step 4) | — |
 | R4 | Convergence in each band set: 21 galaxies × 20 seeds for BB, BB+MB, BB+MB+MIRI [M + Blanca] | the acceptance criteria reported per band set; any setting change decided by Wren | todo (Gate B) | STATUS §2.3, §3.8 |
 | R5 | Representative two-seed test: ~2,000 random `use_phot = 1` galaxies by field and F444W, each band set [M + Blanca] | report of seed-pair \|Δz50\|/(1+z) > 0.15, weight and Δlog M differences by magnitude; Wren sets the pass line | todo (Gate B) | STATUS §3.2, §3.8 |
@@ -341,7 +349,7 @@ preemption loses at most part of one fit per core).
 | O6 | Runbook (one page, exact commands) and a dry run [S] | the postdoc runs the pilot from the runbook alone | todo (step 5) | — |
 | O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type [S + Blanca] | both recorded in STATUS §5 | doing: (b) most types probed; (a) todo (step 2) | STATUS §3.9 |
 | O10 | A time-limit requeue that cannot get stuck: long steps in the background, a watchdog [S] | a chaos case with a status scan stalled across the signal ends REQUEUED | ✓ done (`20b31e2`); the stalled status scan and the watchdog requeued on real Slurm in the restart test (job 30189730) | STATUS §4 "Slowdown on the shared filesystem" |
-| O11 | Map out where everything in `nss/` should go (Wren approves the map), then move it in one commit [M–L + Blanca] | after the move every suite, a bundle build and the fake-fit rehearsal pass; a same-seed fit on Blanca is unchanged | doing: the map approved in outline by Wren (2026-12-09, with her choices, §3); the first move (everything but the fitter's own files; suites, a bundle build and the rehearsal, no Blanca fit) before new threads start; the fitter's own layout before Gate A or after production, with the Blanca fit | STATUS §3.3 |
+| O11 | Map out where everything in `nss/` should go (Wren approves the map), then move it in one commit [M–L + Blanca] | after the move every suite, a bundle build and the fake-fit rehearsal pass; a same-seed fit on Blanca is unchanged | first move done (2026-12-10, by the map Wren approved; everything but the run code): every test gives the same result from its new place, and a bundle build, the fake-fit rehearsal and a short real fit from the unpacked bundle pass on the Mac; no Blanca fit, since the run code is unchanged, and the first Blanca job from a new bundle confirms the layout there. To do: the clean-up inside the run files that the review of 2026-12-10 lists (STATUS §3.3; the next thread, by Wren's instructions of 2026-12-10 in §3; tests in proportion to each change), and the run code's own layout (a package), before Gate A or after production, with the Blanca fit | STATUS §4 (last entry), §3.3 |
 
 **Note O5.** Cases: real preemption, `mpirun` death, missing catalogue, full disk (local and
 shared), truncated but openable h5 and shard, duplicate submission, status during a run, the
@@ -387,11 +395,11 @@ be finished before the emulator arrives (Wren, 2026-12-09).
 | 1. Prior file | M1 and the code parts of M2, M3 | — | ✓ done (`ddb1a2b`) |
 | 2. Running at scale | O3, O10, S6's time limit and spectra in the pool; then the one-element restart test on the merged code (O5); O9 (a). Every later Blanca run depends on it | restart test 1 h 36 min on CASA's own node (5 cores) | ✓ done except O9 (a) (`20b31e2`; restart test `62fffcb`, job 30189730) |
 | 3. Photo-z confirmation | Stage-2 and stage-3 refits (done); the choice of prior (Wren, after Joel); what is left of Z2; M2's and M3's tests; the close-pair tool (Z5) | stages 2 and 3 took 2.9k core-hours | doing: refits done and analysed 2026-12-09; the prior choice is open |
-| 4. Foundations | P1 (done) → P2, P3; the first move of `nss/` (O11); rest of O1, R3; S4's default; S1; R7; O9 (a) and O3's copy; readiness for the new emulator (J1) | ~2 weeks, in parallel threads | doing: R8, R10, R9, R11, S5 and P1 done; the move of `nss/` next |
+| 4. Foundations | P1 (done) → P2, P3; the first move of `nss/` (O11, done); rest of O1, R3; S4's default; S1; R7; O9 (a) and O3's copy; readiness for the new emulator (J1) | ~2 weeks, in parallel threads | doing: R8, R10, R9, R11, S5, P1 and the move of `nss/` done; the parallel threads next |
 | 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements | ~1½–2 weeks + Blanca chaos test | todo |
 | 6. **Gate A, configuration freeze** | Joel's retrained emulator swapped in, with the damping wing; the chosen mass prior and D8's choices in the production prior file; R8's and R10's fixes in (done); S5 the sampler (done); one commit the manifest names; every numerics suite passes (below the table) | not before early January; nearer mid-January at the task sizes | todo |
 | 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4's confirmation (9,642 × 3), O5: ~45k fits, ~6k core-hours; plus production against the chosen prior on the stage-2 set (~8.7k fits, ~0.7k core-hours, estimate). Reported criterion by criterion, outliers and σ_NMAD side by side, z 7–9 / 9–11 / > 11 separate; Wren decides pass | ~1 week | todo |
-| 8. **Gate C, pilot** | ~10,000 `use_phot = 1` galaxies per field (random; proposed to Wren: a contiguous patch, so that the close-pair test can run on it), BB+MB, run by the postdoc from the runbook, end to end with one re-weighting demo; measures failures, wall time per CPU type, idle cores, storage, status and collect times | ~1 week | todo |
+| 8. **Gate C, pilot** | ~10,000 `use_phot = 1` galaxies per field (random), BB+MB, run by the postdoc from the runbook, end to end with one re-weighting demo; measures failures, wall time per CPU type, idle cores, storage, status and collect times | ~1 week | todo |
 | 9. Production | One field and band set at a time: BB+MB, then BB only, then BB+MB+MIRI, skipping unchanged galaxies (S7); a 1% second-seed spot check at 52 inner steps during each run; QA report, packing, copy to PetaLibrary, scratch released | late January at the earliest, 2–3 weeks | todo |
 | 10. After | Re-weighting studies; refit only the galaxies the tool lists; GOODS-N (and GOODS-S) once their catalogues exist and D3's open point is settled | — | — |
 

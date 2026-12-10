@@ -2,7 +2,7 @@
 # After task-list runs (tasklist_layout.sbatch) finish: count finished and failed fits, then build
 # the collected HDF5 files and the FITS SPS catalogue (make_catalog_nss.py) for every run, field
 # and seed. Submit with a dependency on the arrays, e.g.
-#   sbatch --dependency=afterany:<job1>:<job2> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/pp_specz1k_tasks.txt+dust48_pp:blanca/pp_dust48_tasks.txt catalog_runs.sbatch
+#   sbatch --dependency=afterany:<job1>:<job2> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/runs/benchmark/pp_specz1k_tasks.txt+dust48_pp:blanca/runs/dust/pp_dust48_tasks.txt catalog_runs.sbatch
 # RUNS: '+'-separated RUN:TASKLIST pairs (no spaces or commas: --export splits on commas) (RUN = the
 # folder under RESULTS_ROOT tasklist_layout wrote to, default $NSS_ROOT/results, production
 # /scratch/alpine/$USER/nss_results: pass the same RESULTS_ROOT; TASKLIST relative to nss_test/). Each task list names its photometric catalogues; a catalogue's
@@ -37,7 +37,7 @@ if [ ! -x "$NSS_ENV/bin/python" ]; then echo "no python in $NSS_ENV on $(hostnam
 export PATH=$NSS_ENV/bin:$PATH
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cd "$NSS_ROOT" || exit 1
-: "${RUNS:?set RUNS, e.g. --export=ALL,RUNS=\"specz1k_pp:blanca/pp_specz1k_tasks.txt\"}"
+: "${RUNS:?set RUNS, e.g. --export=ALL,RUNS=\"specz1k_pp:blanca/runs/benchmark/pp_specz1k_tasks.txt\"}"
 echo "===== $(date) on $(hostname), job $SLURM_JOB_ID, restart ${SLURM_RESTART_COUNT:-0}"
 
 for PAIR in ${RUNS//+/ }; do

@@ -193,7 +193,7 @@ class Spectra:
             if str(d["wave_sha1"]) == sha:
                 return d
         raise FileNotFoundError(f"no restframe_filters_*.npz in {HERE} for this wavelength grid; "
-                                f"make one with make_restframe_filters.py")
+                                f"make one with make_inputs/make_restframe_filters.py")
 
     def _fn(self, bands):
         key = tuple(bands)

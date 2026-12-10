@@ -73,7 +73,7 @@ so the right environment is used.
 **Step 5. Check the numbers** (about 3 minutes; each must end `RESULT: PASS`):
 
 ```bash
-~/envs/nss/bin/python test_tabulated_mass_prior.py && ~/envs/nss/bin/python test_jax_loglike.py --n 2000 --n-fixed 200 && ~/envs/nss/bin/python test_jax_prior.py --n 5000 --n-fixed 500
+~/envs/nss/bin/python tests/test_tabulated_mass_prior.py && ~/envs/nss/bin/python tests/test_jax_loglike.py --n 2000 --n-fixed 200 && ~/envs/nss/bin/python tests/test_jax_prior.py --n 5000 --n-fixed 500
 ```
 
 **Step 6. A small fit of the public test galaxy** (about 2 minutes; ends `status ok`, with the
@@ -322,16 +322,17 @@ prior file's sha256 to compare with the one in a JSON.
 ## 7. Tests
 
 Every test prints `RESULT: PASS` or `FAIL`. Run the ones that cover what you changed, on
-galaxies from low to high redshift:
+galaxies from low to high redshift, from `nss/` (e.g. `python tests/test_fit_config.py`). Tests that
+use the private MINERVA catalogue subsets read them from `$NSS_PRIVATE/catalogs`:
 
 | Changed | Run |
 |---|---|
-| a prior file or `fit_config.py` | `test_fit_config.py`, `test_nss_priors.py`, `test_jax_prior.py` |
-| the likelihood or emulator | `test_jax_loglike.py`, `test_mass_marginal.py` |
-| the dust cap | `test_dust_prior.py` |
-| postprocessing, spectra, catalogue | `test_postprocess_nss.py`, `test_spectra_nss.py` |
-| worker processes (`--worker`, `fit_engine.py`) | `test_compile_once.py` (~10 min) |
-| job scripts, status or shards | `test_pipeline_status.py` (~1 min), `test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
+| a prior file or `fit_config.py` | `tests/test_fit_config.py`, `tests/test_nss_priors.py`, `tests/test_jax_prior.py` |
+| the likelihood or emulator | `tests/test_jax_loglike.py`, `tests/test_mass_marginal.py` |
+| the dust cap | `tests/test_dust_prior.py` |
+| postprocessing, spectra, catalogue | `tests/test_postprocess_nss.py`, `tests/test_spectra_nss.py` |
+| worker processes (`--worker`, `fit_engine.py`) | `tests/test_compile_once.py` (~10 min) |
+| job scripts, status or shards | `tests/test_pipeline_status.py` (~1 min), `tests/test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
 | a new environment | `check_setup.py` (§2) |
 
 ## 8. Known limits

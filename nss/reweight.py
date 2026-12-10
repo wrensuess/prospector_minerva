@@ -551,7 +551,7 @@ def prior_name(cfg):
 
 
 def refit_line(summary, new_cfg):
-    """CATALOG ID PRIOR SEED, as in blanca/*_tasks.txt."""
+    """CATALOG ID PRIOR SEED, as in blanca/runs/*/*_tasks.txt."""
     seed = (summary.get("settings") or {}).get("seed")
     return f"{os.path.basename(str(summary.get('catalog')))} {summary.get('id')} {prior_name(new_cfg)} {seed}"
 

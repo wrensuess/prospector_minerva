@@ -1,6 +1,6 @@
 # NSS fitter: current status
 
-**As of 2026-12-09.** The current state of the NSS fitter (blackjax nested slice sampling with
+**As of 2026-12-10.** The current state of the NSS fitter (blackjax nested slice sampling with
 the E-FSPS emulator, branch `nss-efsps`, folder `nss/`). The other path, dynesty + Parrot on
 branch `speedup-dynesty`, is not covered here. What is left to do, in what order, and every
 decision with its date: [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md). Setup, code map and
@@ -25,13 +25,14 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   stored draws (`0477777`; §4), then the code of the seed-noise study's second round
   (`0fe2101`; §3.2); each of these was tested on Blanca and committed on its own branch first.
   Then the study of narrow solutions that some seeds miss (`bbba4d7`; §3.4), Mac fits only.
-  Then the task lists of the stage-2 and stage-3 prior refits with their builder (the M5
+  Then the task lists of the stage-2 and stage-3 prior refits with the script that builds them (the M5
   thread; `272562d`; §2.4), which add no fitter code. Then the stored weighted posterior and
-  the re-weighting tool (the P1 thread; `9ab8392`; §2.6).
+  the re-weighting tool (the P1 thread; `9ab8392`; §2.6). On 2026-12-10 the files of `nss/`
+  were sorted into folders by role; the run code stays at the top and computes what it did
+  (§4, last entry; HANDOFF §4).
 - **Being worked on:** the production mass prior: Wren has tentatively chosen Leja+20 made
   flat below 10⁹ (2026-12-09), final after she talks to Joel (§3.5). A close-pair photo-z
-  test for the faint end (Z5 thread; §3.5). The re-organisation of `nss/`: Wren approved the
-  map in outline, the move is next (the coordinator; §3.3).
+  test for the faint end (Z5 thread; §3.5).
 - **Open:** photo-z still trails eazy (on the stage-2 set 10.3% outliers, 8.7% with a mass
   prior flat at low mass, eazy 6.3%; §2.4); the split between two redshift solutions moves
   from seed to seed by more than any quoted error (§3.2); a narrow solution is found by only
@@ -71,12 +72,12 @@ give the same fit with asynchronous chains, with blackjax's, and on Blanca (same
 log Z and stored draws). Logs: private `results/merge_r8_20261208/`.
 
 Tests on the seed-noise second round's code (Mac, 2026-12-09, the coordinator): both test
-files pass, the builder reproduces the task list, and rerunning the analyses of both rounds
+files pass, the script that builds the task list reproduces it, and rerunning the analyses of both rounds
 reproduces the stored numbers and tables. Logs: private `results/merge_r9_20261209/`.
 
 Tests on the stage-2 and stage-3 task lists (Mac, 2026-12-09, the coordinator): the merge adds
-seven files and changes none; the builder's test reproduces the committed lists and
-`test_fit_config.py` loads the new prior file. No fit was run: no fit can change.
+seven files and changes none; the test of the script that builds the lists reproduces them and
+`tests/test_fit_config.py` loads the new prior file. No fit was run: no fit can change.
 
 Tests on the stored posterior and the re-weighting tool (Mac, 2026-12-09): the P1 thread ran
 its three new test files, the seed-noise test and the status tests on the merged tree; the
@@ -85,6 +86,18 @@ and `test_pipeline_status` on the same commit, and one short fit of UNCOVER 5885
 (119 kB) reads back with the percentiles of the fit's own summary. The sampling code is
 unchanged, so no fit was re-run on Blanca; the first Blanca run with the store is its check
 there (Wren, 2026-12-09: no separate run for it).
+
+Tests on the re-organisation (Mac, 2026-12-10, a sub-agent and then the coordinator): every
+test file gives the same result from its new folder as before the move: 24 pass (16 in
+`tests/`, the 7 of `studies/`, and the test of the prior-refit task lists);
+`tests/test_prior_start.py` ends FAIL with the same numbers as before (§3.11); the two that
+need arguments (`test_postprocess_nss.py`, `test_spectra_nss.py`) were not run in full. A
+bundle built from the new layout holds the run code, `priors/`, `tests/`, `blanca/`,
+`studies/` and the 12 catalogue subsets. From the unpacked bundle, without the private
+folder as on Blanca: seven tests pass (among them the five that use study code), the
+fake-fit rehearsal passes, and short real fits of UNCOVER 58858 and of a MINERVA test galaxy
+write stores that read back. The run code changed in two text strings only, so no fit was
+run on Blanca; the first Blanca job from a new bundle confirms the layout there.
 
 ## 2. Current settings and numbers
 
@@ -329,9 +342,15 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 | 0.65–0.8 | 3% (2,795) | 0.07 | 1% (4,421) | 0.04 |
 | above 0.8 | 3–4% (13,217) | 0.06 | 1% (10,378) | 0.04 |
 
-  On the spec-z set the errors step up below 0.5. On the catalogue set they stay near the
-  seed level down to 0.2. So 0.5 is right for the bright spec-z galaxies and cautious for
-  the faint catalogue: at 0.35 the catalogue set's refits would fall from 5.7% to 2.4%.
+  On the spec-z set the errors step up below 0.5; on the catalogue set they look near the
+  seed level down to 0.2. The table is a rough guide only: its rows are compared with seed
+  pairs of other galaxies, and the rows below 0.5 are the galaxies most sensitive to the
+  prior. Like for like (galaxies with both a refit and a second seed, as above), below 0.5
+  a re-weighted fit differs from a refit by 0.07 dex in log M at the 90th percentile against
+  0.05 from a second seed on the spec-z set (140 rows), and by 0.11 against 0.04 on the
+  catalogue set (39 rows). So below 0.5 re-weighting is worse than a refit on both sets, a
+  lower threshold for the faint catalogue is not established, and 0.5 stays (confirmed by
+  Wren, 2026-12-09).
   The threshold is `--min-ess-frac` of `reweight.py`.
 - **Limits:** re-weighting cannot add a redshift solution the fit never found, and f does not
   flag that. The study used the 4,000 equal-weight draws those fits stored; on 58 Mac cases
@@ -412,21 +431,43 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   collected products (plan P4); Gate B's solution-weight criterion is stated as a share of
   galaxies (R4, R5).
 
-### 3.3 The code is not organised by role
-- **What:** `nss/` mixes the fitter (22 of its 79 top-level Python files) with 24 tests and
-  about 33 studies, builders and old helpers, so a new user cannot see what production needs.
-  Also in it: 259 tracked log and result files of old reference runs, of which the tests read
-  a few; 21 task lists of finished runs in `blanca/`; 12 private catalogue subsets that
-  `make_bundle.sh` picks up from `nss/` (git-ignored, never committed, but they belong in the
-  private folder). Three committed files hold paths to folders on Wren's Mac (`make_csv.py`,
-  `blanca/make_benchmark_sample.py`, `blanca/README.md`), and `blanca/m5_refit57_tasks.txt`
-  has no builder.
-- **Owner:** the coordinator. **Next:** Wren approved the map in outline (2026-12-09): the
-  old logs and results leave the tree, task lists go to `blanca/runs/`, the private
-  catalogue subsets go to a catalogue folder outside the repository, and no prior file is
-  deleted. One move of everything but the fitter's own 22 files, which cannot change a fit,
-  before new threads start. Until then additions follow the rules of PRODUCTION_PLAN §4.7.
-  Plan O11.
+### 3.3 The run code has no layout of its own
+- **What:** since the re-organisation of 2026-12-10 (§4, last entry) the top of `nss/` holds
+  only the run code (24 Python files), the three data files it reads and the docs. Left over:
+  - The run code is not a package yet, and scripts are run from `nss/`. Making it one edits
+    the run code, so it lands before Gate A or after production, with a same-seed fit on
+    Blanca (plan O11).
+  - Five tests of the run code use study code (`tests/test_lockstep.py`,
+    `test_lockstep_wiring.py`, `test_posterior_store.py`, `test_mass_prior_kinds.py`,
+    `test_dust_prior.py`), so the Blanca bundle ships `studies/` as well.
+  - Four scripts hold fixed paths on Wren's Mac (`legacy/make_csv.py`,
+    `make_inputs/dja_specz_catalog.py`, `blanca/runs/benchmark/make_benchmark_sample.py`,
+    `blanca/runs/benchmark/make_specz_sample.py`), as does `blanca/README.md`;
+    `blanca/runs/prior_refits/m5_refit57_tasks.txt` has no script that builds it.
+  - Analysis scripts in the private folder written before the move name the old places
+    (`photoz_metrics.py`, `test_mass_marginal.py` and others at the top of `nss/`). They are
+    records of finished work; each needs its path line changed when it is next used.
+  - The run files are not tidy inside (review by reading, 2026-12-10; nothing was run).
+    Three files do several jobs: `nss_jax.py` holds the sampler loop, the command line of
+    a fit and the worker mode; `fit_config.py` also holds the show, compare and plot
+    commands; `pipeline_status.py` also checks files and packs shards, and
+    `make_catalog_nss.py`'s `main` is 353 lines. About half of `nss_efsps.py` is the
+    retired first sampler and about a third of `lockstep_strategy.py` is used only by
+    tests and studies. Shard files are read by three separate pieces of code
+    (`pipeline_status.py`, `make_catalog_nss.py`, `reweight.py`); weighted percentiles are
+    written in `posterior_store.py` and in `postprocess_nss.py`. The reviewers estimate
+    that about 850 of the 10,800 lines are history notes, unused options or copies. Four
+    small files could merge into their only users (`efsps_fast_lines.py`,
+    `malloc_tools.py`, `dust_prior.py`, and `mass_functions.py` with
+    `tabulated_mass_prior.py`), which would leave 20 or 21 files. None of this changes
+    what a fit computes; what the review found that can go wrong is in §3.11.
+- **Owner:** the coordinator. **Next:** the clean-up inside the run files is the next
+  thread, after the move is committed (Wren, 2026-12-10): the plot commands get their own
+  file, retired code moves to `legacy/`, the update that production uses is kept compact
+  and simple, repeated functions go into one shared file, comments explain the code as it
+  is (no history, no plan labels, no pointers a reader needs another file for), and what
+  the review found that can go wrong (§3.11) is fixed in the same work. The rest waits
+  (nothing before production needs it). New files follow the rules of PRODUCTION_PLAN §4.7.
 
 ### 3.4 A narrow solution is found by only some seeds
 - **What:** in a few galaxies a narrow redshift solution is found by some seeds and not by
@@ -554,16 +595,20 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   fine at 130). The real-galaxy tests passed at 32, so this is a caution.
 - `analyze_rhat.find_solutions` compares only neighbouring peaks and can merge two solutions
   (UDS 1201575, z 8.5 and 11.1); solution weights from it may undercount. Fixed in
-  `lockstep_compare.py`, not in `analyze_rhat.py` (plan R2 needs it).
-- `test_mass_marginal.py` fails on UDS 1201575 (z 8.5): 0.059 nats against its 0.01 limit, on
+  `studies/lockstep_compare.py`, not in `studies/analyze_rhat.py` (plan R2 needs it).
+- `tests/test_mass_marginal.py` fails on UDS 1201575 (z 8.5): 0.059 nats against its 0.01 limit, on
   the committed code too (plan R7).
 - In the M5 brute-force test, 1212906 with the COSMOS2020 file ends FAIL because all 52
   bound-peaked prior draws lie in the deep tail, which the test reports but does not judge; no
   disagreement measured. Not run: the other nine M5 files, and z > 6.1; the prior Wren
   chooses gets the test at every redshift before Gate A.
-- `test_dust_prior.py`'s prior-draw check fails on faint 1182609 (5–6e-3 nats against 1e-3),
+- `tests/test_dust_prior.py`'s prior-draw check fails on faint 1182609 (5–6e-3 nats against 1e-3),
   identically without the low-mass node: a limit of the mass integral on faint galaxies at
   prior draws.
+- `tests/test_prior_start.py` ends `RESULT: FAIL` on the committed code, with the same toy
+  numbers as on 2026-11-09 (HANDOFF §5): it marks the standard start losing the narrow mode,
+  which is what the prior start fixes, and a log Z scatter of 2.0–3.0× the quoted error on
+  the two-mode toys with the prior start. Its pass rule needs a look (plan R7).
 - The mass integral on real faint galaxies (total S/N < 5) and BB-only fits is unchecked (plan
   R7). The deep-tail aliasing is left alone: no posterior affected, fixing it costs +85% or more.
 - With the A_V cap on, the top-hat's effective log M prior is not flat (dusty solutions at low
@@ -580,6 +625,19 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - `blanca/tasklist_layout.sbatch` prints "--mem 40G" as fixed text in its memory line and in
   its message about using memory for the node's local disk, also when the job asked for
   another amount (found by the O5 thread; the printed text only).
+- Found by reading the run code (review of 2026-12-10; none was seen in a run):
+  `reweight.py` on a folder of fits (not shards) puts fits that ended as bad input on the
+  refit list, where a refit ends the same way; an unreadable shard index stops
+  `make_catalog_nss.py` and one damaged shard member stops `reweight.py`, while
+  `pipeline_status.py` falls back to the index's previous entry; for an id that occurs
+  twice in a catalogue `photometry.read_fits` takes the last row and
+  `fit_config.catalog_value` the first (whether any catalogue repeats an id is not
+  checked); Python callers that leave `strategy` out get `"blackjax"`, while the command
+  line, which production uses, defaults to `"async"`; `spectra_nss.py` has its own
+  commit look-up without the bundle fallback of `provenance.py`, so spectra made from a
+  Blanca bundle would record the E-FSPS commit as unknown; the text
+  `postprocess_nss.SPECTRA_STATUS` writes into every `_post.h5` still says no stellar
+  library reproduces the emulator, which `spectra_nss.py` has since solved.
 - RSS units in the fit JSON are not yet checked. The Z1 results sit under `<RUN>/mass/`; a Z1 task list written now (prior
   `production`) must not be paired with them.
 
@@ -699,7 +757,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 **Priors spread over five places.**
 - (a) A fit's prior came from efsps defaults, presets, the dust cap, efsps's tables and command
   flags; nothing showed the final prior, postprocessing rebuilt from defaults, the A_V cap applied
-  only through `nss_jax.py`, and `combine_windows.py` used efsps's n(z) instead of the fit's
+  only through `nss_jax.py`, and `legacy/combine_windows.py` used efsps's n(z) instead of the fit's
   prior.
 - (b) One TOML prior file per run, checked, hashed and shown by `fit_config.py`, stored with every
   fit; every rebuild uses the stored copy; the cap is applied inside the mass integral, and paths
@@ -719,7 +777,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 
 **Spec-z truth gave one spectrum to several sources.**
 - (a) The catalogue's z_spec match handed one spectrum to several neighbours.
-- (b) `dja_specz_catalog.py` assigns each DJA v4.5 grade-3 spectrum to one MINERVA source by the
+- (b) `make_inputs/dja_specz_catalog.py` assigns each DJA v4.5 grade-3 spectrum to one MINERVA source by the
   segmentation map at the spectrum position, never by photo-z, with Wren's rules for shreds,
   blends, distant owners and `use_phot = 0`. The truth lives in a separate file; catalogue copies
   keep every value unchanged.
@@ -804,19 +862,37 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   Xeon Gold 6230 (§2.2). The fitter builds either strategy in `fit_engine.nss_algorithm`; the
   strategy is part of the engine key, so a worker never reuses an engine compiled for the other
   one, and each fit's JSON records it. `nss_jax.py` defaults to `--strategy async`;
-  `--strategy blackjax` runs blackjax's own. `diagnose_nss.py` and `profile_nss.py` keep
+  `--strategy blackjax` runs blackjax's own. `studies/diagnose_nss.py` and `studies/profile_nss.py` keep
   blackjax as their default, because their reference numbers are blackjax's. Costed and
   dropped: several candidate points per slice step, the scheme first planned, would compute
   4–9× more evaluations, not fewer.
 - (c) `12b3803` (2026-12-08, the strategy); `b37064f` (2026-12-08, inside the fitter and the
   default).
 
+**The code was not organised by role.**
+- (a) `nss/` held 85 Python files at its top, of which 24 are the run code; the rest were
+  tests, validation studies, scripts that make input files and old helpers, so a new user
+  could not see what production needs. Also in it: 255 tracked logs and results of old
+  reference runs, the task lists of finished runs loose in `blanca/`, and the 12 private
+  catalogue subsets (git-ignored, never committed, but inside the public repository's folder).
+- (b) One move, by the map Wren approved on 2026-12-09. Tests went to `tests/`, validation
+  studies with their tests to `studies/`, scripts that make input files to `make_inputs/`,
+  the task lists of finished runs with the scripts that build them to `blanca/runs/<run>/`,
+  superseded code to `legacy/`. The old logs and results left the tree (git history keeps
+  them; the four reference files the tests read are in `tests/`). The private subsets went
+  to `nss_private_handoff/catalogs/`, where tests read them and `blanca/make_bundle.sh` takes
+  them from; the bundle still puts them beside the code. The run code did not move, and no
+  prior file was touched. Tests: §1. Left over: §3.3.
+- (c) The re-organisation commit of 2026-12-10 (the one after `f8eb89d`).
+
 ## 5. Where things live
 
-- **Code:** `wrensuess/prospector_minerva`, branch `nss-efsps`, folder `nss/`; one branch per
+- **Code:** `wrensuess/prospector_minerva`, branch `nss-efsps`, folder `nss/` (the run code at
+  its top, everything else in folders by role: HANDOFF §4); one branch per
   thread while its task is in progress (HANDOFF §7). efsps-photfit at `6d5ab6d`, unmodified.
   Blanca details and commands: `nss/blanca/README.md`.
-- **Private results:** `nss_private_handoff/` (`PRIVATE_STATUS.md` has per-galaxy numbers):
+- **Private results:** `nss_private_handoff/` (`PRIVATE_STATUS.md` has per-galaxy numbers;
+  the catalogue subsets `minerva_*.fits` are in `catalogs/`):
   Z1 in `benchmark/v45/` (M5's studies, the dropped-posterior evidence and seed repeats in
   `m5/`), the spec-z truth in `benchmark/specz_v45/`, scale runs in `results/load_test/` and
   `load_test2/`, S2+S3 in `results/s2s3_compile_once/`, S5 in `lockstep_s5/`, M5's refits in

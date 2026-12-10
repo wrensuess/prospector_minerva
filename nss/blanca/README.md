@@ -22,8 +22,10 @@ Layout on Blanca (next to the prospector session's `/projects/$USER/speedtest/`)
 ## Code: the bundle (Mac → Blanca, every time the code changes)
 
 1. On the Mac, build the bundle. It prints an md5 to compare on Blanca, and records the
-   commits it was built from in `nss_test/BUNDLE_INFO.txt`:
-   `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
+   commits it was built from in `nss_test/BUNDLE_INFO.txt`. `NSS_PRIVATE` names the private
+   folder: the MINERVA catalogue subsets are taken from its `catalogs/` and the build lists
+   them; without it the bundle has no MINERVA galaxies (it says so):
+   `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit NSS_PRIVATE=/Users/wren/Projects/minerva/nss_private_handoff bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
 2. On the Mac, copy it (Duo push), then delete it (it is rebuilt from its commit if needed;
    bundles never go in the home folder):
    `scp /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/`
@@ -116,22 +118,18 @@ gives an Lmod error.
     older runs are found where they are), but production runs must set it to scratch, since
     `/projects` has ~27 GB free. Task-list and catalogue paths stay relative to `nss_test/`.
     E.g. 1052 fits, 100 per element:
-    `mkdir -p /scratch/alpine/$USER/nss_results && sbatch --array=0-10 --export=ALL,TASKLIST=blanca/pp_specz1k_tasks.txt,RUN=specz1k_pp,CHUNK=100,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
+    `mkdir -p /scratch/alpine/$USER/nss_results && sbatch --array=0-10 --export=ALL,TASKLIST=blanca/runs/benchmark/pp_specz1k_tasks.txt,RUN=specz1k_pp,CHUNK=100,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
     Submit each element once: a second job for the same lines while the first is still in
     `squeue` (running, pending or requeued) stops at once with exit 7 (see "Exit status").
 12. **Catalogues after the arrays: `catalog_runs.sbatch`**, with a dependency on them (it
     reports every fit's state with `pipeline_status.py`, then builds the collected HDF5 files
     and FITS catalogues per catalogue and seed, reading the shards in place and the per-file
     layout of older runs); pass the arrays' `RESULTS_ROOT`:
-    `sbatch --dependency=afterany:<arrayjob> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/pp_specz1k_tasks.txt catalog_runs.sbatch`
-13. Profiling and older tests:
-    - one-core profile on CASA's own nodes (≤4 h): `sbatch profile_nss.sbatch`. The numerics
-      tests run first (reduced size) and the job stops if they fail; then lane counts, the
-      cost of each component inside the NSS step, and the two candidate fixes;
-    - one-core profile on preemptable nodes, the short variant set (submit 2–3 times to
-      sample node types):
-      `sbatch --partition=blanca --account=blanca-casa --qos=preemptable --requeue --time=02:00:00 --export=ALL,PROFILE_ARGS="--skip-micro --variants baseline fix_twopoint fix_tables baseline" profile_nss.sbatch`
-    - 20 seeds of one galaxy in the production layout: `sbatch fullfit_layout.sbatch`;
+    `sbatch --dependency=afterany:<arrayjob> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/runs/benchmark/pp_specz1k_tasks.txt catalog_runs.sbatch`
+13. Other checks:
+    - the one-core profile (`profile_nss.sbatch`) and 20 seeds of one galaxy in the production
+      layout (`fullfit_layout.sbatch`) are superseded: the scripts are in `legacy/blanca/`
+      since 2026-12-10, are not in the bundle and are not kept running;
     - the binding check: `sbatch --hint=nomultithread check_binding.sbatch`.
 
 Check jobs with `squeue -u $USER -o "%.12i %.20j %.9T %.10M %R"`. Slurm's `.out`/`.err` files
@@ -379,7 +377,7 @@ It prints `DONE n, FIT n, POST n, SPEC n, BAD_INPUT n, GAVE_UP n` and how many a
 shards, then any `DAMAGED` shard or fit, `BAD_INPUT` and `GAVE UP` fits with their reasons. Fits
 finished but not packed yet show as `FIT` (they are on a node's disk). It reads one index per
 shard (and stats its tar), so it takes seconds: 230,000 fits in 1,150 shards in 3.5 s on the
-Mac (`test_pipeline_status.py`, 2026-12-07). `--verify` also reads every packed member and
+Mac (`tests/test_pipeline_status.py`, 2026-12-07). `--verify` also reads every packed member and
 checks its crc32 (reads all the data: minutes for a large run). It is read-only and safe to
 run while jobs of the run are running: it removes, renames and records nothing. Only the job
 script cleans (`--clean`, on the node's own files, while it holds the element's lock); never
@@ -469,7 +467,7 @@ damaged-file state, json statuses, failure attribution, circuit breaker, exit co
 file killed mid-append, cut short, zero-filled or without its index, a requeue between two
 packs, the spectra drains, the fit workers (a worker dying charges only its fit; every worker
 failing before its first fit trips the breaker; their logs packed), the status of a 230,000-fit
-run) are in `test_pipeline_status.py`,
+run) are in `tests/test_pipeline_status.py`,
 which runs anywhere (~1 min), with the shard under read errors (retried; if they persist nothing
 dropped or cut), zeroed blocks, a re-packed fit's damaged copy, a second writer, overlapping
 shards and a 720,000-line task list. The lock under a race (8 jobs at once, a stale lock, a slow
@@ -491,7 +489,8 @@ fits (too few for restart 2), 20 lb slots for 20 lines (restart 2 pass 1 cannot 
 preemption of restart 1:
 `cd /Users/wren/Projects/minerva/prospector_minerva_nss/nss && /Users/wren/envs/nss/bin/python blanca/rehearsal/rehearse.py --work /private/tmp/nss_rehearsal`
 It must end `REHEARSAL RESULT: PASS`. With the real fitter and spectra (only Slurm and
-loadbalance faked; the private catalogues in `nss/`, and `--efsps-env ~/envs/efsps --efsps-src
+loadbalance faked; the private catalogues must sit at the top of the code folder the job runs
+in, which `nss/` no longer holds since 2026-12-10: run it from an unpacked bundle, which has them; and `--efsps-env ~/envs/efsps --efsps-src
 <E-FSPS> --efsps-lib <slim library> --efsps-parent <efsps-photfit>`): `--mode real-chaos
 --tasklist blanca/restart_test_tasks.txt --extra "--n-live 200 --num-delete 20"` plays the
 whole restart test (33 min on the Mac; PASS 2026-12-08, every stage acted on the real workers); `--mode missing --tasklist blanca/restart_test_tasks.txt`
@@ -510,11 +509,11 @@ the whole test 36 min; results in "Second run" below and in STATUS §2.5. The sh
 Blanca (`module load slurm/blanca` first).
 
 1. Mac, the bundle (~1 min) and its copy (~1 min, Duo push):
-   `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
+   `EFSPS_PARENT=/Users/wren/Projects/minerva/efsps-photfit NSS_PRIVATE=/Users/wren/Projects/minerva/nss_private_handoff bash /Users/wren/Projects/minerva/prospector_minerva_nss/nss/blanca/make_bundle.sh`
    `scp /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/ && rm /Users/wren/Projects/minerva/prospector_minerva_nss/bundles/nss_blanca_bundle.tar.gz`
 2. Blanca, unpack (~1 min) and make the task list (seconds):
    `mkdir -p /projects/$USER/nss_blanca && cd /projects/$USER/nss_blanca && tar -xzf ../nss_blanca_bundle.tar.gz && md5sum ../nss_blanca_bundle.tar.gz && cat nss_test/BUNDLE_INFO.txt && rm ../nss_blanca_bundle.tar.gz`
-   `cd /projects/$USER/nss_blanca/nss_test/blanca && { awk 'NF {$3 = "production"; $4 = 0; print}' pp_specz1k_tasks.txt; awk 'NF {$3 = "production"; $4 = 1; print}' pp_specz1k_tasks.txt; } | head -2000 > load_test_tasks.txt && wc -l load_test_tasks.txt`
+   `cd /projects/$USER/nss_blanca/nss_test/blanca && { awk 'NF {$3 = "production"; $4 = 0; print}' runs/benchmark/pp_specz1k_tasks.txt; awk 'NF {$3 = "production"; $4 = 1; print}' runs/benchmark/pp_specz1k_tasks.txt; } | head -2000 > load_test_tasks.txt && wc -l load_test_tasks.txt`
    (must say 2000: elements 0-99.)
 3. Blanca, submit (seconds):
    `mkdir -p /scratch/alpine/$USER/nss_results && sbatch --array=0-99 --export=ALL,TASKLIST=blanca/load_test_tasks.txt,RUN=load_test,CHUNK=20,EXTRA="--no-full-npz --n-live 200 --num-delete 20",RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`

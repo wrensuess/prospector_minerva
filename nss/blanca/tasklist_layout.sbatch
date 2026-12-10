@@ -1,8 +1,8 @@
 #!/bin/bash -l
 # Many different NSS fits in the production layout (21 tasks per node, CURC loadbalance, one
 # physical core per fit), as a job ARRAY: element i runs lines [CHUNK i + 1, CHUNK (i + 1)] of a
-# task list, one fit per line:   CATALOG ID PRIOR SEED   (blanca/make_dust_tasks.py and
-# blanca/make_benchmark_sample.py write them). PRIOR names the prior file priors/<PRIOR>.toml
+# task list, one fit per line:   CATALOG ID PRIOR SEED   (blanca/runs/dust/make_dust_tasks.py and
+# blanca/runs/benchmark/make_benchmark_sample.py write them). PRIOR names the prior file priors/<PRIOR>.toml
 # (fit_config.py; e.g. production): the fit runs with nss_jax.py --priors priors/<PRIOR>.toml and
 # stores that prior; a PRIOR without its file stops the element (exit 9) before any work.
 # Production settings otherwise (nss_jax.py defaults): n_live 1000, num_delete 100, 32 inner steps,
@@ -92,7 +92,7 @@
 #   (a bash error before the first status could also give 1, 2 or 127)
 #
 # Settings (via --export=ALL,NAME=value,...):
-#   TASKLIST   task list, relative to nss_test/            (default blanca/dust_tasks.txt);
+#   TASKLIST   task list, relative to nss_test/            (default blanca/runs/dust/dust_tasks.txt);
 #              its catalogue paths are relative to nss_test/ too
 #   RUN        output folder name under RESULTS_ROOT        (default dust48)
 #   RESULTS_ROOT where run folders go                       (default $NSS_ROOT/results; production:
@@ -180,7 +180,7 @@ export SLURM_EXPORT_ENV=ALL
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
-TASKLIST=${TASKLIST:-blanca/dust_tasks.txt}
+TASKLIST=${TASKLIST:-blanca/runs/dust/dust_tasks.txt}
 RUN=${RUN:-dust48}
 RESULTS_ROOT=${RESULTS_ROOT:-$NSS_ROOT/results}
 CHUNK=${CHUNK:-20}

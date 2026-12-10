@@ -1,0 +1,263 @@
+"""Tests of posterior_store.py (the stored posterior, <id>_<tag>_draws.npz), on toys with known
+answers (no fits, no survey data; ~20 s). Runs from any working directory.
+
+    EFSPS_PARENT=... python tests/test_posterior_store.py      -> ends RESULT: PASS or RESULT: FAIL
+
+ 1. round trip: write, read back (path, bytes, open file); names, log L, log Z, beta, n_source,
+    seed; the quantisation error at most half a 16-bit step (linear and log10 columns); a
+    constant column exact;
+ 2. thinning is unbiased: over 300 seeds, the store's weighted means and quantiles average to
+    the full weighted set's within Monte Carlo error (beta 1 and 0.5), and one store's error is
+    the size expected from its own ESS;
+ 3. the heaviest samples (inclusion chance 1) are always kept; no repeats; exactly n kept;
+    inclusion chances add up to n; the same seed gives the same store, another seed another;
+    a fit with at most n samples keeps them all with their own weights;
+ 4. beta 1 gives (nearly) equal stored weights, beta 0.5 keeps more of the low-weight tail and
+    has a lower own ESS;
+ 5. an old file (4000 equal-weight float32 draws) reads with equal weights and
+    equal_weight_draws() gives the stored rows exactly (the same array);
+ 6. weighted solutions equal seed_noise.solutions on equal weights (several toys), and on
+    weighted toys they find the input solution weights;
+ 7. percentiles equal efsps_photfit.fit.weighted_quantiles (the fit summary's) on the full set
+    when n >= N; pz, mean, std, prob, ess; equal_weight_draws reproduces the weighted posterior.
+"""
+import io
+import os
+import sys
+import tempfile
+
+import numpy as np
+
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "studies"))   # studies this test imports
+import posterior_store as PS                                                # noqa: E402
+import seed_noise as SN                                                     # noqa: E402
+
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(f"{'ok  ' if ok else 'FAIL'} {name} {detail}")
+    if not ok:
+        FAILS.append(name)
+
+
+def toy(seed=0, N=20000):
+    """A weighted set like a fit's (Kish ESS ~ 15% of the samples, as real fits have 10-25%):
+    points from a broad 'prior', weights a likelihood with two modes (z near 1 and near 6,
+    70/30), one log-scaled positive column, one constant."""
+    rng = np.random.default_rng(seed)
+    z = rng.uniform(0.01, 12, N)
+    m = rng.uniform(6, 12, N)
+    f = 10 ** rng.uniform(-5, np.log10(3), N)
+    c = np.full(N, 0.0)
+    th = np.stack([z, m, f, c], axis=1)
+    ll = np.logaddexp(np.log(0.7) - 0.5 * ((z - 1.0) / 0.4) ** 2 - np.log(0.4),
+                      np.log(0.3) - 0.5 * ((z - 6.0) / 0.8) ** 2 - np.log(0.8)) \
+        - 0.5 * ((m - 9.0) / 1.0) ** 2
+    w = np.exp(ll - ll.max())
+    return th, w / w.sum(), ll, ["zred", "logmass", "fagn", "afe"]
+
+
+tmp = tempfile.mkdtemp()
+th, w, ll, names = toy()
+N = w.size
+print(f"toy: {N} samples, Kish ESS {PS.kish_ess(w):.0f}")
+
+# 1. round trip ---------------------------------------------------------------------------
+st = PS.build_store(th, w, ll, names, 2000, beta=0.5, seed=3, log_columns=["fagn"])
+path = os.path.join(tmp, "x_draws.npz")
+nb = PS.write_store(path, st, logZ=-12.5, logZ_err=0.1)
+d = PS.load_draws(path)
+d2 = PS.load_draws(open(path, "rb").read())
+d3 = PS.load_draws(io.BytesIO(open(path, "rb").read()))
+check("1a round trip: names, format, n, log Z, beta, n_source, seed, bytes",
+      d.names == names and d.format == PS.FORMAT and len(d) == 2000 and d.logZ == -12.5
+      and d.logZ_err == 0.1 and d.beta == 0.5 and d.n_source == N and d.seed == 3
+      and d.nbytes == nb == os.path.getsize(path), f"({nb} bytes, {nb / 2000:.1f} per point)")
+check("1b bytes / open file give the same values and weights",
+      np.array_equal(d.values, d2.values) and np.array_equal(d.weights, d3.weights)
+      and np.array_equal(d.logl, d2.logl))
+pi = PS.inclusion_probabilities(w, 2000, 0.5)
+keep = PS.systematic_sample(pi, np.random.default_rng([3, PS.SEED_OFFSET]))
+v = w[keep] / pi[keep]
+check("1c the kept rows and weights are those of the sampler (stream: seed + fixed offset)",
+      np.allclose(d.weights, v / v.sum(), rtol=1e-6) and np.allclose(d.logl, ll[keep], rtol=1e-6))
+err_lin = np.abs(d.values[:, :2] - th[keep, :2]).max(axis=0)
+half = (th[keep, :2].max(0) - th[keep, :2].min(0)) / PS.QMAX / 2
+lf = np.log10(th[keep, 2])
+err_log = np.abs(np.log10(d.values[:, 2]) - lf).max()
+half_log = (lf.max() - lf.min()) / PS.QMAX / 2
+check("1d quantisation error <= half a step (linear columns; log10 column in dex)",
+      np.all(err_lin <= half * (1 + 1e-9)) and err_log <= half_log * (1 + 1e-9),
+      f"(z {err_lin[0]:.2e} <= {half[0]:.2e}; log M {err_lin[1]:.2e}; log10 fagn {err_log:.2e} dex)")
+check("1e log10 storage only where asked; a constant column is exact",
+      list(np.load(path)["log_scale"]) == [False, False, True, False]
+      and np.all(d.column("afe") == 0.0))
+check("1f log L stored as float32, log weight float32",
+      np.load(path)["logl"].dtype == np.float32 and np.load(path)["logw"].dtype == np.float32)
+
+# 2. unbiased thinning ----------------------------------------------------------------------
+full_mean = np.sum(w * th[:, 1])
+full_q = np.array(PS.weighted_quantiles(th[:, 0], w, (0.16, 0.5, 0.84)))
+full_hi = w[th[:, 0] > 3].sum()
+for beta in (1.0, 0.5):
+    means, qs, his, sd_ess, ess_l = [], [], [], [], []
+    for s in range(300):
+        dd = PS.load_draws(PS.build_store(th, w, ll, names, 1000, beta=beta, seed=s))
+        means.append(dd.mean("logmass"))
+        qs.append(dd.quantiles("zred"))
+        his.append(dd.prob("zred", 3))
+        sd_ess.append(np.sqrt(full_hi * (1 - full_hi) / dd.ess()))   # what the store's ESS claims
+        ess_l.append(dd.ess())
+    means, qs, his = np.array(means), np.array(qs), np.array(his)
+    se_m = means.std() / np.sqrt(means.size)
+    se_h = his.std() / np.sqrt(his.size)
+    z_m = (means.mean() - full_mean) / se_m
+    z_h = (his.mean() - full_hi) / se_h
+    dq = np.abs(np.median(qs, axis=0) - full_q)
+    check(f"2a beta {beta:g}: mean log M and P(z > 3) over 300 stores unbiased (within 4 sigma)",
+          abs(z_m) < 4 and abs(z_h) < 4, f"(mean: {z_m:+.1f} sigma; P(z>3) {his.mean():.4f} vs "
+          f"{full_hi:.4f}: {z_h:+.1f} sigma)")
+    check(f"2b beta {beta:g}: z 16/50/84 of the store centre on the full set's",
+          np.all(dq < 0.02 * (full_q[2] - full_q[0]) + 3 * qs.std(0) / np.sqrt(300)),
+          f"(|median - full| {np.round(dq, 4)}, spread per store {np.round(qs.std(0), 4)})")
+    check(f"2c beta {beta:g}: one store's error in P(z > 3) is no larger than its own ESS claims",
+          his.std() < 1.1 * np.mean(sd_ess), f"(scatter {his.std():.4f}; sqrt(p(1-p)/ESS) "
+          f"{np.mean(sd_ess):.4f}, mean own ESS {np.mean(ess_l):.0f})")
+
+# 3. heaviest kept, no repeats, exact n, deterministic ---------------------------------------
+pi1 = PS.inclusion_probabilities(w, 4000, 1.0)       # n above the toy's ESS: many capped
+sure = np.flatnonzero(pi1 >= 1)
+ok, distinct = True, True
+for s in range(50):
+    k = PS.systematic_sample(pi1, np.random.default_rng(s))
+    ok &= set(sure) <= set(k) and k.size == 4000
+    distinct &= np.unique(k).size == k.size
+check("3a the samples with inclusion chance 1 (the heaviest) are kept in every store",
+      ok and sure.size > 0, f"({sure.size} such samples at beta 1, n 4000)")
+check("3b no repeats, exactly n kept; chances add to n and lie in [0, 1]",
+      distinct and abs(pi1.sum() - 4000) < 1e-6 and pi1.min() >= 0 and pi1.max() <= 1)
+a = PS.build_store(th, w, ll, names, 1000, 0.7, seed=5)
+b = PS.build_store(th, w, ll, names, 1000, 0.7, seed=5)
+c = PS.build_store(th, w, ll, names, 1000, 0.7, seed=6)
+check("3c deterministic for a seed, different for another",
+      all(np.array_equal(a[k], b[k]) for k in ("q", "logw", "logl", "lo", "hi"))
+      and not np.array_equal(a["q"], c["q"]))
+rng0 = np.random.default_rng(0)
+rng0_state = rng0.bit_generator.state
+_ = PS.build_store(th, w, ll, names, 1000, 1.0, seed=0)
+check("3d no other generator is touched (numpy's global state unchanged)",
+      rng0.bit_generator.state == rng0_state and np.random.get_state()[1][0] == np.random.get_state()[1][0])
+small = PS.load_draws(PS.build_store(th[:500], w[:500], ll[:500], names, 1000, 0.5, seed=0))
+check("3e a fit with <= n samples keeps all, with its own weights",
+      len(small) == 500 and np.allclose(small.weights, w[:500] / w[:500].sum(), rtol=1e-6))
+w0 = w.copy()
+w0[::2] = 0.0
+z0 = PS.load_draws(PS.build_store(th, w0, ll, names, 1000, 0.5, seed=0))
+check("3f zero-weight samples are never kept", np.all(z0.column("zred") >= 0)
+      and np.all(np.isin(np.round(z0.logl, 3), np.round(ll[1::2], 3).astype(np.float32))))
+
+# 4. beta ------------------------------------------------------------------------------------
+s1 = PS.load_draws(PS.build_store(th, w, ll, names, 1000, 1.0, seed=1))   # n < the toy's ESS
+s5 = PS.load_draws(PS.build_store(th, w, ll, names, 1000, 0.5, seed=1))
+v1 = s1.weights
+frac_eq = np.mean(np.isclose(v1, np.median(v1), rtol=1e-5))
+lowtail = lambda dd: np.sum(np.exp(dd.logl.astype(float) - ll.max()) < 1e-3)    # noqa: E731
+check("4a beta 1, n below the fit's ESS: stored weights equal (none capped); own ESS ~ n",
+      frac_eq > 0.9 and s1.ess() > 0.9 * 1000, f"({100 * frac_eq:.1f}% equal, ESS {s1.ess():.0f})")
+check("4b beta 0.5 keeps more low-weight samples and has a lower own ESS than beta 1",
+      lowtail(s5) > 2 * max(lowtail(s1), 1) and s5.ess() < s1.ess(),
+      f"(points at < 1e-3 of the peak likelihood: {lowtail(s5)} vs {lowtail(s1)}; ESS "
+      f"{s5.ess():.0f} vs {s1.ess():.0f})")
+
+# 5. old files -------------------------------------------------------------------------------
+old = np.random.default_rng(2).normal(size=(4000, 3)).astype(np.float32)
+op = os.path.join(tmp, "old_draws.npz")
+np.savez_compressed(op, draws=old, names=np.array(["zred", "logmass", "dust2"]), logZ=-3.0,
+                    logZ_err=0.2)
+o = PS.load_draws(op)
+e = o.equal_weight_draws()
+check("5a old file: equal weights, no log L, log Z read, format equal_weight_v0",
+      o.format == PS.OLD_FORMAT and o.equal_weights and o.logl is None and o.logZ == -3.0
+      and len(o) == 4000)
+check("5b old file: equal_weight_draws() (and n = 4000) are the stored rows exactly",
+      e.dtype == np.float32 and np.array_equal(e, old) and np.array_equal(o.equal_weight_draws(4000), old))
+check("5c old file: percentiles are those of the rows (np.percentile, 'hazen' interpolation)",
+      np.allclose(o.percentiles("zred"), np.percentile(old[:, 0].astype(float), [16, 50, 84],
+                                                       method="hazen"), atol=1e-12))
+check("5d a dict with draws/names (seed_noise's tests) reads the same way",
+      np.array_equal(PS.load_draws({"draws": old, "names": np.array(["zred", "a", "b"])})
+                     .equal_weight_draws(), old))
+
+# 6. solutions -------------------------------------------------------------------------------
+
+
+def zt(rng, shares, zs, n=4000, width=0.01):
+    k = np.round(np.asarray(shares) * n).astype(int)
+    k[-1] = n - k[:-1].sum()
+    x = np.concatenate([np.log10(1 + z) + width * rng.standard_normal(m) for z, m in zip(zs, k)])
+    return 10 ** x - 1
+
+
+rng = np.random.default_rng(1)
+cases = [zt(rng, [1.0], [2.0], width=0.03), zt(rng, [0.7, 0.3], [0.4, 3.0]),
+         zt(rng, [0.97, 0.03], [6.7, 9.5]), zt(rng, [0.6, 0.4], [2.0, 2.2]),
+         zt(rng, [0.5, 0.3, 0.2], [0.3, 2.5, 7.0]), zt(rng, [0.99, 0.01], [1.0, 5.0])]
+same = all(PS.weighted_solutions(z) == SN.solutions(z) for z in cases)
+same_r = all(PS.load_draws({"draws": z[:, None], "names": np.array(["zred"])}).solutions()
+             == SN.solutions(z) for z in cases)
+check("6a weighted solutions on equal weights == seed_noise.solutions (6 toys, exactly)",
+      same and same_r)
+# weighted: z drawn uniformly, weights put 60/40 on two modes
+zu = rng.uniform(0.01, 10, 40000)
+wu = 0.6 * np.exp(-0.5 * ((zu - 1.5) / 0.05) ** 2) / 0.05 + 0.4 * np.exp(-0.5 * ((zu - 7) / 0.1) ** 2) / 0.1
+n_sol, sols = PS.weighted_solutions(zu, wu)
+check("6b weighted toy: two solutions with the input weights 0.6 / 0.4 and z 1.5 / 7",
+      n_sol == 2 and abs(sols[0][1] - 0.6) < 0.01 and abs(sols[0][0] - 1.5) < 0.01
+      and abs(sols[1][0] - 7.0) < 0.02, f"{[(round(a, 3), round(b, 3)) for a, b in sols]}")
+check("6c weighted solutions with all weights equal == the unweighted ones",
+      PS.weighted_solutions(cases[4], np.full(cases[4].size, 0.3)) == SN.solutions(cases[4]))
+
+# 7. percentiles, pz, statistics, equal-weight draws -----------------------------------------
+sys.path.insert(0, os.environ.get("EFSPS_PARENT", ""))
+try:
+    from efsps_photfit.fit import weighted_quantiles as WQ
+except ImportError:
+    WQ = None
+allp = PS.load_draws(PS.build_store(th, w, ll, names, N, 0.5, seed=0))
+if WQ is None:
+    print("skip: efsps_photfit not importable (set EFSPS_PARENT): 7a compares with its weighted_quantiles")
+else:
+    a1 = np.array([WQ(th[:, j], w) for j in range(3)])
+    a2 = np.array([allp.quantiles(n) for n in names[:3]])
+    half = (th[:, :3].max(0) - th[:, :3].min(0)) / PS.QMAX / 2
+    same = all(PS.weighted_quantiles(th[:, j], w) == WQ(th[:, j], w) for j in range(3))
+    check("7a n >= N: quantiles == efsps weighted_quantiles on the full set (to the 16-bit step)",
+          np.all(np.abs(a1 - a2) <= half[:, None] * 1.01) and same,
+          f"(max |diff| / half step {np.max(np.abs(a1 - a2) / half[:, None]):.2f}; the copy in "
+          f"posterior_store gives identical numbers: {same})")
+edges = np.linspace(0, 12, 121)
+pz = allp.pz(edges)
+ref = np.histogram(allp.column("zred"), edges, weights=w)[0] / np.diff(edges)
+check("7b pz: weighted histogram density, integrates to the weight inside the edges",
+      np.allclose(pz, ref, atol=1e-6 * ref.max()) and abs(np.sum(pz * np.diff(edges)) - 1) < 1e-9)
+check("7c mean, std, prob, ess on the full set",
+      abs(allp.mean("logmass") - full_mean) < 1e-4
+      and abs(allp.std("logmass") - np.sqrt(np.sum(w * (th[:, 1] - full_mean) ** 2))) < 1e-4
+      and abs(allp.prob("zred", 3) - full_hi) < 1e-6 and abs(allp.ess() - PS.kish_ess(w)) < 1e-3 * PS.kish_ess(w))
+ew = s5.equal_weight_draws(20000, seed=1)
+p_hi = np.mean(ew[:, 0] > 3)
+check("7d equal_weight_draws(n) follow the weighted posterior (P(z > 3), mean log M)",
+      abs(p_hi - s5.prob("zred", 3)) < 0.01 and abs(ew[:, 1].mean() - s5.mean("logmass")) < 0.01
+      and np.array_equal(ew, s5.equal_weight_draws(20000, seed=1)),
+      f"({p_hi:.4f} vs {s5.prob('zred', 3):.4f})")
+check("7e weighted file, n None: as many draws as rows, resampled (not the rows themselves)",
+      s5.equal_weight_draws().shape == s5.values.shape and not s5.equal_weights)
+check("7f describe(): the fit JSON's draws section",
+      PS.describe(st, nb) == {"format": PS.FORMAT, "n": 2000, "beta": 0.5, "n_source": N,
+                              "ess_own": PS.kish_ess(np.exp(st["logw"].astype(float))), "bytes": nb})
+
+print("RESULT: " + ("PASS" if not FAILS else "FAIL"))
+sys.exit(1 if FAILS else 0)

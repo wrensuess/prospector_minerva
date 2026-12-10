@@ -2,10 +2,12 @@
 blanca_runs/
 nautilus/
 smoke/
-results/*.npz
-!results/58858_free_L1000.npz
-!results/58858_jax_free_L1000.npz
-# Unreleased MINERVA photometry: private handoff folder only, never this public repo
+# Local fit outputs and logs (the old tracked ones are in git history; the reference fits the
+# tests read are in tests/)
+results/
+logs/
+# Unreleased MINERVA photometry: private handoff folder only ($NSS_PRIVATE/catalogs), never this
+# public repo; ignored in every folder
 minerva_*.fits
 *.fits
 __pycache__/
