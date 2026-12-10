@@ -1,12 +1,12 @@
 """Spectra and rest-frame colours for NSS fits, added to their per-galaxy files
-(<id>_<tag>_post.h5, postprocess_nss.py). ONE process builds E-FSPS SpecModel once and loops
+(<id>_<tag>_post.h5, postprocess.py). ONE process builds E-FSPS SpecModel once and loops
 over many galaxies: run it as the last step of each Blanca job (tasklist_layout.sbatch), not
 inside each fit, so SpecModel's ~1-2 GB is paid once per node instead of once per fit.
 
 Restartable: a galaxy whose file already has spectra (attrs["spectra"] starts with "computed")
 is skipped; each file is rewritten through a temporary copy and os.replace, so a job killed
 mid-write (preemptable queue) leaves the old file intact, and the requeued job redoes only
-the galaxies still missing. make_catalog_nss.py lists any galaxy without spectra; run this
+the galaxies still missing. make_catalog.py lists any galaxy without spectra; run this
 script on that list to catch up (any node, preemptable or not).
 
 Model: E-FSPS SpecModel with the stellar library the w256 photometric emulator was trained on
@@ -15,14 +15,13 @@ emulator input free except those the FIT's prior fixes, at the fit's values (rea
 prior stored with the fit, fit_config.config_for_fit; production: afe 0, gas_logno 0,
 gas_logco 0, eline_sigma 100 km/s). One process serves galaxies with the same fixed values
 (normally all of a run); a galaxy whose prior fixes other values is refused (FAILED) and needs
-its own process. Fits made before prior files (2026-11-23) store no prior and need --priors
-FILE. Kriek & Conroy dust (dust_type 4), dust emission,
-nebular emission, AGN torus (fagn normalisation), IGM. Luminosity distances: COSMO (WMAP9,
-E-FSPS's default when the training set was made; it matches the emulator better than
-Planck18, but still leaves ~0.02-0.04 mag; Joel confirmed that this setup reproduces the
-training spectra to <= 0.002 mag, so what is left is the network's own error; STATUS.md §4,
-"Spectra fainter than the network"). Spectra are computed at the network's reference mass
-(10^10 Msun formed) and scaled by 10^(logmass - 10) x mu per draw, as the photometric model is.
+its own process. Fits made before prior files existed store no prior and need --priors FILE.
+Kriek & Conroy dust (dust_type 4), dust emission, nebular emission, AGN torus (fagn
+normalisation), IGM. Luminosity distances: COSMO (WMAP9, E-FSPS's default when the training
+set was made). This setup reproduces the training spectra to <= 0.002 mag, so the ~0.02-0.04
+mag left between SpecModel and the network (phot_check_dmag) is the network's own error.
+Spectra are computed at the network's reference mass (10^10 Msun formed) and scaled by
+10^(logmass - 10) x mu per draw, as the photometric model is.
 
 Products, per galaxy, from its 1,000 equal-weight draws and its best fit:
   spectra/wavelength_rest (n_pix,)   rest-frame wavelength, A (the library grid)
@@ -37,18 +36,18 @@ Products, per galaxy, from its 1,000 equal-weight draws and its best fit:
   rest_gz (2, 7), rest_gz_colors (7,), rest_NUVrJ (3, 7), rest_NUVrJ_colors (2, 7) [NUV-r,
   r-J], and *_map for the best fit: postprocess_parrot's names, shapes and filters (sedpy
   bessell_U/V, twomass_J, synthetic_u/g/i, sdss_g0/z0/r0, galex_NUV, integrated exactly as
-  sedpy does; restframe_filters_<grid>.npz, make_restframe_filters.py). As there: f_lambda
-  deredshifted to the rest frame (lambda / (1 + z), f x (1 + z)), so the magnitudes include the
-  distance and only colours are distance-free.
+  sedpy does; restframe_filters_<grid>.npz, make_inputs/make_restframe_filters.py). As there:
+  f_lambda deredshifted to the rest frame (lambda / (1 + z), f x (1 + z)), so the magnitudes
+  include the distance and only colours are distance-free.
 
-    python spectra_nss.py --libdir LIB --dir RESULTS            # every *_post.h5 below RESULTS
-    python spectra_nss.py --libdir LIB --files a_post.h5 b_post.h5
-    python spectra_nss.py --libdir LIB --list L --progress L.started   # a list of files
+    python generate_spectra.py --libdir LIB --dir RESULTS            # every *_post.h5 below RESULTS
+    python generate_spectra.py --libdir LIB --files a_post.h5 b_post.h5
+    python generate_spectra.py --libdir LIB --list L --progress L.started   # a list of files
     # as the job script (tasklist_layout.sbatch) runs it, as "drains" inside the fits' pool: take
     # galaxies from a queue folder (one file per finished fit) until it is empty, at most --slots
     # drains computing at once (memory); --wait-pass: also wait while the pass's fits still run
-    python spectra_nss.py --libdir LIB --queue Q --slots 4 --claimed D --progress D.started [--wait-pass PASS_DIR]
-    python spectra_nss.py --make-slim FULL_LIB SLIM_LIB         # weights-only copy (~250 MB)
+    python generate_spectra.py --libdir LIB --queue Q --slots 4 --claimed D --progress D.started [--wait-pass PASS_DIR]
+    python generate_spectra.py --make-slim FULL_LIB SLIM_LIB         # weights-only copy (~250 MB)
 Environment: E-FSPS importable (EFSPS_SRC, default ../E-FSPS next to efsps-photfit) with its
 dependencies (the efsps env, not the nss env); EFSPS_PARENT for efsps-photfit.
 """
@@ -64,6 +63,8 @@ import traceback
 from datetime import datetime, timezone
 
 import numpy as np
+
+os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -117,6 +118,43 @@ def fit_fixed(path, priors=None):
     return {k: float(v) for k, v in cfg.fixed_emulator_values().items()}
 
 
+# ------------------------------------------------------------------ fast emission lines
+# E-FSPS (NebLineEmulator.predict_spec -> get_profiles) evaluates a Gaussian for every (row,
+# pixel, line): exp() on an N x 10,992 x 138 array, ~85% of SpecModel's time per spectrum and
+# most of its memory (~600 MB at 50 rows). The profiles depend on the row only through
+# eline_sigma, so with eline_sigma fixed the (pixel x line) profile matrix is the same for
+# every row: it is built once from row 0 by E-FSPS's own get_profiles, then one matrix product
+# with the line luminosities gives every row's lines. The same numbers to float32 rounding
+# (tests/test_generate_spectra.py checks against unpatched E-FSPS). E-FSPS itself is not
+# modified; enable_fast_lines patches its class for the whole process.
+
+def _predict_spec_fixed_sigma(self, theta):
+    from efsps.sources.transforms import lsun_per_hz_to_maggies
+    _ = self.predict_lines(theta)
+    full = self.params
+    n = full["eline_sigma"].shape[0]
+    # row 0 of every per-row parameter: get_profiles reads eline_sigma only
+    self.params = {k: (v[:1] if getattr(v, "ndim", 0) >= 1 and v.shape[0] == n else v)
+                   for k, v in full.items()}
+    try:
+        prof = self.get_profiles()[0]                         # (n_pix, n_lines)
+    finally:
+        self.params = full
+    self.spec_lnu = self.line_luminosities @ prof.T            # (N, n_pix)
+    self.spec = lsun_per_hz_to_maggies(self.spec_lnu, zred=self.params["zred"])
+    return self.spec
+
+
+def enable_fast_lines(model):
+    """Patch E-FSPS's NebLineEmulator for every model in this process; model must have a fixed
+    eline_sigma (the patch would be wrong otherwise)."""
+    from efsps.emulators.nebular import NebLineEmulator
+    free = list(getattr(model, "free_parameter_order", []) or [])
+    if "eline_sigma" in free:
+        raise ValueError("the fast emission lines need a FIXED eline_sigma; it is free in this model.")
+    NebLineEmulator.predict_spec = _predict_spec_fixed_sigma
+
+
 class Spectra:
     def __init__(self, libdir, fixed, batch=50, cosmo=COSMO, fast_lines=True):
         """fixed: {emulator input: value} the fits hold fixed (fit_fixed); every other
@@ -129,7 +167,9 @@ class Spectra:
         from efsps.models.transforms import dust1_fraction_to_dust1
         from efsps_photfit import config as C
         from efsps_photfit.emulator import PhotEmulator
-        from nss_efsps import EMULATOR
+        from fit_config import EMULATOR
+        # JAX in double precision, as in the fits
+        jax.config.update("jax_enable_x64", True)
         self.jax, self.jnp, self.Photometry = jax, jnp, Photometry
         self.libdir, self.batch, self.cosmo = os.path.abspath(libdir), int(batch), cosmo
         self.emu = PhotEmulator(EMULATOR, expected_md5=list(C.KNOWN_EMULATOR_MD5))
@@ -157,7 +197,7 @@ class Spectra:
                                      prior=priors.Uniform(min=lo, max=hi)))
         for n, v in self.fixed.items():
             pl.append(ModelParameter(name=n, isfree=False, init=v))
-        pl.append(ModelParameter(name="logmass", isfree=False, init=10.0))     # REF_LOGMASS
+        pl.append(ModelParameter(name="logmass", isfree=False, init=10.0))     # network REF_LOGMASS
         pl.append(ModelParameter(name="dust1", isfree=False, init=0.0,
                                  depends_on=dust1_fraction_to_dust1))
         self.model = SpecModel(ParameterSet(pl), emulator_model_path=self.libdir, cosmo=cosmo,
@@ -169,8 +209,7 @@ class Spectra:
         if not np.allclose(np.asarray(self.model.spec_wavelengths, float), self.wave, rtol=1e-6, atol=0):
             raise ValueError("SpecModel's wavelength grid differs from the library's meta_data.pkl")
         if fast_lines:
-            import efsps_fast_lines
-            efsps_fast_lines.enable(self.model)
+            enable_fast_lines(self.model)
         self.fast_lines = bool(fast_lines)
         self._fns, self._emus = {}, {}
         rf = self._rest_filter_file()
@@ -235,7 +274,7 @@ class Spectra:
         key = tuple(bands)
         if key not in self._emus:
             from efsps_photfit.emulator import PhotEmulator
-            from nss_efsps import EMULATOR
+            from fit_config import EMULATOR
             self._emus[key] = PhotEmulator(EMULATOR, bands=list(bands))
         emu = self._emus[key]
         return emu.predict_maggies(emu.assemble({p: (values[p] if p in values else self.fixed[p])
@@ -284,7 +323,7 @@ def process(sp, path, redo=False, priors=None):
     fx = fit_fixed(path, priors)
     if fx != sp.fixed:
         raise ValueError(f"the fit's prior fixes {fx}, this process's SpecModel {sp.fixed}: "
-                         "run spectra_nss.py separately for these galaxies")
+                         "run generate_spectra.py separately for these galaxies")
     with h5py.File(path, "r") as f:
         percents = f.attrs["percents"][()]
         dg = f["draws"]
@@ -449,7 +488,7 @@ def drain(args, process_fn=None, make_model=None):
             slot = _take_slot(q, args.slots)
             if slot is None:
                 if not args.wait_pass or time.time() >= (getattr(args, "wait_until", None) or float("inf")):
-                    print(f"spectra_nss: all {args.slots} spectra slots busy; {len(names)} galaxies "
+                    print(f"generate_spectra: all {args.slots} spectra slots busy; {len(names)} galaxies "
                           "left for the next drain", flush=True)
                     break
                 time.sleep(POLL_S)
@@ -466,7 +505,7 @@ def drain(args, process_fn=None, make_model=None):
         if sp is None:
             fixed0 = fit_fixed(path, args.priors)      # a failure here: no galaxy was started
             sp = make_model(fixed0)
-            print(f"spectra_nss: SpecModel ready in {time.time() - t0:.1f} s", flush=True)
+            print(f"generate_spectra: SpecModel ready in {time.time() - t0:.1f} s", flush=True)
         t = time.time()
         if args.progress:
             with open(args.progress, "a") as fh:
@@ -481,7 +520,7 @@ def drain(args, process_fn=None, make_model=None):
         except Exception as e:
             n_fail += 1
             print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
-    print(f"spectra_nss: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
+    print(f"generate_spectra: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
           f"{time.time() - t0:.0f} s in all", flush=True)
 
 
@@ -500,7 +539,7 @@ def main():
     p.add_argument("--no-fast-lines", action="store_true")
     p.add_argument("--priors", default=None, metavar="FILE",
                    help="prior file for _post.h5 files whose fit stores no prior (made before "
-                        "2026-11-23); default: each fit's stored prior. Given with a stored prior, "
+                        "prior files existed); default: each fit's stored prior. Given with a stored prior, "
                         "it must match it")
     p.add_argument("--make-slim", nargs=2, metavar=("FULL_LIB", "SLIM_LIB"))
     p.add_argument("--queue", default=None,
@@ -544,7 +583,7 @@ def main():
             todo.append(f)
         files = todo
     if not files:
-        print(f"spectra_nss: nothing to do ({n_given} files, all with spectra or none found)", flush=True)
+        print(f"generate_spectra: nothing to do ({n_given} files, all with spectra or none found)", flush=True)
         return
     if not args.libdir:
         raise SystemExit("give --libdir or set EFSPS_LIB")
@@ -564,11 +603,11 @@ def main():
                 with open(args.progress, "a") as fh:
                     fh.write(path + "\n")
             print(f"  {os.path.basename(path)}: FAILED no usable stored prior: {why}", flush=True)
-        print(f"spectra_nss: 0 done, {len(files)} failed (no prior to configure SpecModel)", flush=True)
+        print(f"generate_spectra: 0 done, {len(files)} failed (no prior to configure SpecModel)", flush=True)
         return
     sp = Spectra(args.libdir, fixed=fixed0, batch=args.batch, cosmo=args.cosmo,
                  fast_lines=not args.no_fast_lines)
-    print(f"spectra_nss: SpecModel ready in {time.time() - t0:.1f} s ({sp.config['library']}, "
+    print(f"generate_spectra: SpecModel ready in {time.time() - t0:.1f} s ({sp.config['library']}, "
           f"cosmo {sp.cosmo}); {len(files)} files", flush=True)
     n_ok = n_skip = n_fail = 0
     for path in files:
@@ -587,7 +626,7 @@ def main():
             n_fail += 1
             print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
     n_skip += n_given - len(files)
-    print(f"spectra_nss: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
+    print(f"generate_spectra: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
           f"{time.time() - t0:.0f} s in all", flush=True)
 
 

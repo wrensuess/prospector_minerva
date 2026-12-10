@@ -59,8 +59,8 @@ def load(root):
 def prior_halfwidths(catalog, gal, z, cfg, n=20000, seed=1):
     """Prior p16-p84 half-width per parameter, at the galaxy's redshift (zred: free-z prior),
     under cfg (fit_config.PriorConfig: the prior the fits were made with)."""
-    from nss_efsps import build
-    from photometry import read_photometry
+    from build_model import build
+    from read_photometry import read_photometry
     phot = read_photometry(catalog, [gal])[0]
     rng = np.random.default_rng(seed)
     out = {}

@@ -1,6 +1,6 @@
 """Candidate exact speed-ups of the mass inverse CDF, drop-in replacements for
 JaxPriorTransform.mass_ppf, for profiling (profile_nss.py variants fix_twopoint and
-fix_tables). NOT yet validated by test_jax_prior.py; jax_prior.py is unchanged.
+fix_tables). NOT yet validated by test_jax_prior_transform.py; jax_prior_transform.py is unchanged.
   (1) mass_ppf_twopoint: p0, p1 by evaluating the mass function at grid[i], grid[i+1]
       instead of gathering them from the 551-point pdf (inside the slice loop that
       gather cost ~0.9 ms per batched call on the M2 Pro; cause not pinned down).
@@ -9,7 +9,7 @@ fix_tables). NOT yet validated by test_jax_prior.py; jax_prior.py is unchanged.
 import numpy as np, jax, jax.numpy as jnp
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import jax_prior as J
+import jax_prior_transform as J
 from efsps_photfit import priors as P
 
 

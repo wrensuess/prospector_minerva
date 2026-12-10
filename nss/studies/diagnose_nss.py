@@ -1,4 +1,4 @@
-"""Phase 3 convergence diagnostics: NSS (as nss_jax.py: prior start, tabulated mass prior,
+"""Phase 3 convergence diagnostics: NSS (as run_fits.py: prior start, tabulated mass prior,
 n_live / num_delete / inner steps) run with an instrumented copy of blackjax's update
 strategy, which records what each inner slice chain does. The sampling is the same as
 blackjax's default (update_with_mcmc_take_last); only extra information is returned.
@@ -22,7 +22,7 @@ Recorded per NSS iteration, for each of the num_delete new points:
   python studies/diagnose_nss.py --toy gauss|banana --out <dir>          (known-answer checks)
   python studies/diagnose_nss.py --analyse <file.npz> [--z-solutions 0.31 1.58 2.8]
 
---strategy async: the fit's own update strategy (fit_engine.nss_algorithm, strategy "async") in
+--strategy async: the fit's own update strategy (async_update.nss_algorithm, strategy "async") in
 place of the instrumented copy; per-chain numbers come from its recorder: shrinks, expansions,
 accepted, ins (insertion rank / survivors), nsurv, L0 per iteration, under the names above. Its
 trajectories are identical to blackjax's (same algorithm and random numbers), so the
@@ -128,12 +128,12 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
         max_seconds=np.inf, logprior=None, loglike_u=None, to_x=None, d_u=None,
         strategy="blackjax"):
     """logprior / to_x / loglike_u: sampling coordinates other than the unit cube
-    (linear_mass.LinearMass, mass_marginal.MassMarginal): prior draws are made in the
+    (linear_mass.LinearMass, mass_integrated_likelihood.MassMarginal): prior draws are made in the
     standard d_u-dimensional cube (default d) with loglike_u, then mapped with to_x.
-    strategy "async": fit_engine.nss_algorithm's async strategy, recorded through its
+    strategy "async": async_update.nss_algorithm's async strategy, recorded through its
     recorder (no checkpoint fields; see the module doc)."""
     d_u = d if d_u is None else d_u
-    from nss_jax import prior_start
+    from run_fits import prior_start
 
     if logprior is None:
         def logprior(u):
@@ -143,7 +143,7 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
 
     recs = []
     if strategy == "async":
-        from fit_engine import nss_algorithm
+        from async_update import nss_algorithm
         algo = nss_algorithm(logprior, loglike, k, num_delete, strategy="async",
                              recorder=lambda i: recs.append(jax.tree.map(np.asarray, i)))
     else:
@@ -320,13 +320,13 @@ def main():
     ap.add_argument("--strategy", choices=["blackjax", "async"], default="blackjax",
                     help="blackjax (default): the instrumented copy of blackjax's update, with "
                          "trajectory checkpoints. async: the fit's async strategy "
-                         "(fit_engine.nss_algorithm), counts from its recorder, no checkpoints "
+                         "(async_update.nss_algorithm), counts from its recorder, no checkpoints "
                          "(its trajectories are identical to blackjax's; use blackjax for "
                          "checkpoint studies)")
     ap.add_argument("--z-solutions", type=float, nargs="+")
     ap.add_argument("--mass-coord", choices=["cdf", "linear", "marginal"], default="cdf",
                     help="logmass: prior inverse CDF (standard), linear with the mass prior as "
-                         "a density (linear_mass.py), or integrated out (mass_marginal.py)")
+                         "a density (linear_mass.py), or integrated out (mass_integrated_likelihood.py)")
     a = ap.parse_args()
     if a.analyse:
         analyse(a.analyse, a.z_solutions)
@@ -335,10 +335,10 @@ def main():
     if a.toy:
         loglike, d, zi, tag, names, extra = toy_loglike(a.toy, a.d), a.d, None, a.toy, None, {}
     else:
-        from nss_efsps import build
-        from photometry import read_photometry
-        from jax_model import JaxLogLike
-        from tabulated_mass_prior import use_tabulated_mass_prior
+        from build_model import build
+        from read_photometry import read_photometry
+        from likelihood import JaxLogLike
+        from priors_nss import use_tabulated_mass_prior
         phot = read_photometry(a.catalog, [a.id])[0]
         model = build(phot)
         use_tabulated_mass_prior(model)
@@ -357,7 +357,7 @@ def main():
         loglike = lm.loglike
         tag += "_linmass"
     elif a.mass_coord == "marginal":
-        from mass_marginal import MassMarginal
+        from mass_integrated_likelihood import MassMarginal
         mm = MassMarginal(model)
         kw = dict(logprior=mm.logprior, loglike_u=lambda u: mm.loglike(mm._x_from_u(u)[0]),
                   to_x=lambda U: mm.x_from_u(U)[0], d_u=model.n_dim)

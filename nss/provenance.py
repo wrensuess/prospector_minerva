@@ -2,7 +2,7 @@
 the safe (atomic, fsynced, NaN-free) JSON writing the fit outputs use.
 
 Code version, in this order:
-  1. git, when this folder is a checkout of the repo (nss_jax.py tracked there);
+  1. git, when this folder is a checkout of the repo (run_fits.py tracked there);
   2. BUNDLE_INFO.txt next to this file, when the code runs from the Blanca bundle
      (blanca/make_bundle.sh writes it: the bundle unpacks to nss_test/ + efsps-photfit/,
      with no .git, and records the commits it was built from as key=value lines);
@@ -99,12 +99,12 @@ def _as_bool(v):
 
 
 def code_version():
-    """Version of the nss code and of efsps-photfit (cached per process). The keys "git" and
-    "dirty" are the ones postprocess_nss.code_version() always returned."""
+    """Version of the nss code and of efsps-photfit (cached per process). postprocess.py stores
+    it as a fit summary's "postprocess_code", from which make_catalog.py reads "git" and "dirty"."""
     if "code" in _CACHE:
         return dict(_CACHE["code"])
     bundle = read_bundle_info()
-    g = _git_version(HERE, "nss_jax.py")
+    g = _git_version(HERE, "run_fits.py")
     if g is not None:
         out = {"git": g["commit"], "dirty": g["dirty"], "branch": g["branch"],
                "modified": g["modified"], "source": "git"}

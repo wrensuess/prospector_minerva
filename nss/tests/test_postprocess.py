@@ -1,4 +1,4 @@
-"""Checks postprocess_nss.py outputs against independent reference computations, from the
+"""Checks postprocess.py outputs against independent reference computations, from the
 fit's own full sample file. For each <stem>_post.h5 next to <stem>.npz and <stem>.json:
 
  1. draws/loglike == efsps-photfit FitModel.loglike(theta) for the same samples (exact code
@@ -19,7 +19,7 @@ fit's own full sample file. For each <stem>_post.h5 next to <stem>.npz and <stem
  8. draws vs the weighted posterior: medians agree within 4 Monte Carlo sigma;
  9. observed photometry and the valid mask match the catalogue; fixed-z fits store z.
 
-    python tests/test_postprocess_nss.py --catalog CAT --id ID --stem RUN/ID_TAG [--priors FILE]
+    python tests/test_postprocess.py --catalog CAT --id ID --stem RUN/ID_TAG [--priors FILE]
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import argparse
@@ -36,8 +36,8 @@ import h5py                                                    # noqa: E402
 from efsps_photfit.fit import weighted_quantiles, derived_quantities   # noqa: E402
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 from efsps_photfit.sfh import agebins_batch                    # noqa: E402
-from photometry import read_photometry                         # noqa: E402
-from nss_efsps import build                                    # noqa: E402
+from read_photometry import read_photometry                         # noqa: E402
+from build_model import build                                    # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--catalog", required=True)
@@ -115,7 +115,7 @@ if fix_z is not None:
           and np.allclose(f["draws/zred"][:], fix_z), f"{f['percentiles/zred'][3]}")
 
 # 4. derived quantities of the draws vs efsps-photfit
-from postprocess_nss import SURV_TABLE                          # noqa: E402
+from postprocess import SURV_TABLE                          # noqa: E402
 der = derived_quantities(model, theta_all[idx], SurvivingFraction(SURV_TABLE))
 pairs = [("stellar_mass", f["draws/stellar_mass"][:], der["logmstar_surviving"], 2e-6),
          ("mwa", f["draws/mwa"][:], der["mwa_gyr"], 2e-6),
@@ -159,7 +159,7 @@ def stepInterp(ab, val, ts):                                 # postprocess_parro
 vk = model.values(theta)
 zk = np.broadcast_to(np.asarray(vk["zred"], float), (theta.shape[0],))
 abk = 10 ** agebins_batch(zk)
-from postprocess_nss import sfh_quantities                   # noqa: E402
+from postprocess import sfh_quantities                   # noqa: E402
 qk = sfh_quantities(vk, theta.shape[0])
 grid = f["sfh_grid"][:]
 check("6a grid end = oldest edge", np.isclose(np.log10(grid[-1]), np.log10(abk[..., 1].max()), atol=1e-12)

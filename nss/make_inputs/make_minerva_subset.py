@@ -1,5 +1,5 @@
 """Write a small MINERVA catalogue with only the requested rows: same columns, same units
-(header TUNITs), so photometry.read_fits treats it exactly like the full catalogue. For
+(header TUNITs), so read_photometry.read_fits treats it exactly like the full catalogue. For
 shipping test galaxies to Blanca without the 345,792-row file.
 
   python make_inputs/make_minerva_subset.py --out minerva_uds_test9.fits          (the 9 test galaxies)
@@ -14,10 +14,28 @@ import argparse
 import numpy as np
 from astropy.io import fits
 
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from photometry import (MINERVA_AGN_TEST_IDS, MINERVA_TEST_IDS, MINERVA_UDS,
-                        MINERVA_UDS_V121)
+import os
+
+MINERVA_UDS = os.path.expanduser(
+    "~/Surveys/MINERVA/UDS/catalogs/n3.0_v1.2/MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG.fits")
+
+#: n3.0_m3.1_v1.2.1 adds MIRI columns (f770w..f1800w, which ARE emulator bands) and leaves
+#: every v1.2 column identical, except that a missing z_spec is -99 instead of NaN (checked
+#: 2026-11-09 for the 9 test ids). Subsets cut from it for tests use --columns-from
+#: minerva_uds_test9.fits, so they keep the v1.2 (no-MIRI) band set.
+MINERVA_UDS_V121 = ("/Volumes/DarkPhoenix/Surveys/MINERVA/UDS/catalogs/n3.0_m3.1_v1.2.1/"
+                    "MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits")
+
+#: the prospector-minerva timing/validation set (speedup_runs/blanca_test/make_taskfiles.sh)
+MINERVA_TEST_IDS = ["1212906", "1174326", "1113001", "1169924", "1192179", "1198917",
+                    "1241601", "1197855", "1152437"]
+
+#: AGN test set (Wren, 2026-11-09). In the production spsv1.0 catalogue (log fagn uniform from
+#: -5 to log 3), the first four go to low z with high fagn while eazy and spec-z agree on high z;
+#: the last two are controls, at the right z but needing high fagn (logfagn_16 > 0).
+MINERVA_AGN_FAIL_IDS = ["1200052", "1252985", "1079135", "1188204"]
+MINERVA_AGN_CONTROL_IDS = ["1057478", "1171434"]
+MINERVA_AGN_TEST_IDS = MINERVA_AGN_FAIL_IDS + MINERVA_AGN_CONTROL_IDS
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--catalog", default=MINERVA_UDS,

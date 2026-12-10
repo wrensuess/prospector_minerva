@@ -17,7 +17,7 @@
     galaxy in both lists are refused;
  9. only when efsps_photfit can be imported ($EFSPS_PARENT, the folder holding it, is put on the path): on the
     made-up catalogue, the builder's count of usable MIRI bands per galaxy equals the number of MIRI bands the
-    fitter's reader (photometry.read_fits, include_miri=True) returns with an error; otherwise SKIP;
+    fitter's reader (read_photometry.read_fits, include_miri=True) returns with an error; otherwise SKIP;
 10. rebuilding gives the committed task lists byte for byte: m5_miri_tasks.txt when the stage-2 and stage-3
     catalogues sit in $NSS_PRIVATE/catalogs (~20 s); m5_stage2_tasks.txt, m5_stage3_tasks.txt and m5_refit57_pb_tasks.txt only
     when $NSS_PRIVATE and $MINERVA_SURVEYS are set (private data, ~30 s); otherwise SKIP.
@@ -276,7 +276,7 @@ def t_miri_reader():
         sys.path.insert(0, os.environ['EFSPS_PARENT'])
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
     try:
-        import photometry as P
+        import read_photometry as P
     except ImportError as e:
         print(f'  SKIP (efsps_photfit not importable: {e}; set $EFSPS_PARENT to the folder holding it)')
         return

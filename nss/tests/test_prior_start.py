@@ -1,4 +1,4 @@
-"""Known-answer test of the prior start in nss_jax.run_nss_core.
+"""Known-answer test of the prior start in run_fits.run_nss_core.
 
 Toys on the 10-d unit cube, likelihoods normalised so the true evidence is Z = 1 (logZ = 0;
 truncation by the cube is < 1e-6):
@@ -30,7 +30,7 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from nss_jax import run_nss_core
+from run_fits import run_nss_core
 
 D = 10
 MU1, MU2, S1 = 0.3, 0.7, 0.06

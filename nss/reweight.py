@@ -1,11 +1,11 @@
-"""Apply a new prior file to finished fits by importance re-weighting their stored posteriors
-(PRODUCTION_PLAN P1). A products tool: it reads fits, it does not fit; the fitter never imports it.
+"""Apply a new prior file to finished fits by importance re-weighting their stored posteriors.
+A products tool: it reads fits, it does not fit; the fitter never imports it.
 
     python reweight.py RESULTS --prior priors/NEW.toml [--from-prior TAG] [--out-csv T.csv]
                        [--refit-list REFIT.txt] [--write-weights DIR] [--min-ess-frac F]
                        [--min-ess N] [--max-khat K]
 
-RESULTS is a folder of fits (<id>_<tag>.json with <id>_<tag>_draws.npz, as nss_jax.py writes
+RESULTS is a folder of fits (<id>_<tag>.json with <id>_<tag>_draws.npz, as run_fits.py writes
 them) or a shard folder (shards.py; read in place). Output: one CSV row per fit and a refit
 list in the job scripts' format (CATALOG ID PRIOR SEED, the catalogue's file name, PRIOR the new
 prior file's name), for the fits whose re-weighting cannot be trusted.
@@ -21,16 +21,16 @@ Only the prior's pieces that differ between the two are evaluated; identical pie
 exactly and are never computed. The pieces:
   redshift   p(z): uniform, number_density (efsps's n(z)) or galaxy_counts, on the final
              (emulator-clipped) bounds: the same objects the fitter samples from
-             (nss_priors.UniformRedshiftPrior / GalaxyCountsRedshiftPrior, efsps RedshiftPrior).
+             (priors_nss.UniformRedshiftPrior / GalaxyCountsRedshiftPrior, efsps RedshiftPrior).
   mass       p(log M | z), normalised over the logmass bounds at each z: the tabulated
-             density the fitter used (tabulated_mass_prior: TabulatedMassPrior for leja20 /
+             density the fitter used (priors_nss: TabulatedMassPrior for leja20 /
              leja20_tacchella18, ShapedMassPrior for cosmos2020 or flat_below, TopHatMassPrior
              for the top-hat), evaluated at each point's drawn log M. The fit integrates mass out
              of the likelihood and draws one log M per sample from its conditional posterior,
              so (theta, log M) is a draw of the joint posterior and the ratio at the drawn mass
              is exact on average (it only adds noise, which shows in the ESS).
-  A_V cap    exp(lnw_new - lnw_old), dust_prior.lnw_np(dust2, log M, cap), unnormalised: the
-             fitter's log Z includes the cap's constant ln C (dust_prior.py), so the new log Z
+  A_V cap    exp(lnw_new - lnw_old), priors_nss.lnw_np(dust2, log M, cap), unnormalised: the
+             fitter's log Z includes the cap's constant ln C (priors_nss.py), so the new log Z
              follows the same convention.
   others     uniform, log_uniform, truncnormal, log_truncnormal, log_flat_gauss_tail as
              densities in the stored (physical) value on the final bounds.
@@ -50,20 +50,19 @@ P(z >= 9); delta log Z and the new log Z; the refit flag.
 When to trust it (the refit flag)
 ---------------------------------
 Refit if ess_frac = ESS after / ESS before < --min-ess-frac (default 0.5), if refused, or if the
-fit's status is not ok. Set by the P1 validation (2026-12-09): 87,000 re-weightings of 4,362
-spec-z galaxies and 32,500 of 1,611 random catalogue galaxies among five mass/redshift priors,
-each compared with the target prior's own fit and judged against seed 0 vs seed 1 of the same
-galaxies. At ess_frac >= 0.5 the redshift solution shares, z percentiles, log M and outlier
-status differ from the own fit no more than two seeds do; below 0.5 log M differs about twice
-as much and z50 shifts grow. ess_frac is the same for the store and for plain equal-weight draws
-(the store's ESS before re-weighting is about N), so the rule does not depend on N or beta.
-k-hat is reported but off as a trigger by default: once ess_frac >= 0.5, fits with k-hat > 0.7
-matched their own fits as well as the rest. --min-ess (an absolute floor, default 0) and
---max-khat (default off) are there for stricter uses.
+fit's status is not ok. Why 0.5: re-weighted fits compared with direct fits under the target
+prior (thousands of galaxies, five mass/redshift priors) agree as well as two seeds of the same
+fit do at ess_frac >= 0.5 (redshift solution shares, z percentiles, log M, outlier status);
+below 0.5 log M differs about twice as much and z50 shifts grow. ess_frac is the same for the
+store and for plain equal-weight draws (the store's ESS before re-weighting is about N), so the
+rule does not depend on N or beta. k-hat is reported but off as a trigger by default: once
+ess_frac >= 0.5, fits with k-hat > 0.7 matched their direct fits as well as the rest.
+--min-ess (an absolute floor, default 0) and --max-khat (default off) are there for stricter
+uses.
 
-Library use (a study script):
+Library use (e.g. from a study script):
     from reweight import reweight_draws, summarise
-    w, info = reweight_draws(load_draws(path), old_cfg, new_cfg)   # Refused if impossible
+    w, info = reweight_draws(posterior_store.load_draws(path), old_cfg, new_cfg)  # or Refused
     summarise(draws, w)
     reweight_with_log_ratio(draws, lr)       # any other ln(pi_new / pi_old) per point
 """
@@ -83,18 +82,18 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import fit_config as FC                                                     # noqa: E402
 import posterior_store as PS                                                # noqa: E402
-from dust_prior import lnw_np                                               # noqa: E402
+from priors_nss import lnw_np                                               # noqa: E402
 
-#: refit if ESS after / ESS before re-weighting is below this (P1 validation, module doc)
+#: refit if ESS after / ESS before re-weighting is below this (why 0.5: module docstring)
 MIN_ESS_FRAC = 0.5
 #: optional absolute floor on the new weights' Kish ESS (0: none)
 MIN_ESS = 0.0
-#: optional k-hat trigger (inf: off; Vehtari et al. call k-hat > 0.7 unreliable, but the P1
-#: validation found it adds nothing once ESS after / before >= MIN_ESS_FRAC)
+#: optional k-hat trigger (inf: off; Vehtari et al. call k-hat > 0.7 unreliable, but it adds
+#: nothing once ESS after / before >= MIN_ESS_FRAC; module docstring)
 MAX_KHAT = math.inf
-Z_HIGH = 9.0
+Z_HIGH = 9.0              # the table reports P(z >= Z_HIGH)
 SIMPLE_KINDS = ("uniform", "log_uniform", "truncnormal", "log_truncnormal", "log_flat_gauss_tail")
-STEM_RE = re.compile(r"^(.+?)_(.+)_seed(-?\d+)$")
+STEM_RE = re.compile(r"^(.+?)_(.+)_seed(-?\d+)$")       # <id>_<prior tag>_seed<S>
 
 
 class Refused(Exception):
@@ -196,7 +195,7 @@ def plan(old, new):
 
 
 # ------------------------------------------------------------------ densities
-_CACHE = {}
+_CACHE = {}               # prior objects by spec, each built once per process
 
 
 def _cached(key, make):
@@ -206,9 +205,10 @@ def _cached(key, make):
 
 
 def mass_prior(cfg):
-    """The tabulated p(log M | z) the fitter builds for this prior (nss_efsps.build, then
-    nss_jax.py's use_tabulated_mass_prior): log_pdf(logm, z) is normalised over the bounds."""
-    from tabulated_mass_prior import TabulatedMassPrior, TopHatMassPrior, mass_prior_for
+    """The tabulated p(log M | z) the fitter builds for this prior (build_model.build, then
+    priors_nss.use_tabulated_mass_prior, as run_fits.py does), cached per prior spec:
+    log_pdf(logm, z) is normalised over the bounds."""
+    from priors_nss import TabulatedMassPrior, TopHatMassPrior, mass_prior_for
     spec = _mass_spec(cfg)
     kind, mf, fb, lo, hi, n = spec
 
@@ -228,13 +228,13 @@ def z_prior(cfg):
 
     def make():
         if kind == "uniform":
-            from nss_priors import UniformRedshiftPrior
+            from priors_nss import UniformRedshiftPrior
             return UniformRedshiftPrior(lo, hi)
         if kind == "number_density":
             from efsps_photfit.priors import RedshiftPrior
             return RedshiftPrior(lo, hi, const_phi=cfg.const_phi)
         if kind == "galaxy_counts":
-            from nss_priors import GalaxyCountsRedshiftPrior
+            from priors_nss import GalaxyCountsRedshiftPrior
             m_lo, m_hi = cfg.final_bounds("logmass")
             return GalaxyCountsRedshiftPrior(lo, hi, cfg.mass_function, cfg.flat_below, m_lo, m_hi,
                                              cfg.mass_grid_points)
@@ -269,7 +269,7 @@ def log_density_simple(kind, args, lo, hi, x):
             lp = (-0.5 * ((y - mu) / s) ** 2 - math.log(s * math.sqrt(2 * math.pi))
                   - math.log(ndtr((b - mu) / s) - ndtr((a - mu) / s)) - np.log(x * math.log(10)))
         elif kind == "log_flat_gauss_tail":
-            from nss_priors import logflat_gausstail_logpdf_np
+            from priors_nss import logflat_gausstail_logpdf_np
             x0, s = args
             a, b = math.log10(lo), math.log10(hi)
             y = np.clip(np.log10(x), a, b)
@@ -577,7 +577,8 @@ def main(argv=None):
                     help="also write DIR/<stem>_<new prior>_weights.npz: the new log weights")
     ap.add_argument("--min-ess-frac", type=float, default=MIN_ESS_FRAC,
                     help=f"refit if ESS after / ESS before re-weighting is below this (default "
-                         f"{MIN_ESS_FRAC:g}, from the P1 validation)")
+                         f"{MIN_ESS_FRAC:g}: below it, re-weighted fits differ from direct fits "
+                         f"more than two seeds do)")
     ap.add_argument("--min-ess", type=float, default=MIN_ESS,
                     help="also refit below this Kish ESS of the new weights (default 0: off)")
     ap.add_argument("--max-khat", type=float, default=MAX_KHAT,

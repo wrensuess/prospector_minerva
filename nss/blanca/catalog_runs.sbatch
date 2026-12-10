@@ -1,13 +1,13 @@
 #!/bin/bash -l
 # After task-list runs (tasklist_layout.sbatch) finish: count finished and failed fits, then build
-# the collected HDF5 files and the FITS SPS catalogue (make_catalog_nss.py) for every run, field
+# the collected HDF5 files and the FITS SPS catalogue (make_catalog.py) for every run, field
 # and seed. Submit with a dependency on the arrays, e.g.
 #   sbatch --dependency=afterany:<job1>:<job2> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/runs/benchmark/pp_specz1k_tasks.txt+dust48_pp:blanca/runs/dust/pp_dust48_tasks.txt catalog_runs.sbatch
 # RUNS: '+'-separated RUN:TASKLIST pairs (no spaces or commas: --export splits on commas) (RUN = the
 # folder under RESULTS_ROOT tasklist_layout wrote to, default $NSS_ROOT/results, production
 # /scratch/alpine/$USER/nss_results: pass the same RESULTS_ROOT; TASKLIST relative to nss_test/). Each task list names its photometric catalogues; a catalogue's
 # fits are picked by id prefix (UDS ids start with 1, COSMOS with 2; the field is read from the
-# catalogue's name, any case), because make_catalog_nss.py
+# catalogue's name, any case), because make_catalog.py
 # needs one band set per catalogue. One catalogue per seed (seed s = the fits *_seed<s>_post.h5).
 # Output: RESULTS_ROOT/<RUN>/catalog/<catalogue stem>_seed<s>/ (quant/sfh/chains/spec h5 and
 # sps_catalog/*.fits), and RESULTS_ROOT/<RUN>/catalog/fit_report.txt (pipeline_status.py's count of
@@ -66,7 +66,7 @@ for PAIR in ${RUNS//+/ }; do
         for SEED in $(awk -v c="$CAT" '$1 == c {print $4}' "$TASKLIST" | sort -un); do
             OUT=$RES/catalog/$(basename "$CAT" .fits)_seed$SEED
             rm -rf "$OUT"
-            python -u make_catalog_nss.py --indir "$RES" --pattern "${PFX}*_seed${SEED}_post.h5" \
+            python -u make_catalog.py --indir "$RES" --pattern "${PFX}*_seed${SEED}_post.h5" \
                 --catalog "$CAT" --out "$OUT" --workers ${SLURM_CPUS_PER_TASK:-1} > "$OUT.log" 2>&1
             RC=$?
             echo "   $CAT seed $SEED -> $OUT (exit $RC; $(tail -1 "$OUT.log"))"

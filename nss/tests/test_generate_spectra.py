@@ -1,6 +1,6 @@
-"""Checks spectra_nss.py outputs (per-galaxy *_post.h5 after the spectra step):
+"""Checks generate_spectra.py outputs (per-galaxy *_post.h5 after the spectra step):
 
- 1. spectra: recomputed with UNPATCHED E-FSPS (no efsps_fast_lines) from the same draws, the
+ 1. spectra: recomputed with UNPATCHED E-FSPS (no fast emission lines) from the same draws, the
     best-fit spectrum and every spectrum percentile agree to float32 rounding;
  2. rest-frame magnitudes of the best fit (rest_*_map) == sedpy.observate.getSED on the stored
     best-fit spectrum, deredshifted as postprocess_parrot.py does (run in --sedpy-python, the
@@ -12,7 +12,7 @@
  5. restartability: a second run skips the file; a run killed mid-galaxy leaves the file intact
     and no temporary file once the next run starts.
 
-    python tests/test_spectra_nss.py --libdir SLIM_LIB --dir DIR [--sedpy-python /opt/anaconda3/envs/prosp/bin/python]
+    python tests/test_generate_spectra.py --libdir SLIM_LIB --dir DIR [--sedpy-python /opt/anaconda3/envs/prosp/bin/python]
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import argparse
@@ -33,7 +33,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 import h5py                                                     # noqa: E402
-import spectra_nss as SN                                        # noqa: E402
+import generate_spectra as SN                                        # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--libdir", required=True)
@@ -129,7 +129,7 @@ if not args.skip_restart:
         src = files[0]
         cp = os.path.join(td, os.path.basename(src))
         shutil.copy2(src, cp)
-        cmd = [sys.executable, "-u", os.path.join(HERE, "spectra_nss.py"), "--libdir", args.libdir, "--files", cp] \
+        cmd = [sys.executable, "-u", os.path.join(HERE, "generate_spectra.py"), "--libdir", args.libdir, "--files", cp] \
             + (["--priors", args.priors] if args.priors else [])
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         check("5a second run skips a finished file", "nothing to do" in r.stdout or " 1 already" in r.stdout,

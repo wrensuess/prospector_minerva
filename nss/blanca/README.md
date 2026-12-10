@@ -59,8 +59,8 @@ no anaconda module.
 ## Spectra inputs (once; done 2026-11-16)
 
 Each `tasklist_layout.sbatch` element computes spectra (spectrum percentiles, best-fit spectrum,
-rest-frame colours, added to each `_post.h5` by `spectra_nss.py`) in the same pool of 20 cores
-as its fits: "drains" (`spectra_nss.py --queue`) spread through the task list take every galaxy
+rest-frame colours, added to each `_post.h5` by `generate_spectra.py`) in the same pool of 20 cores
+as its fits: "drains" (`generate_spectra.py --queue`) spread through the task list take every galaxy
 whose fit has finished, at most `SPEC_WIDTH` (default 4) computing at once, because one takes
 ~2.8 GB (measured on Blanca, load test job 30165525, 2026-12-07: max RSS 2.8 GB median, 3.2 GB
 max; a fit 1.40 GB median, 1.57 GB max, when each fit was its own process). Worst case on paper,
@@ -93,7 +93,7 @@ and exits 4. Override the paths with `EFSPS_ENV`, `EFSPS_SRC`, `EFSPS_LIB` in `-
    or on the Mac, copy the Mac's checkout, `.git` included:
    `rsync -a --partial --exclude __pycache__ /Users/wren/Projects/minerva/E-FSPS/ <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/nss_blanca/E-FSPS/`
    Check on Blanca: `git -C /projects/$USER/nss_blanca/E-FSPS rev-parse --short HEAD`.
-9. On the Mac, the weights-only library (241 MB; made with `spectra_nss.py --make-slim`). rsync
+9. On the Mac, the weights-only library (241 MB; made with `generate_spectra.py --make-slim`). rsync
    prints nothing when it succeeds; `-v` lists the 5 files:
    `rsync -av --partial /Users/wren/Software/efsps/c3k_hr-mist-afe_cc1b132_slim <curc-user>@login.rc.colorado.edu:/projects/<curc-user>/nss_blanca/efsps_lib/`
 10. Check on Blanca that all three are there:
@@ -109,7 +109,7 @@ gives an Lmod error.
     (`CATALOG ID PRIOR SEED` per line; PRIOR names the prior file `priors/<PRIOR>.toml`), 20 fits
     and spectra at a time per node, 8 h per run; each element retries and requeues until its
     fits are done (see "Restarts and retries"). The fits are run by fit workers
-    (`nss_jax.py --worker`): one process per core compiles once and takes fits from the pass's
+    (`run_fits.py --worker`): one process per core compiles once and takes fits from the pass's
     queue one after another, at most `WORKER_FITS` (default 10) each (the first 20 of a pass
     fewer, staggered: see "Spectra inputs"). Settings and defaults are
     at the top of the script. Every per-fit file is written to the node's own disk; finished fits are packed into
@@ -176,7 +176,7 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
 From the Mac, with rsync (one Duo push; resumes with `--partial`). Never run `tar` on Blanca
 (the shards already are tars: copy them as they are). One run's shards and catalogues:
 `rsync -av --partial --include='shards/***' --include='catalog/***' --exclude='*' <curc-user>@login.rc.colorado.edu:/scratch/alpine/<curc-user>/nss_results/<RUN>/ /Users/wren/Projects/minerva/nss_private_handoff/results/<RUN>/`
-On the Mac, read them in place (`pipeline_status.py`, `make_catalog_nss.py --indir`), or unpack
+On the Mac, read them in place (`pipeline_status.py`, `make_catalog.py --indir`), or unpack
 one element's fits into the per-file layout:
 `cd /Users/wren/Projects/minerva/nss_private_handoff/results/<RUN> && tar -xf shards/<first>-<last>.tar`
 A run made before shards (per-file layout; never copy the full per-fit `*_seed<S>.npz` files,
@@ -240,7 +240,7 @@ An element keeps working until every fit of its lines is fitted, postprocessed, 
 and is in its shard. A packed fit is done from its shard index entry (it was checked before it
 was packed); any other fit's state is read from its files on the node's disk only
 (`pipeline_status.py`): a fitted json (written
-last and atomically by `nss_jax.py`; `"status": "ok"`, or a `logZ` and no `timed_out` in files
+last and atomically by `run_fits.py`; `"status": "ok"`, or a `logZ` and no `timed_out` in files
 from before the status key), a valid `_post.h5` of the current format whose logZ matches the
 json (every dataset's last element read, shapes checked against the fit summary inside it, so a
 cut-short or zero-filled file that still opens is caught), spectra in it. A file that exists but
@@ -281,7 +281,7 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
   `mpirun` dying) or never taken from the queue, which never counts. A worker that ends badly is
   named in the `.out` (`!! fit worker<k> of pass <n> exited <code> (...)`: its last line). The
   `mpirun lb` exit status is printed, and processes of a pass still alive after it are killed.
-- Spectra: `spectra_nss.py --progress` records each galaxy as it starts; when a spectra process
+- Spectra: `generate_spectra.py --progress` records each galaxy as it starts; when a spectra process
   ends badly, only the galaxy it was working on and any it finished without spectra are
   charged; galaxies it never reached are not. A spectra process that ends badly is named in the
   element's `.out` (`!! spectra drain<k> of pass <n> exited <code>: <its last error line>`). Each
@@ -322,8 +322,8 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
   requeued job restarts after ~2 min.
 - Killed or crashed mid-write: every write is atomic (temporary file, fsync, rename; the shard
   append-only with its index replaced last), so a file is either complete or absent.
-- A fit's own postprocessing failed: `nss_jax.py` kept the full `.npz`, and the element reruns
-  `postprocess_nss.py` on it (which then records the rerun in the json).
+- A fit's own postprocessing failed: `run_fits.py` kept the full `.npz`, and the element reruns
+  `postprocess.py` on it (which then records the rerun in the json).
 - A real failure is counted in `RESULTS_ROOT/<RUN>/.state/<stem>.json` (with the last error
   lines of its log); after `MAX_FAILS` (3) the fit is given up, listed at the end of the `.out`,
   its logs packed under `failed_logs/`, and the element exits 3. Fix the cause, delete that
@@ -361,10 +361,10 @@ because another job changed the shard, 17 prepare stopped by read errors that pe
 prepare refused overlapping shards) avoid Python's 1
 (uncaught exception) and 2 (usage error).
 
-Catch-up by hand (normally unnecessary): `make_catalog_nss.py` writes `missing_spectra.txt`
+Catch-up by hand (normally unnecessary): `make_catalog.py` writes `missing_spectra.txt`
 for galaxies without spectra; resubmitting their elements does them (the only way for fits in
 shards, listed as `<shard>.tar:<member>`), or, for a run made before shards, run in a job:
-`EFSPS_SRC=/projects/$USER/nss_blanca/E-FSPS EFSPS_PARENT=/projects/$USER/nss_blanca/efsps-photfit /projects/$USER/software/anaconda/envs/efsps/bin/python spectra_nss.py --libdir /projects/$USER/nss_blanca/efsps_lib/c3k_hr-mist-afe_cc1b132_slim --list missing_spectra.txt`
+`EFSPS_SRC=/projects/$USER/nss_blanca/E-FSPS EFSPS_PARENT=/projects/$USER/nss_blanca/efsps-photfit /projects/$USER/software/anaconda/envs/efsps/bin/python generate_spectra.py --libdir /projects/$USER/nss_blanca/efsps_lib/c3k_hr-mist-afe_cc1b132_slim --list missing_spectra.txt`
 
 ## Checking a run
 

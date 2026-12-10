@@ -1,5 +1,6 @@
 """Check that this machine is set up to run the fits: Python and library versions against
-blanca/requirements_nss.txt, efsps-photfit at the expected commit, and the emulator file.
+blanca/requirements_nss.txt, efsps-photfit at the expected commit, the emulator file (by md5),
+and, if all of those pass, that priors/production.toml loads.
 
     python check_setup.py
 

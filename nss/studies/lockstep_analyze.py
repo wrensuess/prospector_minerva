@@ -31,7 +31,7 @@ import numpy as np
 
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from lockstep_strategy import async_cost
+from lockstep_tools import async_cost
 
 F0 = 8.6 / 40.6
 LEVEL_SETS = {"async": (100,), "async_pack3": (100, 50, 25), "async_pack4": (100, 50, 25, 12)}
@@ -95,7 +95,7 @@ def analyse(path, rng=None, verbose=True):
     out["per_chain_total_mean"] = float(pc.mean())
     out["per_chain_total_max"] = float(pc.max(1).mean())
     from scipy.stats import kstest
-    from lockstep_strategy import uniform_insertion
+    from lockstep_tools import uniform_insertion
     ins = (uniform_insertion(c["insertion_rank"], c["insertion_nsurv"])
            if "insertion_rank" in c else c["insertion"])   # older files: plain rank / nsurv
     out["insertion_mean"] = float(ins.mean())

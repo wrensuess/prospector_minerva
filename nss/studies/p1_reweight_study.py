@@ -19,7 +19,7 @@ galaxy and each direction (source prior -> target prior):
   REF   the source fit's full weighted samples re-weighted to the target (reweight.reweight_draws)
   OWN   the target prior's own fit, full weighted samples
   store N in {1000, 2000, 3000, 4000} x beta in {1, 0.7, 0.5}, n_seeds store seeds each:
-        posterior_store.build_store from the source's full samples (log columns as nss_jax.py),
+        posterior_store.build_store from the source's full samples (log columns as run_fits.py),
         re-weighted to the target, compared with REF (the cost of thinning); also the store
         against its own source fit with no re-weighting (its precision under the fit's prior)
   old   4,000 draws WITH repeats in proportion to w (as the fitter wrote them before the store,
@@ -264,15 +264,15 @@ def same_prior(file_cfg, fit_cfg):
 
 
 def log_columns(cfg, names):
-    """The columns nss_jax.py quantises in log10: free parameters with a log-scaled prior."""
+    """The columns run_fits.py quantises in log10: free parameters with a log-scaled prior."""
     return [n for n in names if n in cfg.params and cfg.params[n].status == "free"
             and cfg.params[n].prior in FC.LOG_KINDS]
 
 
 def total_snr(catalog, ids):
-    """{id: total S/N} = sqrt(sum over used bands of (flux / err)^2), photometry.read_photometry
+    """{id: total S/N} = sqrt(sum over used bands of (flux / err)^2), read_photometry.read_photometry
     (MIRI excluded, as the fits). Missing ids: NaN."""
-    from photometry import read_photometry
+    from read_photometry import read_photometry
     out = {str(i): np.nan for i in ids}
     if not ids or not os.path.exists(catalog):
         return out
@@ -345,7 +345,7 @@ def _npz_bytes(arrays):
 
 # ============================================================== macfits
 def full_samples(npz_path):
-    """A fit's full weighted samples (the .npz nss_jax.py writes) as a PosteriorDraws."""
+    """A fit's full weighted samples (the .npz run_fits.py writes) as a PosteriorDraws."""
     with np.load(npz_path) as z:
         return PS.PosteriorDraws(z["names"], np.asarray(z["theta"], float), np.asarray(z["w"], float),
                                  np.asarray(z["logl"], float), fmt="full_samples", n_source=int(z["w"].size))

@@ -1,75 +1,62 @@
-"""Where each fit of a task list stands, and what still has to run: the restart logic of the
-Blanca task-list jobs (blanca/tasklist_layout.sbatch), also usable by hand to check a run.
+"""Where each fit of a task list stands and what still has to run (task-list job restarts).
 
-Each task-list line (CATALOG ID PRIOR SEED; PRIOR names priors/<PRIOR>.toml) is one fit, stem
-<PRIOR>/<ID>_<PRIOR>_seed<SEED> (RESULTS_ROOT: --results-root, default <root>/results).
+Run by blanca/tasklist_layout.sbatch before and after each stage, and by hand to check a run.
+Each task-list line CATALOG ID PRIOR SEED (PRIOR names priors/<PRIOR>.toml) is one fit, with stem
+<PRIOR>/<ID>_<PRIOR>_seed<SEED>, under RES = <RESULTS_ROOT>/<RUN> (default <root>/results/<RUN>).
 
-Where finished fits are (shards.py): each array element packs its finished fits into ONE shard,
-<RESULTS_ROOT>/<RUN>/shards/<first>-<last>.tar with its index <first>-<last>.idx.json. By hand,
-every shard index of the run is read (one listing, one read and one stat per shard: seconds for
-a 230,000-fit run; --verify also reads every packed member and checks its crc32), then the
-per-file layout <RESULTS_ROOT>/<RUN>/<PRIOR>/ of runs made before shards, for fits in no shard.
-A packed fit is DONE (or BAD_INPUT, or SPEC if packed before its spectra) from its index entry;
-fits not packed yet show as FIT. In a job (--local DIR, the element's node-local folder), the
-per-fit files are under DIR/res/<PRIOR>/ and nothing on the shared filesystem is read except by
---prepare (job start: repair the shard, copy its index, note fits finished elsewhere) and --pack
-(append finished fits to the shard); a fit finished on local disk but not packed is PACK.
-Failure counts stay in <RESULTS_ROOT>/<RUN>/.state/ (mirrored on local disk in a job).
+Where results are. Each array element packs its finished fits into one shard (shards.py),
+RES/shards/<first>-<last>.tar plus its index <first>-<last>.idx.json; a packed fit is DONE,
+BAD_INPUT, or SPEC (packed before its spectra) from its index entry alone. A fit in no shard is
+judged from its files in RES/<PRIOR>/ (the layout of runs written without shards). By hand, every
+shard index is read (--verify also reads every member and checks its crc32); a fit finished on a
+node's local disk but not packed yet shows as FIT. In a job (--local DIR, the element's node-local
+folder) the per-fit files are under DIR/res/<PRIOR>/, and only --prepare (job start: repair the
+shard, copy its index, note fits finished elsewhere) and --pack (append finished fits to the shard)
+touch the shared filesystem. Failure counts are in RES/.state/<stem>.json, so they survive
+requeues (mirrored in DIR/state/ in a job).
 
-A fit's state from its files (nothing is trusted that a killed process could have left half
-written):
-
-  FIT       no fitted json: missing, truncated, unreadable, or a json whose "status" says the fit
-            did not succeed ("timed_out", "capped", "nonfinite"); or a fitted json but no valid
-            _post.h5 and no full .npz to postprocess from: (re)run the fit (nss_jax.py, which
-            postprocesses at its end and writes the json LAST).
-  POST      fitted json, no valid _post.h5, but a readable full .npz (nss_jax.py keeps it when its
-            own postprocessing fails): rerun postprocess_nss.py on it.
-  SPEC      fitted json and valid _post.h5, no spectra yet (spectra_nss.py), when spectra are wanted.
+States, from the files alone (nothing a killed process could leave half written is trusted):
+  FIT       no fitted json (missing, truncated, unreadable, or "status" timed_out / capped /
+            nonfinite), or a fitted json with neither a valid _post.h5 nor a readable full .npz:
+            (re)run the fit (run_fits.py postprocesses at its end and writes the json LAST).
+  POST      fitted json, no valid _post.h5, a readable full .npz (run_fits.py keeps it when its
+            own postprocessing fails): rerun postprocess.py on it.
+  SPEC      fitted json and valid _post.h5, spectra wanted but missing (generate_spectra.py).
   DONE      everything there.
-  BAD_INPUT the fit's json has "status": "bad_input" (nss_jax.py found nothing to fit: the id is
-            not in the catalogue, no usable band). Final: never retried, never a failure; listed
-            with its reason. Delete the json to retry it.
-  GAVE_UP   a stage that already failed --max-fails times (see "Failures" below).
+  BAD_INPUT json "status": "bad_input" (nothing to fit: id not in the catalogue, no usable band).
+            Final: never retried, never a failure. Delete the json to retry it.
+  GAVE_UP   the stage already failed --max-fails times.
+  PACK      job mode only: finished on local disk, not in the shard yet.
+A json is fitted if it has "status": "ok" and a "logZ", or no "status", a "logZ" and no
+"timed_out": true.
 
-A json counts as fitted if it is valid and has "status": "ok", or (files written before the
-status key existed) no "status" but a "logZ" and no "timed_out": true.
+A _post.h5 is valid if it has postprocess.py's FORMAT_VERSION (an older one is redone), every
+object can be visited and every dataset's last element read, datasets that cannot end in zero do
+not (a truncated or zero-filled file can still open), shapes agree with each other and with the
+fit summary stored in it, and its logZ is the json's (else json and _post.h5 come from different
+fits). Spectra are done when its "spectra" attribute starts with generate_spectra.DONE and the
+spectra datasets pass the same checks. An unreadable file is read again a few times, then counted
+as damaged. Each look inside runs in a forked child killed after H5_TIMEOUT s, because a damaged
+file can make the HDF5 library hang or crash.
 
-A valid _post.h5: opens; has the current FORMAT_VERSION of postprocess_nss.py (an older one is
-redone); every object in it can be visited and the last element of every dataset read (catches a
-truncated or zero-filled file that still opens); dataset shapes agree with each other and with
-the fit summary stored in it; its logZ is the one in the fit's json (an old json next to a new
-_post.h5, or the reverse, is not a valid pair). Spectra are done when the file's "spectra"
-attribute starts with spectra_nss.DONE and the spectra datasets pass the same checks.
-A file that exists but cannot be read (an I/O error, e.g. a network filesystem hiccup) is read
-again a few times; if it stays unreadable it is treated as damaged and reported as such. The
-look inside a _post.h5 runs in a forked child that is killed after H5_TIMEOUT (60 s): a damaged
-file can make the HDF5 library hang or crash, which then counts as damaged instead of stalling.
-Each results directory is listed once per invocation (the scan is linear in the number of files).
+Failures (--record-failures, after each pass). A fit or postprocessing rerun is charged only on
+evidence that it ended without its output: its exit-code file <rc-dir>/<stem>.rc exists and it is
+still undone, or its json says timed_out / capped / nonfinite. The .rc is written when the fit
+ends by its worker (run_fits.py --worker), or by the worker's job line if the worker died; for a
+postprocessing rerun, by its task line. No .rc means killed with the job (preemption, requeue,
+mpirun's death) or never taken from the fit queue <rc-dir>/fitq: never a failure. A spectra galaxy
+is charged only if its process ended (list.rc) after starting it (list.started, written by
+generate_spectra.py --progress) and it has no spectra. Circuit breaker, exit 12 with nothing
+recorded and the logs' first error lines printed: among the fits (galaxies) that ended in this
+pass and had not failed before, at least --breaker-min and at least --breaker-frac failed; or
+every fit worker (<rc-dir>/workers, <name>.rc, <name>.claimed) or spectra process that ended
+failed before starting any fit (galaxy). Then the node or the setup is at fault, not the galaxies.
 
-Failures (--record-failures, run by the job script after each pass): a fit or postprocessing
-rerun counts as failed only on evidence that it ended without its output: its exit code file
-(<rc-dir>/<stem>.rc) is there and the fit is still undone, or its json reports "timed_out" /
-"capped" / "nonfinite". A fit's exit code is written after the fit ends by the fit worker that ran
-it (nss_jax.py --worker), or by the worker's job line if the worker died during that fit; a
-postprocessing rerun's by its task line after the process ends. A fit without an exit code file
-was killed with the whole job (preemption, requeue, mpirun's death) or never taken from the
-pass's fit queue (<rc-dir>/fitq), which is never a failure. A spectra galaxy is charged only if
-its process ended (list.rc) after STARTING it (list.started, written by spectra_nss.py
---progress) and it has no spectra; galaxies the process never reached are not charged. Circuit
-breaker: if, among fits (galaxies) that had not failed before, at least --breaker-min that ended
-in this pass failed, and they are at least --breaker-frac of those that ended, or every spectra
-process (or every fit worker, <rc-dir>/workers: <name>.rc and <name>.claimed) that ended failed
-before starting any galaxy (fit), the node or the setup is at fault, not the galaxies: nothing is
-recorded, a diagnosis with the first error lines of the logs is printed, and the exit status is
-12. Failure counts live in <RESULTS_ROOT>/<RUN>/.state/<stem>.json, so they survive requeues.
-
-READ-ONLY by default: a status run by hand changes nothing. --clean (the job script, between
-passes, while it holds the element's lock) also removes stale temporary files of killed
-processes, keeps the log of a fit about to be redone as .log.prev<k>, and removes the stale json,
-_post.h5, .npz and _draws.npz of every fit scheduled for a refit (and the invalid _post.h5 of a
-postprocessing rerun), so that a fit killed later can never leave an old json next to a new
-_post.h5.
+Read-only by default. --clean (job script only, between passes, holding the element's lock) also
+removes temporary files of killed processes, keeps the log of a fit about to be redone as
+.log.prev<k>, and removes the json, _post.h5, .npz and _draws.npz of every fit to be refitted (and
+the invalid _post.h5 of a postprocessing rerun), so a fit killed later cannot leave an old json
+next to a new _post.h5.
 
     # what the job script runs before each stage; writes PREFIX.fit / PREFIX.post (task-list
     # lines) or PREFIX.spec.<k> (lists of _post.h5 paths, NSPEC chunks)
@@ -84,9 +71,9 @@ _post.h5.
     python pipeline_status.py ... --first F --last G --local L --job-ref J --prepare
     python pipeline_status.py ... --first F --last G --local L --job-ref J --pack [--lock-wait S]
 
-Exit status (chosen not to collide with Python's own 1 = uncaught exception, 2 = usage error):
+Exit status (chosen not to collide with Python's 1 = uncaught exception and 2 = usage error):
    0  every fit DONE or BAD_INPUT (--record-failures: failures recorded normally)
-  10  work left that will be retried (FIT / POST / SPEC)
+  10  work left that will be retried (FIT / POST / SPEC, or PACK in a job)
   11  nothing left to retry, but some fits GAVE_UP (listed)
   12  --record-failures only: circuit breaker tripped, nothing recorded
   13  the task list has a malformed line (line number printed)
@@ -96,7 +83,7 @@ Exit status (chosen not to collide with Python's own 1 = uncaught exception, 2 =
       written; the job script requeues the element, whose next start repairs and re-reads it)
   17  --prepare: the shared filesystem keeps failing reads (nothing changed; requeue)
   18  --prepare: another shard of the run overlaps this element's lines (CHUNK changed in a run)
-Imports only h5py (no numpy/jax/efsps), so it is fast.
+Imports only h5py and shards.py (no numpy, jax or efsps), so it starts fast.
 """
 import argparse
 import ast
@@ -129,9 +116,9 @@ def _const(path, name):
     return ast.literal_eval(m.group(1))                         # a literal: int or str
 
 
-FORMAT_VERSION = _const(os.path.join(HERE, "postprocess_nss.py"), "FORMAT_VERSION")
-N_DRAWS = _const(os.path.join(HERE, "postprocess_nss.py"), "N_DRAWS")
-SPECTRA_DONE = _const(os.path.join(HERE, "spectra_nss.py"), "DONE")
+FORMAT_VERSION = _const(os.path.join(HERE, "postprocess.py"), "FORMAT_VERSION")
+N_DRAWS = _const(os.path.join(HERE, "postprocess.py"), "N_DRAWS")
+SPECTRA_DONE = _const(os.path.join(HERE, "generate_spectra.py"), "DONE")
 
 
 class TaskListError(Exception):
@@ -177,7 +164,7 @@ def json_kind(raw):
     if not isinstance(s, dict):
         return "invalid", "json is not an object", None
     st = s.get("status")
-    if st is None:                                     # files from before the status key
+    if st is None:                                     # no status key: judged by logZ / timed_out
         if "logZ" not in s:
             return "invalid", "json has neither status nor logZ", s
         if s.get("timed_out") is True:
@@ -188,10 +175,6 @@ def json_kind(raw):
     if st == "bad_input":
         return "bad_input", str(s.get("reason", "no reason given")), s
     return "failed", str(st), s
-
-
-def json_ok(path):
-    return json_info(path)[0] == "ok"
 
 
 def _h5_checks(f, js):
@@ -210,10 +193,9 @@ def _h5_checks(f, js):
             dsets[name] = obj.shape
             obj[tuple(s - 1 for s in obj.shape)] if obj.size else None   # last element: data there
     f.visititems(visit)
-    # data that cannot be exactly zero: a zero-filled region (a file cut short and padded, or
-    # blocks that never reached the disk) reads as 0 there without any HDF5 error. These
-    # datasets lie throughout the file (draws/loglike, draws/index and obs/err are written last).
-    # In 1052 production files none of them ever ended in 0 (2026-11-16).
+    # datasets whose last value is never 0 in a valid file: a zero-filled region (a file cut
+    # short and padded, or blocks that never reached the disk) reads as 0 without any HDF5
+    # error. They lie throughout the file (draws/loglike, draws/index and obs/err are written last).
     for k, ok in (("draws/loglike", lambda v: v == v and v != 0), ("draws/total_mass", lambda v: v > 0),
                   ("draws/index", lambda v: v > 0), ("obs/err", lambda v: v != v or v > 0),
                   ("bestfit/model_flux", lambda v: v != 0), ("model_flux_percentiles", lambda v: v != 0),
@@ -236,7 +218,7 @@ def _h5_checks(f, js):
             raise ValueError(f"{k} shape {dsets.get(k)} does not match {nb} bands")
     npc = len(f.attrs["percents"])
     bad = [n for n, s in dsets.items() if n.startswith("percentiles/") and not n.endswith("_map")
-           and (not s or s[-1] != npc)]                  # *_map: the best fit's values (spectra_nss)
+           and (not s or s[-1] != npc)]                  # *_map: the best fit's values (generate_spectra)
     if bad:
         raise ValueError(f"percentiles without {npc} columns: {bad[:3]}")
     s = json.loads(f["fit"].attrs["summary_json"])
@@ -271,7 +253,8 @@ def _same(a, b):
 def _h5_check_once(path, js):
     """(state, detail) from one look inside the file: run in a child process (os.fork) that is
     killed after H5_TIMEOUT s, because the HDF5 library can loop forever (or crash) on a damaged
-    file: a _post.h5 whose last 1% was zero-filled hung h5py reading an attribute (2026-11-17)."""
+    file (e.g. h5py hangs reading an attribute of a _post.h5 whose last 1% is zero-filled).
+    The child sends [state, detail] back as JSON through a pipe; no data means it crashed."""
     import select
     import signal
     import h5py                                        # imported once here, inherited by each child
@@ -318,7 +301,7 @@ def post_info(path, js=None, waits=READ_WAITS):
     that stays unreadable, or that hangs or crashes the HDF5 library), 'post' (valid, no spectra)
     or 'spectra'. js: the fit's json data."""
     err = None
-    for attempt, w in enumerate((0.0,) + tuple(waits[-1:])):   # the content: two attempts
+    for attempt, w in enumerate((0.0,) + tuple(waits[-1:])):   # the content check: two attempts
         if w:
             time.sleep(w)
         try:
@@ -337,13 +320,13 @@ def post_info(path, js=None, waits=READ_WAITS):
 
 
 def post_state(path, js=None):
-    """Backwards-compatible: None (not usable), 'post' or 'spectra'."""
+    """post_info reduced to None (absent or not usable), 'post' or 'spectra'."""
     st, _ = post_info(path, js)
     return st if st in ("post", "spectra") else None
 
 
 def npz_ok(path):
-    """A readable full sample file (zip intact, the arrays postprocess_nss.py needs)."""
+    """A readable full sample file (zip intact, the arrays postprocess.py needs)."""
     try:
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
@@ -391,12 +374,12 @@ class Run:
 
     By hand (local=None): every shard index of the run is read (RES/shards; only the shards
     whose line range overlaps --first/--last if given), then, for fits in no shard, the per-file
-    layout RES/<PRIOR>/ of runs made before shards (one listing per folder).
+    layout RES/<PRIOR>/ (one listing per folder).
     In a job (local=DIR, the element's node-local folder): the per-fit files are under
     DIR/res/<PRIOR>/, the element's shard index is the copy DIR/index.json (kept by --prepare and
-    --pack), fits finished elsewhere (old layout, other shards) are in DIR/elsewhere.json, and
-    failure counts are read from the mirror DIR/state/. Nothing on the shared filesystem is read
-    then, except by --prepare and --pack."""
+    --pack), fits finished in the per-file layout are in DIR/elsewhere.json, and failure counts
+    are read from the mirror DIR/state/. Nothing on the shared filesystem is read then, except by
+    --prepare and --pack."""
 
     def __init__(self, root, run, tasklist, first=None, last=None, results_root=None, waits=READ_WAITS,
                  local=None, shard=None, load_shards=True, verify=False):
@@ -492,6 +475,8 @@ class Run:
                     self.packed[s] = (e, name)
 
     # one listing per directory ---------------------------------------------------------------
+    # listing(d) -> (names, stale temporary files by fit base name, highest .log.prev<k> by base
+    # name) of directory d, listed once and cached (retried on OSError; a missing d is empty)
     def listing(self, d):
         if d not in self._dirs:
             names = set()
@@ -877,8 +862,8 @@ def _extract(tarp, entry, stem, dest):
 def prepare(r, spectra, job_ref="", verify=True, out=print):
     """Job start, on the element's node-local folder (r.local): repair (and check the crc32 of)
     the element's shard and copy its index; note the element's fits finished in the per-file
-    layout of an older run (elsewhere.json); bring unfinished ones (packed without spectra while
-    spectra are wanted; old-layout SPEC/POST) onto local disk so they continue instead of being
+    layout (elsewhere.json); bring unfinished ones (packed without spectra while spectra are
+    wanted; SPEC/POST in the per-file layout) onto local disk so they continue instead of being
     refitted; mirror the failure counts and job counters. Refuses (EXIT_OVERLAP) if another shard
     of the run overlaps this element's lines (CHUNK or the array changed within a run); stops
     (EXIT_SHARED_IO) without changing anything if the shared filesystem keeps failing reads."""
@@ -926,7 +911,7 @@ def _prepare(r, spectra, job_ref, verify, out):
         if s in own and e.get("state") == "DONE" and spectra and not e.get("spectra"):
             del r.packed[s]
             take(s, e, name, tarp)
-    # fits of a run made before shards: RES/<PRIOR>/<stem>.* (read only)
+    # fits in the per-file layout RES/<PRIOR>/<stem>.* (runs written without shards; read only)
     if any(os.path.isdir(os.path.join(r.res, line[2])) for line in r.lines):
         old = Run(r.root, r.run, r.tasklist, r.first, r.last, r.results_root, waits=r.waits,
                   load_shards=False)
@@ -963,9 +948,10 @@ def _prepare(r, spectra, job_ref, verify, out):
 
 
 def _busy_stems(local):
-    """Fits of the pass now running that have not ended (no exit code, no skip mark; a fit still
+    """Fits of the running pass that have not ended (no exit code, no skip mark; a fit still
     waiting in the pass's fit queue counts too): their files may still be written, so they are not
-    packed yet."""
+    packed yet. The job script names the pass folder in DIR/current_pass and its task lines in
+    w.fit / w.post there."""
     try:
         pd = open(os.path.join(local, "current_pass")).read().strip()
     except FileNotFoundError:
@@ -986,11 +972,12 @@ def _busy_stems(local):
 
 def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
     """Append the element's finished, validated, not yet packed fits (and the logs of finished
-    spectra drains and fit workers) to its shard: one append, one fsync (shards.append). A fitted fit still waiting for its
-    spectra (or whose spectra were given up) is packed too, without them, so that a requeue never
-    loses a fit; it is packed again once it has them (the index keeps the newer entry). One
-    packer at a time (a lock on node-local disk). Fits whose task is still running are left for
-    the next pack."""
+    spectra drains and fit workers) to its shard: one append, one fsync (shards.append). A
+    fitted fit still waiting for its spectra (or whose spectra were given up) is packed too,
+    without them, so that a requeue never loses a fit; it is packed again once it has them (the
+    index keeps the newer entry). One packer at a time (a lock on node-local disk). Fits whose
+    task is still running are left for the next pack. The logs of fits that GAVE_UP go in as
+    extras under failed_logs/<job_ref>/."""
     import fcntl
     t0 = time.time()
     lockf = open(os.path.join(r.local, "pack.lock"), "w")
@@ -1118,7 +1105,6 @@ def main(argv=None):
                         "all the data)")
     p.add_argument("--local", default=None,
                    help="job script only: the element's node-local folder (job mode; see Run)")
-    p.add_argument("--shard", default=None, help="the element's shard (default <first>-<last>)")
     p.add_argument("--job-ref", default="", help="the element's <arrayjob>_<index>")
     p.add_argument("--prepare", action="store_true", help="job start (with --local): see prepare()")
     p.add_argument("--pack", action="store_true", help="job (with --local): see pack()")
@@ -1128,7 +1114,7 @@ def main(argv=None):
         p.error("--prepare and --pack need --local, --first and --last")
     try:
         r = Run(a.root, a.run, a.tasklist, a.first, a.last, a.results_root, local=a.local,
-                shard=a.shard, verify=a.verify)
+                verify=a.verify)
     except TaskListError as e:
         print(f"pipeline_status: MALFORMED TASK LIST: {e}")
         return EXIT_BAD_TASKLIST

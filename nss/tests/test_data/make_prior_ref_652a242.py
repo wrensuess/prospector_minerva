@@ -2,7 +2,7 @@
 test_fit_config.py holds priors/production.toml to.
 
 It ran ONCE against the code before prior files existed (commit 652a242, exported with
-`git archive 652a242 nss | tar -x -C DIR`), whose default prior (nss_efsps.build(phot) with
+`git archive 652a242 nss | tar -x -C DIR`), whose default prior (build_model.build(phot) with
 no options, the tabulated mass prior, MassMarginal(model, dust_prior="mass") with
 dust_prior.CEILING) was the production setting. It does not run on later code (that API is
 gone); it is kept so the reference can be traced. Only public data: UNCOVER 58858
@@ -27,12 +27,12 @@ jax.config.update("jax_enable_x64", True)
 os.chdir(old)
 sys.path.insert(0, os.environ["EFSPS_PARENT"])
 sys.path.insert(0, old)
-from photometry import read_photometry
-from nss_efsps import build
+from read_photometry import read_photometry
+from build_model import build
 from tabulated_mass_prior import use_tabulated_mass_prior
-from jax_prior import JaxPriorTransform
-from jax_model import JaxLogLike
-from mass_marginal import MassMarginal
+from jax_prior_transform import JaxPriorTransform
+from likelihood import JaxLogLike
+from mass_integrated_likelihood import MassMarginal
 
 phot = read_photometry("uncover_test.csv", ["58858"])[0]
 out = {}

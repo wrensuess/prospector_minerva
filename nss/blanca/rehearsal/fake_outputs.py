@@ -1,4 +1,4 @@
-"""Outputs shaped like nss_jax.py's and spectra_nss.py's, made in a few ms, for the local
+"""Outputs shaped like run_fits.py's and generate_spectra.py's, made in a few ms, for the local
 rehearsal of the job script (rehearse.py). They pass pipeline_status.py's checks (format
 version, draw count, shapes, logZ matching the json); the numbers mean nothing."""
 import json
@@ -65,7 +65,7 @@ def write_post(path, logz):
 
 
 def add_spectra(path):
-    """What spectra_nss.process does to a _post.h5, in the same way: a temporary copy, the
+    """What generate_spectra.process does to a _post.h5, in the same way: a temporary copy, the
     spectra datasets added, fsync, rename."""
     import shutil
     tmp = f"{path}.spectra_tmp.{os.getpid()}"

@@ -138,7 +138,7 @@ def fit_record(d, npz=None, stem=None):
     seed = int(s if s is not None else (seed if seed is not None else -1))
     zsp = (d.get('photometry') or {}).get('z_spec')
     status = d.get('status')
-    if status is None:   # older files (as make_catalog_nss.fit_status / assess_z1)
+    if status is None:   # older files (as make_catalog.fit_status / assess_z1)
         status = 'timed_out' if d.get('timed_out') else ('ok' if np.isfinite(_num(d.get('logZ'))) else 'nonfinite')
     rec = dict(id=str(d.get('id')), field=_field_of(d.get('catalog')), prior=prior, seed=seed,
                status=status, logZ=_num(d.get('logZ')), logZ_err=_num(d.get('logZ_err')),

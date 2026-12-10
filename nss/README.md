@@ -73,14 +73,14 @@ so the right environment is used.
 **Step 5. Check the numbers** (about 3 minutes; each must end `RESULT: PASS`):
 
 ```bash
-~/envs/nss/bin/python tests/test_tabulated_mass_prior.py && ~/envs/nss/bin/python tests/test_jax_loglike.py --n 2000 --n-fixed 200 && ~/envs/nss/bin/python tests/test_jax_prior.py --n 5000 --n-fixed 500
+~/envs/nss/bin/python tests/test_tabulated_mass_prior.py && ~/envs/nss/bin/python tests/test_jax_loglike.py --n 2000 --n-fixed 200 && ~/envs/nss/bin/python tests/test_jax_prior_transform.py --n 5000 --n-fixed 500
 ```
 
 **Step 6. A small fit of the public test galaxy** (about 2 minutes; ends `status ok`, with the
 redshift near 3.87):
 
 ```bash
-~/envs/nss/bin/python nss_jax.py --catalog uncover_test.csv --id 58858 --seed 0 --out results --tag test --n-live 200 --num-delete 20
+~/envs/nss/bin/python run_fits.py --catalog uncover_test.csv --id 58858 --seed 0 --out results --tag test --n-live 200 --num-delete 20
 ```
 
 Steps 1 to 6 were run from nothing in a new folder and a new environment on 2026-12-07 (Intel
@@ -89,7 +89,7 @@ Mac, conda route) and passed; the pip route was not rerun that day. MINERVA phot
 ## 3. Fit one galaxy
 
 ```bash
-python nss_jax.py --catalog <catalogue.fits> --id <id> --seed 0 --out results --tag test
+python run_fits.py --catalog <catalogue.fits> --id <id> --seed 0 --out results --tag test
 ```
 
 That is the production setting; no other option is needed. It reads every band the emulator
@@ -101,7 +101,7 @@ Outputs in `results/`:
 | File | Content |
 |---|---|
 | `<id>_<tag>.json` | summary: `status` (`ok`, or why not), logZ, percentiles of every parameter, bands used, **the full prior and its hash**, code and emulator versions, CPU, timings |
-| `<id>_<tag>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `spectra_nss.py` has run |
+| `<id>_<tag>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `generate_spectra.py` has run |
 | `<id>_<tag>.npz` | every weighted sample (~14 MB); skip with `--no-full-npz` |
 | `<id>_<tag>.log` | the fit's log |
 
@@ -194,7 +194,7 @@ Copy the file, edit one line, check it, fit with it:
 ```bash
 cp priors/production.toml priors/mytest.toml
 python fit_config.py show priors/mytest.toml --diff priors/production.toml
-python nss_jax.py --catalog <catalogue.fits> --id <id> --priors priors/mytest.toml
+python run_fits.py --catalog <catalogue.fits> --id <id> --priors priors/mytest.toml
 ```
 
 Common edits:
@@ -240,7 +240,7 @@ recorded.
 A run is a task list, one line per fit: `CATALOG ID PRIOR SEED`, where PRIOR is the name of a
 file in `priors/`. A job array works through it, 20 fits at a time per node, with spectra made
 on the same cores as each fit finishes (at most 4 at once, for memory). The fits are run by
-worker processes (`nss_jax.py --worker`), each fitting up to 10 galaxies one after another
+worker processes (`run_fits.py --worker`), each fitting up to 10 galaxies one after another
 (`WORKER_FITS`) and compiling only for the first, which saves about a sixth of the time per
 fit; each fit still gets its own files, log and exit code, exactly as the one-galaxy command
 of §3 makes them. Each array element
@@ -251,14 +251,14 @@ three steps apply whatever happens in between:
    `RESULTS_ROOT=/scratch/alpine/$USER/nss_results`);
 2. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
    ~10 s plus the wait for a slot);
-3. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog_nss.py`).
+3. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
 
 **Where the results are.** Each element works on its node's own disk and packs its finished
 fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
 (task-list lines first to last), with an index next to it, `<first>-<last>.idx.json`, that
 lists every fit in it. The tar is an ordinary uncompressed tar; inside it each fit has the
 usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5`, `_draws.npz`.
-`pipeline_status.py` and `make_catalog_nss.py` read the fits inside the shards directly, so
+`pipeline_status.py` and `make_catalog.py` read the fits inside the shards directly, so
 nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
 are still read the same way.
 
@@ -327,10 +327,11 @@ use the private MINERVA catalogue subsets read them from `$NSS_PRIVATE/catalogs`
 
 | Changed | Run |
 |---|---|
-| a prior file or `fit_config.py` | `tests/test_fit_config.py`, `tests/test_nss_priors.py`, `tests/test_jax_prior.py` |
-| the likelihood or emulator | `tests/test_jax_loglike.py`, `tests/test_mass_marginal.py` |
+| a prior file or `fit_config.py` | `tests/test_fit_config.py`, `tests/test_priors_nss.py`, `tests/test_jax_prior_transform.py` |
+| the likelihood or emulator | `tests/test_jax_loglike.py`, `tests/test_mass_integrated_likelihood.py` |
+| the sampler (`run_fits.py`, `async_update.py`) | `tests/test_run_fits.py`, `tests/test_async_update.py`, `tests/test_lockstep_wiring.py`, `tests/test_fit_guards.py` |
 | the dust cap | `tests/test_dust_prior.py` |
-| postprocessing, spectra, catalogue | `tests/test_postprocess_nss.py`, `tests/test_spectra_nss.py` |
+| postprocessing, spectra, catalogue | `tests/test_postprocess.py`, `tests/test_generate_spectra.py` |
 | worker processes (`--worker`, `fit_engine.py`) | `tests/test_compile_once.py` (~10 min) |
 | job scripts, status or shards | `tests/test_pipeline_status.py` (~1 min), `tests/test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
 | a new environment | `check_setup.py` (§2) |

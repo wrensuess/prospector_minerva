@@ -1,6 +1,6 @@
 """One results file per job-array element ("shard"): an uncompressed tar of the element's
 finished fits plus a small JSON index next to it. Written by pipeline_status.py --pack (the
-job's packer), read by pipeline_status.py (status), make_catalog_nss.py and anyone with `tar`.
+job's packer), read by pipeline_status.py (status), make_catalog.py and anyone with `tar`.
 
     RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar        the fits' files, as tar members named
                                                         <PRIOR>/<ID>_<PRIOR>_seed<S><suffix>
@@ -21,18 +21,23 @@ the rename leaves the old index, i.e. the fits of that append are simply not the
 
 Index (JSON): {"format", "name", "length" (committed bytes), "appends", "updated_utc",
 "fits": {stem: {"state": "DONE" | "BAD_INPUT", "spectra": bool, "prior", "logZ", "reason",
-"job", "packed_utc", "m": {suffix: [offset, size, crc32]}}}, "extra": {member: [offset, size,
-crc32]}}. A fit packed again (e.g. spectra added later) gets a new entry pointing at its new
-members; tar keeps both, the index (and `tar -x`, which keeps the last) the newer one.
+"job", "packed_utc", "m": {suffix: [offset, size, crc32]}, "prev": the entry it replaced}},
+"extra": {member: [offset, size, crc32]}}. A fit packed again (e.g. spectra added later) gets a
+new entry pointing at its new members and keeps the replaced one as "prev" (used if the new one is
+found damaged); tar keeps both copies, `tar -x` (which keeps the last) the newer one.
 
-Repair (repair(), at an element's start): tar longer than the length -> cut back (a killed
-append); tar shorter (cut short) -> fits whose bytes lie beyond its end are dropped; every
-member's crc32 checked (a zero-filled tail that still opens) -> failing fits dropped (or their
-previous entry used, if intact); a read error that persists (a network filesystem failing) ->
-ShardIOError, and nothing is dropped or cut; a
-temporary index left by a pack killed before its rename -> removed; index
-missing or unreadable while a tar exists -> rebuilt by scanning the tar's headers, each fit
-re-validated by the caller's check. Dropped fits are simply redone.
+Repair (repair(), at an element's start):
+  tar longer than the length          -> cut back (a killed append)
+  tar shorter (cut short)             -> fits whose bytes lie beyond its end are dropped
+  a member's crc32 differs (e.g. a    -> the fit is dropped, or its "prev" entry used if intact
+  zero-filled tail that still opens)
+  a read error that persists (a       -> ShardIOError; nothing is dropped or cut
+  network filesystem failing)
+  a temporary index left by a pack    -> removed
+  killed before its rename
+  index missing or unreadable while   -> rebuilt by scanning the tar's headers, each fit
+  a tar exists                           re-validated by the caller's check
+Dropped fits are simply redone.
 """
 import io
 import json
@@ -414,7 +419,7 @@ def repair(tar_path, idx_path, verify=True, validate=None, out=print):
     with (_retry(lambda: open(tar_path, "rb"), tar_path) if have_tar else io.BytesIO()) as fh:
         for s, e in list(idx["fits"].items()):
             if "prev" in e and _ends(e["prev"]) > size:
-                del e["prev"]                         # an older copy no longer in the file
+                del e["prev"]                         # the older copy lies beyond the tar's end
                 fixed += 1
             if not verify and _ends(e) <= size:
                 continue

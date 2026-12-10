@@ -1,6 +1,6 @@
 """Local rehearsal of blanca/tasklist_layout.sbatch: the real job script, pipeline_status.py,
-shards.py and spectra_nss.py's queue logic, on this machine, with Slurm, loadbalance, the fits and
-the spectra computation faked (fake_fit.py, which also plays the fit workers, nss_jax.py --worker;
+shards.py and generate_spectra.py's queue logic, on this machine, with Slurm, loadbalance, the fits and
+the spectra computation faked (fake_fit.py, which also plays the fit workers, run_fits.py --worker;
 stub_spectra.py, bin/mpirun, bin/scontrol, bin/squeue). Workers take at most WORKER_FITS = 4 fits
 each here, and fake lb runs LB_SLOTS = 4 lines at once (the job script's first wave of staggered
 workers is 4 lines), so that several workers take turns on one pass's queue.
@@ -26,8 +26,8 @@ SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (
       About 4 min.
   --mode load: N elements of K fits at once, no chaos; then the status by hand, timed.
 
-  --mode real: the same as load, with --tasklist's fits run by the real nss_jax.py (its fit
-      workers, --worker) and spectra_nss.py (only Slurm and loadbalance faked).
+  --mode real: the same as load, with --tasklist's fits run by the real run_fits.py (its fit
+      workers, --worker) and generate_spectra.py (only Slurm and loadbalance faked).
 
     python blanca/rehearsal/rehearse.py --work /path/to/empty/scratch/folder [--mode load -n 8 -k 12]
 Ends RESULT: PASS or RESULT: FAIL. Nothing is written outside --work.
@@ -51,8 +51,8 @@ WRAPPER = """#!/bin/bash
 # rehearsal python: the fit and spectra scripts are swapped for fakes, anything else runs as is
 for a in "$@"; do
     case "$a" in
-        nss_jax.py|postprocess_nss.py) exec "{py}" "{here}/fake_fit.py" "$@" ;;
-        spectra_nss.py) exec "{py}" "{here}/stub_spectra.py" "$@" ;;
+        run_fits.py|postprocess.py) exec "{py}" "{here}/fake_fit.py" "$@" ;;
+        generate_spectra.py) exec "{py}" "{here}/stub_spectra.py" "$@" ;;
     esac
 done
 exec "{py}" "$@"
@@ -406,7 +406,7 @@ def real_env(a, env):
 
 
 def run_real_chaos(a):
-    """The restart test's whole sequence with the real nss_jax.py fit workers and spectra_nss.py
+    """The restart test's whole sequence with the real run_fits.py fit workers and generate_spectra.py
     on --tasklist (blanca/restart_test_tasks.txt), as on Blanca (4 lb slots, WORKER_FITS 10); runs
     get 3600 s (restart 4: 70 s, the watchdog). Then check_restart_test.py."""
     el = scenario(a.work, "real", 1, {})
@@ -494,12 +494,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--work", required=True, help="an empty scratch folder (removed and remade)")
     p.add_argument("--mode", choices=("chaos", "load", "real", "real-chaos", "missing"), default="chaos",
-                   help="real: --tasklist's fits with the real nss_jax.py and spectra_nss.py; real-chaos: "
+                   help="real: --tasklist's fits with the real run_fits.py and generate_spectra.py; real-chaos: "
                         "the restart test with them; missing: a missing catalogue with them")
     p.add_argument("--n-missing", type=int, default=6, help="missing: lines naming the missing catalogue")
     p.add_argument("--n-good", type=int, default=2, help="missing: good lines from --tasklist")
     p.add_argument("--tasklist", help="real: the task list (catalogue paths relative to nss/)")
-    p.add_argument("--extra", default="--no-full-npz", help="real: EXTRA, extra nss_jax.py options")
+    p.add_argument("--extra", default="--no-full-npz", help="real: EXTRA, extra run_fits.py options")
     p.add_argument("--workers", type=int, default=4, help="real: fake lb's workers")
     p.add_argument("--nss-env", default=os.path.dirname(os.path.dirname(sys.executable)))
     p.add_argument("--efsps-env", default=None)

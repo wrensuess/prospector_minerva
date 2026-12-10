@@ -1,13 +1,14 @@
-"""Gather every per-galaxy postprocessing file (<id>_<tag>_post.h5, postprocess_nss.py) into
+"""Gather every per-galaxy postprocessing file (<id>_<tag>_post.h5, postprocess.py) into
 the collected HDF5 files and the FITS SPS catalogue. One script, one read of each file:
-it replaces the dynesty pipeline's save_perc.py, save_sfh.py, save_chain.py (+ split runs
-and combine_chain.py), save_spec.py and save_final_catalog.py.
+it does the job of the dynesty pipeline's save_perc.py, save_sfh.py, save_chain.py (+ split
+runs and combine_chain.py), save_spec.py and save_final_catalog.py.
 
-Outputs in --out (dataset names follow the old files wherever the quantity exists):
+Outputs in --out (dataset names follow the dynesty pipeline's files wherever the quantity
+exists):
   quant_<prior>.h5   objid; (n, 7) percentiles: zred, total_mass, stellar_mass, met, mwa,
                      sfr10/30/100, ssfr10/30/100, dust2, dust_index, dust1_fraction,
                      log_fagn, log_agn_tau, gas_logz, duste_qpah, duste_umin, log_duste_gamma,
-                     and the E-FSPS parameters the old model did not have (logsfr_ratios_1-9,
+                     and the E-FSPS parameters the dynesty model lacks (logsfr_ratios_1-9,
                      gas_logu, gas_logn, delta_*); zred_ml, zred_spec (-99 = none),
                      logZ, logZ_err, ess; ok (row filled); fit_status (int8, codes in
                      attrs fit_status_codes) and timed_out (int8) for EVERY fit found
@@ -17,41 +18,42 @@ Outputs in --out (dataset names follow the old files wherever the quantity exist
                      mformed_cum_frac (n, 7, 100) as a fraction of the total formed mass.
                      The draws' per-bin SFRs and bin edges are NOT stored here: they follow
                      exactly from chains' zred, total_mass and logsfr_ratios_1-9
-                     (postprocess_nss.sfh_bins_from_chains; ~47 KB per galaxy saved). The
+                     (postprocess.sfh_bins_from_chains; ~47 KB per galaxy saved). The
                      per-galaxy files keep them (draws/sfr_bins, draws/agebins).
-  chains_<prior>.h5  objid, theta_labels, chains (n, 1000, n_col) float32: the old 20 columns
+  chains_<prior>.h5  objid, theta_labels, chains (n, 1000, n_col) float32: the dynesty 20 columns
                      (zred ... log_duste_gamma), then logsfr_ratios_1-9, gas_logu, gas_logn,
                      delta_*, loglike (likelihood of the draw at its own mass)
   spec_<prior>.h5    objid, bands, chi2 (best fit, the fit's own variance), nbands, zred
                      (best fit), obsmag / obsmag_unc (observed maggies, NaN = not fitted),
                      modmag_map (best-fit model maggies), modmag_perc (n, nb, 7)
-  sps_catalog/<catalogue>_SPScatalog_<version>.fits   every catalogue row; the old columns
+  sps_catalog/<catalogue>_SPScatalog_<version>.fits   every catalogue row; the dynesty columns
                      (id, ra, dec, z_spec, z_ml, z/mtot/mstar/met/mwa/dust2/dust_index/
                      dust1_fraction/logfagn/sfr10/30/100/ssfr10/30/100 _16/_50/_84, chi2,
                      nbands) plus logZ, logZ_err, ess, timed_out and fit_status ("ok",
                      "timed_out", "capped", "nonfinite", "bad_input", "post_unusable",
                      "unknown"; "" = no fit found); rows without a usable fit are masked.
-                     Rest-frame U V J u g i and UV/VJ/gi/ug columns come from spectra_nss.py
+                     Rest-frame U V J u g i and UV/VJ/gi/ug columns come from generate_spectra.py
                      (masked for galaxies it has not reached yet).
   quant_ also gets rest_UVJugi, rest_gz, rest_NUVrJ (+ _colors, _map), and spec_ gets
-  modspec_map (best-fit spectrum, observed f_nu per rest pixel) and wavspec, as before.
-  missing_spectra.txt lists galaxies without spectra: spectra_nss.py --list catches up (for fits
+  modspec_map (best-fit spectrum, observed f_nu per rest pixel) and wavspec, as the dynesty
+  spec file.
+  missing_spectra.txt lists galaxies without spectra: generate_spectra.py --list catches up (for fits
                      in shards, given as <shard>.tar:<member>, rerunning their array element does).
   failed_files.txt, duplicate_ids.txt   (only if there are any)
 Rows are sorted by id. Unreadable files keep their row with ok = 0 and NaN data, and are
 listed in failed_files.txt; they are masked in the FITS catalogue.
 
-Fit status (nss_jax.py STATUSES): every fit is found from its <id>_<tag>.json as well as its
+Fit status (run_fits.STATUSES): every fit is found from its <id>_<tag>.json as well as its
 _post.h5, so a fit with no _post.h5 (timed out, capped, non-finite, bad input, or
 postprocessing failed) still gets its row, masked, with its status; never a silently
 missing or silently good row. The status comes from the json ("status"), else from the
-_post.h5's copy of the summary; files from before the status field count as "ok" if they
-have logZ and timed_out is false. "post_unusable": the fit says ok but its _post.h5 is
+_post.h5's copy of the summary; a summary without a status field counts as "ok" if it has
+logZ and timed_out is false. "post_unusable": the fit says ok but its _post.h5 is
 missing, unreadable or not in the common layout (failed_files.txt says which).
 Where the fits are: --indir is searched for the per-galaxy files (<PRIOR>/<id>_<tag>_post.h5
-and .json, the layout of runs made before shards) AND for shards (any shards/<first>-<last>.tar
-with its .idx.json below --indir: the Blanca task-list jobs' one file per array element,
-shards.py); shard members are read in place, crc32-checked, nothing is unpacked. The same fit
+and .json, the layout of runs not packed into shards) AND for shards (any
+shards/<first>-<last>.tar with its .idx.json below --indir: the Blanca task-list jobs' one file
+per array element, shards.py); shard members are read in place, crc32-checked, nothing is unpacked. The same fit
 in a shard and as files counts once, from the shard; the same fit in two shards, from the one
 packed last.
 Provenance (provenance.py): the distinct nss commits, dirty flags, efsps-photfit commits,
@@ -59,7 +61,7 @@ emulator md5s and library versions of all fits, with counts, go into the HDF5 at
 ("provenance", JSON) and the FITS header; a run whose fits disagree on the nss commit or
 emulator md5 is reported with a WARNING.
 
-    python make_catalog_nss.py --indir RESULTS --catalog PHOT.fits --out OUT [--workers 20]
+    python make_catalog.py --indir RESULTS --catalog PHOT.fits --out OUT [--workers 20]
 """
 import argparse
 import calendar
@@ -78,7 +80,7 @@ from multiprocessing import Pool
 import h5py
 import numpy as np
 
-OLD_QUANT = OrderedDict([          # quant/chains name -> per-galaxy percentiles name
+OLD_QUANT = OrderedDict([          # dynesty quant/chains name -> per-galaxy percentiles name
     ("zred", "zred"), ("total_mass", "logmass"), ("stellar_mass", "stellar_mass"),
     ("met", "logzsol"), ("mwa", "mwa"),
     ("sfr10", ("sfr", 0)), ("sfr30", ("sfr", 1)), ("sfr100", ("sfr", 2)),
@@ -107,7 +109,7 @@ def layout_of(free):
     return quant + extra, chain
 REST_BASE = ["rest_UVJugi", "rest_UVJugi_colors", "rest_gz", "rest_gz_colors",
              "rest_NUVrJ", "rest_NUVrJ_colors"]
-REST_KEYS = REST_BASE + [k + "_map" for k in REST_BASE]     # spectra_nss.py; old names and shapes
+REST_KEYS = REST_BASE + [k + "_map" for k in REST_BASE]     # generate_spectra.py; parrot names, shapes
 BLOCK = 256                        # rows per write
 #: fit_status codes in quant_<prior>.h5 (attrs fit_status_codes); FITS fit_status has the names
 FIT_STATUS = ["ok", "timed_out", "capped", "nonfinite", "bad_input", "post_unusable", "unknown"]
@@ -170,8 +172,8 @@ def file_id(path):
 
 
 def fit_status(summary):
-    """Status of a fit from its summary (json or the _post.h5 copy). Before the status field
-    existed: "ok" if it has logZ and did not time out."""
+    """Status of a fit from its summary (json or the _post.h5 copy). A summary without a status
+    field: "ok" if it has logZ and did not time out."""
     st = summary.get("status")
     if st is not None:
         return st if st in FIT_STATUS else "unknown"
@@ -182,7 +184,7 @@ def fit_status(summary):
 
 def prov_brief(summary, prov):
     """The provenance entries the collected products report (PROV_KEYS), from a fit's
-    provenance (provenance.py), or, for fits made before it, from what the summary has."""
+    provenance (provenance.py), or, for fits without one, from what the summary has."""
     p = prov or {}
     pc = summary.get("postprocess_code") or {}
     out = {"nss_commit": p.get("nss_commit") or pc.get("git") or "unknown",
@@ -191,9 +193,9 @@ def prov_brief(summary, prov):
            "efsps_commit": p.get("efsps_commit") or "unknown",
            "emulator_md5": p.get("emulator_md5") or (summary.get("emulator") or {}).get("md5")
            or "unknown",
-           # the fit's prior FILE (nss_jax.py --priors; fit_config.py): its hash, not that of
+           # the fit's prior FILE (run_fits.py --priors; fit_config.py): its hash, not that of
            # the per-galaxy prior used (a catalogue redshift differs per galaxy); fits made
-           # before 2026-11-23 store none
+           # before prior files existed store none
            "prior_sha256": ((summary.get("prior") or {}).get("file_sha256")
                             or (summary.get("prior") or {}).get("sha256") or "unknown"),
            "prior_file": os.path.basename((summary.get("prior") or {}).get("file") or "") or "unknown"}
@@ -272,7 +274,7 @@ def read_one(path):
             out["spec_best"] = f["spectra/bestfit"][()] if out["has_spectra"] else None
             out["wave_rest"] = f["spectra/wavelength_rest"][()] if out["has_spectra"] else None
             out["agebins_max"] = float(f["sfh_grid"].attrs["agebins_max"])
-            out["sfh"] = pg["sfh"][()].T                       # (7, 100), old layout
+            out["sfh"] = pg["sfh"][()].T                       # (7, 100), the dynesty sfh file's layout
             out["mformed_cum"] = pg["mformed_cum"][()].T
             out["mformed_cum_frac"] = pg["mformed_cum_frac"][()].T
             cols = [dg[OLD_QUANT[c][0]][:, OLD_QUANT[c][1]] if isinstance(OLD_QUANT.get(c), tuple)
@@ -377,7 +379,7 @@ def main():
     QUANT = list(ref["quant"])                     # quant datasets of this run, by name
     CHAIN_COLS = list(ref["chain_cols"])
     FIXED = next((r["fixed"] for r in sample if r["fixed"] is not None), None)
-    # spectra (spectra_nss.py) may be missing from some files: shapes from the first file that
+    # spectra (generate_spectra.py) may be missing from some files: shapes from the first file that
     # has them, found cheaply from the file attribute
     spec_ref = next((r for r in sample if r["has_spectra"]), None)
     if spec_ref is None:
@@ -431,7 +433,7 @@ def main():
     for k in ("obsmag", "obsmag_unc", "modmag_map"):
         sp[k] = fp.create_dataset(k, shape=(n, nb), dtype=np.float32, fillvalue=np.nan,
                                   chunks=(min(n, 4096), nb), **kw)
-    if spec_ref is not None:          # best-fit spectrum, as the old spec file's modspec_map
+    if spec_ref is not None:          # best-fit spectrum, as the dynesty spec file's modspec_map
         fp.create_dataset("wavspec", data=spec_ref["wave_rest"])
         fp["wavspec"].attrs["units"] = "rest-frame A; modspec_map is observed f_nu (maggies) per rest pixel"
         npix = spec_ref["wave_rest"].size
@@ -465,7 +467,7 @@ def main():
             for k in dq:
                 if k in r["quant"]:
                     blk[k][j] = r["quant"][k]
-                elif k in r["rest"]:                           # NaN until spectra_nss.py has run
+                elif k in r["rest"]:                           # NaN until generate_spectra.py has run
                     blk[k][j] = r["rest"][k]
             for k in sc:
                 sca[k][j] = r[k]
@@ -585,7 +587,7 @@ def main():
              ("sfr10", "sfr10", u.solMass / u.yr), ("sfr30", "sfr30", u.solMass / u.yr),
              ("sfr100", "sfr100", u.solMass / u.yr), ("ssfr10", "ssfr10", 1 / u.yr),
              ("ssfr30", "ssfr30", 1 / u.yr), ("ssfr100", "ssfr100", 1 / u.yr)]
-    # every free parameter has columns: the old names where they exist (dropped if the run
+    # every free parameter has columns: the dynesty names where they exist (dropped if the run
     # fixes the parameter), then each other free parameter under its quant name
     names = [nm for nm in names if nm[0] in quant]
     names += [(k, k, None) for k in QUANT if k not in OLD_QUANT]
@@ -647,7 +649,7 @@ def main():
     if failed:
         with open(os.path.join(args.out, "failed_files.txt"), "w") as fh:
             fh.write("\n".join(failed) + "\n")
-    if no_spec:                        # catch up with: spectra_nss.py --list missing_spectra.txt
+    if no_spec:                        # catch up with: generate_spectra.py --list missing_spectra.txt
         with open(os.path.join(args.out, "missing_spectra.txt"), "w") as fh:
             fh.write("\n".join(no_spec) + "\n")
     print(f"fit status: {n_status}", flush=True)

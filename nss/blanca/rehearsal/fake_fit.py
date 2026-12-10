@@ -1,10 +1,10 @@
-"""Stands in for `python -u nss_jax.py ...` in the local rehearsal (rehearse.py): sleeps a few
-seconds (FAKE_FIT_S, default 3-6 s by id), then writes the files nss_jax.py writes, in its order
+"""Stands in for `python -u run_fits.py ...` in the local rehearsal (rehearse.py): sleeps a few
+seconds (FAKE_FIT_S, default 3-6 s by id), then writes the files run_fits.py writes, in its order
 (draws, full .npz unless --no-full-npz, _post.h5, the json last and atomically). Id 9999999 is
-"not in the catalogue": a bad_input json, as nss_jax.py writes; the id in FAKE_FIT_RAISE_ID raises. For `postprocess_nss.py ...` (a
+"not in the catalogue": a bad_input json, as run_fits.py writes; the id in FAKE_FIT_RAISE_ID raises. For `postprocess.py ...` (a
 postprocessing rerun from the full .npz): a new _post.h5, and the json records the rerun.
 
-`nss_jax.py --worker --queue Q --pass-dir PD --worker-id NAME [--max-fits M] [--latest-start EPOCH]
+`run_fits.py --worker --queue Q --pass-dir PD --worker-id NAME [--max-fits M] [--latest-start EPOCH]
 [--spec-queue QS] [per-fit options]`: a fit worker as the job script runs it (the fit-worker
 interface): claims queue items `Q/<stem>` ("CATALOG ID PRIOR SEED OUTDIR") by renaming them into
 Q/.taken (items of the catalogue and prior it fitted last first), notes each in PD/NAME.claimed,
@@ -36,7 +36,7 @@ def opt(name, default=None, args=None):
 
 
 def fit(catalog, gid, tag, out, args):
-    """One fake fit, as `nss_jax.py --catalog ... --id ... --tag ... --out ...` writes it."""
+    """One fake fit, as `run_fits.py --catalog ... --id ... --tag ... --out ...` writes it."""
     os.makedirs(out, exist_ok=True)
     stem = os.path.join(out, f"{gid}_{tag}")
     print(f"[{gid}] fake fit (rehearsal), tag {tag}", flush=True)
@@ -50,7 +50,7 @@ def fit(catalog, gid, tag, out, args):
     dt = float(os.environ.get("FAKE_FIT_S", 0)) or 3.0 + (zlib.crc32(gid.encode()) % 300) / 100.0
     time.sleep(dt)
     logz = FO.fake_logz(gid)
-    # the stored posterior, in nss_jax.py's format (posterior_store.py): 4000 points of 3 fake columns
+    # the stored posterior, in run_fits.py's format (posterior_store.py): 4000 points of 3 fake columns
     posterior_store.write_store(stem + "_draws.npz", posterior_store.build_store(
         np.ones((4000, 3)), np.ones(4000), np.zeros(4000), ["a", "b", "c"], 4000), logz, 0.1)
     if "--no-full-npz" not in args:
@@ -178,7 +178,7 @@ def worker():
 
 if "--worker" in argv:
     worker()
-if script.endswith("postprocess_nss.py"):
+if script.endswith("postprocess.py"):
     import json
     js = json.load(open(opt("--json")))
     time.sleep(1.0)

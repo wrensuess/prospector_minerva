@@ -1,7 +1,7 @@
-"""Per-galaxy postprocessing of an NSS fit, run at the end of the fit (nss_jax.py) while the
+"""Per-galaxy postprocessing of an NSS fit, run at the end of the fit (run_fits.py) while the
 model is in memory. Writes ONE file, <id>_<tag>_post.h5, with the products the dynesty +
 Parrot pipeline made in three files (postprocess_parrot.py: perc, unw, spec), and with the
-same definitions wherever the model allows. make_catalog_nss.py gathers these files into
+same definitions wherever the model allows. make_catalog.py gathers these files into
 the collected HDF5 files and the FITS catalogue.
 
 What is computed, and from what
@@ -10,7 +10,7 @@ What is computed, and from what
     convention (fit.weighted_quantiles: midpoint CDF, linear interpolation), so the 50th
     matches the fit summary's median exactly.
   - Every sample has all 26 parameters, logmass included: with mass integrated out of the
-    likelihood, nss_jax draws one logmass per sample from its posterior given the other 25
+    likelihood, run_fits draws one logmass per sample from its posterior given the other 25
     (MassMarginal.sample_logmass).
   - loglike: the photometric log-likelihood of each sample AT ITS OWN MASS, i.e.
     efsps-photfit's FitModel.loglike(theta) (observed error + 5% floor + emulator error).
@@ -18,7 +18,7 @@ What is computed, and from what
     factor), which is not the likelihood of a draw. No priors are included.
   - Best fit: the sample with the largest loglike (the dynesty pipeline's chain_ml was the
     last, i.e. highest-likelihood, dynesty sample). chi2 at it uses the same variance as
-    the likelihood (agreed 2026-11-13; the dynesty pipeline clipped errors at 5% instead).
+    the likelihood (the dynesty pipeline clipped errors at 5% instead).
   - SFH (efsps-photfit sfh.py; 10 bins, Planck18): formed mass per bin, SFR averaged over
     the last 10, 30 and 100 Myr (exact overlap of the step SFH with [0, T]; the dynesty
     pipeline averaged a 2 Myr grid), formed-mass-weighted age (Gyr, bin midpoints, as
@@ -29,18 +29,18 @@ What is computed, and from what
     the oldest bin edge of any sample (agebins_max = log10 of that, in yr), SFR of the bin
     containing t, 0 at and beyond the sample's oldest edge (postprocess_parrot set the last
     grid point to 0 and NaN -> 0 before taking percentiles; same result).
-  - Cumulative formed-mass history on the same grid (replaces postprocess_parrot's
-    mformed_t, which was the formed mass of the bin containing t; Wren, 2026-11-13): the
-    mass formed before each lookback time t, exact from the step SFH, in Msun and as a
-    fraction of the sample's total formed mass. Not surviving mass.
+  - Cumulative formed-mass history on the same grid (in place of postprocess_parrot's
+    mformed_t, the formed mass of the bin containing t): the mass formed before each
+    lookback time t, exact from the step SFH, in Msun and as a fraction of the sample's
+    total formed mass. Not surviving mass.
   - Model photometry (observed bands, magnified, maggies) for every sample, from the fit's
     own network, and its weighted percentiles.
   - K = 1000 equal-weight draws (multinomial resample, seeded by the fit seed), with every
     parameter, the derived quantities, the 10 per-bin SFRs and loglike.
   - NOT HERE: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
-    library and are added afterwards by spectra_nss.py, a separate restartable pass (STATUS.md
-    §4, "Spectra fainter than the network"). Until then the file says so in attrs["spectra"],
-    and the catalogue leaves those columns out.
+    library and are added afterwards by generate_spectra.py, a separate restartable pass.
+    Until then the file says so in attrs["spectra"], and the catalogue leaves those columns
+    out.
 
 Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
   attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples, percents,
@@ -68,13 +68,13 @@ Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
        provenance (JSON: the fit's provenance, provenance.py; a fresh one if the summary has
        none), postprocess_provenance (JSON: of the process that wrote this file)
 
-    from postprocess_nss import postprocess
+    from postprocess import postprocess
     postprocess(model, phot, theta, w, summary, out_path, seed)
 
-Standalone, from a fit's full sample file (<id>_<tag>.npz, nss_jax.py without --no-full-npz):
-    python postprocess_nss.py --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
+Standalone, from a fit's full sample file (<id>_<tag>.npz, run_fits.py without --no-full-npz):
+    python postprocess.py --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
 The model is rebuilt with the prior stored in the fit's json (fit_config.config_for_fit); a
-fit made before prior files (2026-11-23) stores none and needs --priors FILE.
+fit made before prior files existed stores none and needs --priors FILE.
 """
 import argparse
 import json
@@ -91,17 +91,17 @@ from efsps_photfit.sfh import agebins_batch, mass_fractions   # noqa: E402
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 import provenance as prov                                      # noqa: E402
 
-FORMAT_VERSION = 3              # 2: + draws/agebins, percentiles/mformed_cum(_frac); 3: Chabrier surviving mass
-#: Surviving-mass table: CHABRIER (build_survival_table.py), because the stellar library the w256
-#: emulator was trained on is Chabrier (imf_type 1; Joel, 2026-11-13). efsps-photfit's own table is
-#: Kroupa; Chabrier is -0.003 to -0.017 dex in surviving mass on the 8 test galaxies.
+FORMAT_VERSION = 3              # raise on a layout/definition change: pipeline_status redoes others
+#: Surviving-mass table: Chabrier (make_inputs/build_survival_table.py), because the stellar library
+#: the w256 emulator was trained on is Chabrier (imf_type 1). efsps-photfit's own table is Kroupa,
+#: which gives 0.003-0.017 dex more surviving mass.
 SURV_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "surviving_fraction_mist_chabrier.npz")
 PERCENTS = np.array([0.1, 2.3, 15.9, 50, 84.1, 97.7, 99.9])     # postprocess_parrot.percents
 N_DRAWS = 1000                                                 # postprocess_parrot.nsamp
 SFR_TIMES_YR = np.array([1e7, 3e7, 1e8])                        # 10, 30, 100 Myr
 SFH_TBINS = 100                                                # postprocess_parrot tbins
 CHUNK = 5000              # rows per block: bounds memory, changes no number (~1-2 s per fit either way)
-WEIGHT_KEEP = 1e-8           # samples with w <= this x max(w) are dropped, as nss_efsps.summarise
+WEIGHT_KEEP = 1e-8           # samples with w <= this x max(w) are dropped, as run_fits.summarise
 LOG_OF = {"log_fagn": "fagn", "log_agn_tau": "agn_tau", "log_duste_gamma": "duste_gamma"}
 SPECTRA_STATUS = ("not computed: needs E-FSPS SpecModel with the stellar library the w256 "
                   "emulator was trained on (c3k_a-mist-chabrier does not reproduce it)")
@@ -227,13 +227,6 @@ def chi2_at(model, theta_row):
     return float(np.sum((model._fv - f_mod[0, v]) ** 2 / var))
 
 
-# ------------------------------------------------------------------ provenance
-def code_version():
-    """{"git": commit, "dirty", ...}: from git in a checkout, from BUNDLE_INFO.txt in the
-    Blanca bundle (provenance.code_version)."""
-    return prov.code_version()
-
-
 def _meta_float(meta, key):
     try:
         v = float(meta.get(key, np.nan))
@@ -316,7 +309,7 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
 
     zs = _meta_float(phot.meta or {}, "z_spec")
     s = {k: v for k, v in summary.items() if k != "percentiles"}
-    s["postprocess_code"] = code_version()
+    s["postprocess_code"] = prov.code_version()
     pp_prov = prov.provenance(catalog=(phot.meta or {}).get("source"),
                               emulator=summary.get("emulator"))
     fit_prov = summary.get("provenance") or pp_prov
@@ -417,19 +410,19 @@ def main():
     p.add_argument("--priors", default=None, metavar="FILE",
                    help="prior file to rebuild the model with. Default: the prior stored in the "
                         "fit's json (\"prior\", with the redshift it used); needed only for fits "
-                        "made before prior files (2026-11-23), which store none (their own "
+                        "made before prior files existed, which store none (their own "
                         "settings.fix_z / z_window are applied); given with a stored prior, it must "
                         "match it or the file it came from")
     p.add_argument("--include-miri", action="store_true",
                    help="fit's photometry had MIRI; default: as recorded in the fit's json "
                         "(photometry.include_miri), so reruns use the fit's own band set")
     args = p.parse_args()
-    from photometry import read_photometry
-    from nss_efsps import build
+    from read_photometry import read_photometry
+    from build_model import build
     stem = args.npz[:-4] if args.npz.endswith(".npz") else args.npz
     js = args.json or stem + ".json"
     summary = json.load(open(js)) if os.path.exists(js) else {"tag": os.path.basename(stem)}
-    if summary.get("status", "ok") != "ok":            # nss_jax.py STATUSES; old files have none
+    if summary.get("status", "ok") != "ok":            # run_fits.STATUSES; a json without one is ok
         raise SystemExit(f"{js}: fit status {summary['status']}; only status ok fits are "
                          "postprocessed (the posterior of the others is incomplete)")
     include_miri = args.include_miri or bool((summary.get("photometry") or {}).get("include_miri"))

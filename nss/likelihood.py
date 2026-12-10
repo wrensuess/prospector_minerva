@@ -3,18 +3,18 @@
     loglike(u) = FitModel.loglike(FitModel.prior_transform(u))     (u inside the cube)
                = -inf                                              (u outside)
 
-Built FROM the numpy FitModel and its PhotEmulator (weights already sorted to the
+Built from the numpy FitModel and its PhotEmulator (weights already sorted to the
 photometry's bands, emulator sigma, valid-band mask, observed variance), so every input is
 shared with the numpy reference; only the arithmetic is re-written. The network forward
-pass is the same as E-FSPS origin/PhotModel (efsps/models/photmodel.py); the likelihood
-follows efsps_photfit/model.py (model_fluxes, loglike) line for line.
+pass is the same as E-FSPS PhotModel (efsps/models/photmodel.py); the likelihood follows
+efsps_photfit/model.py (model_fluxes, loglike) line for line.
 
     ll = JaxLogLike(model)
     ll(u)          # (n_dim,) -> scalar; jit/vmap-able
     ll.batch(u)    # (N, n_dim) -> (N,), jitted vmap
 
 Photometry as an argument (one compiled likelihood for every galaxy with the same band list and
-prior; nss_jax.py --worker):
+prior; run_fits.py --worker):
     phot = phot_args(model)          # PhotArgs: this galaxy's photometry, a pytree of arrays
     ll.loglike_p(u, phot)            # = ll(u) for the galaxy phot was made from
     ll.loglike_theta_p(theta, phot)
@@ -22,7 +22,7 @@ The arrays have one entry per band of the catalogue's band list (len(model.bands
 the galaxy does not use has mask False, fv 0 and var_obs 1, and its terms are replaced by exact
 zeros before every band sum. Everything that does not depend on the galaxy (the network for the
 band list, the emulator sigma per band, the prior tables) stays compiled in. ll(u), ll.batch and
-ll.loglike_theta are unchanged (the model's own photometry, summed over its used bands only).
+ll.loglike_theta use the model's own photometry, summed over its used bands only.
 """
 from typing import NamedTuple
 
@@ -31,7 +31,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, ARSINH_MU0, REF_LOGMASS
-from jax_prior import JaxPriorTransform
+from jax_prior_transform import JaxPriorTransform
 
 
 # a Python float, not a numpy float64 scalar: the same value, but it keeps x's dtype (a numpy
@@ -51,16 +51,17 @@ class PhotArgs(NamedTuple):
     """One galaxy's photometry for the likelihoods, padded to the catalogue's band list (B bands,
     len(model.bands)); float64 arrays, mask bool. Built by phot_args(model).
 
-    isig, snr and lognorm are fv and var_obs worked out once per galaxy (numpy), so the compiled
-    marginal likelihood (mass_marginal) works in units of the observed error: it multiplies
-    where it would divide by var_obs, takes no log of var_obs, and needs no mask in its band
-    sums: an unused band has isig = snr = 0, so each of its terms is an exact zero."""
+    isig, snr and lognorm are worked out from fv and var_obs once per galaxy (numpy), so the
+    compiled mass-integrated likelihood (mass_integrated_likelihood) works in units of the
+    observed error: it multiplies where it would divide by var_obs, takes no log of var_obs,
+    and needs no mask in its band sums: an unused band has isig = snr = 0, so each of its terms
+    is an exact zero."""
     fv: jax.Array          # (B,) observed flux, maggies (0 where mask is False)
     var_obs: jax.Array     # (B,) e_obs^2 + (flux_floor_frac f_obs)^2 (1 where mask is False)
     mask: jax.Array        # (B,) bool: the band is used (FitModel.valid)
     mu: jax.Array          # () magnification
     logl0: jax.Array       # () -1/2 sum over used bands of fv^2/var_obs + ln(2 pi var_obs)
-    #                        (mass_marginal: log L of a zero model flux)
+    #                        (mass_integrated_likelihood: log L of a zero model flux)
     isig: jax.Array        # (B,) 1/sqrt(var_obs) on the used bands, 0 elsewhere
     snr: jax.Array         # (B,) fv/sqrt(var_obs) on the used bands, 0 elsewhere
     lognorm: jax.Array     # () -1/2 sum over used bands of ln(2 pi var_obs)
@@ -77,7 +78,7 @@ def phot_args(model):
     vo[v] = vo_valid
     isig[v] = 1.0 / np.sqrt(vo_valid)
     snr[v] = fv_valid * isig[v]
-    # the same numpy expression as MassMarginal's constant always was (bitwise)
+    # log L of a zero model flux, in numpy, as MassMarginal uses it
     logl0 = float(-0.5 * np.sum(fv_valid ** 2 / vo_valid + np.log(2.0 * np.pi * vo_valid)))
     lognorm = float(-0.5 * np.sum(np.log(2.0 * np.pi * vo_valid)))
     f64 = jnp.float64
@@ -93,9 +94,9 @@ class JaxLogLike:
         numpy reference's arithmetic, bit for bit. "float32" is the precision the network was
         trained in (its weights are float32 on file): inputs are normalised in float64, cast,
         run through the layers in float32, and the output is cast back before the float64
-        likelihood. OPT-IN, for timing: it differs from float64 by ~1e-6 mag (3e-4 at worst),
-        ~1e-4 nats in log L at posterior draws (PRODUCTION_PLAN.md task S4), so fits are not
-        bitwise equal to float64 ones. None reads the environment variable NSS_EMU_DTYPE."""
+        likelihood. float32 is opt-in: fits run ~8% faster, and the model differs from float64
+        by ~1e-6 mag (3e-4 at worst), ~1e-4 nats in log L at posterior draws, so the fits are
+        not bitwise equal to float64 ones. None reads the environment variable NSS_EMU_DTYPE."""
         import os
         self.pt = JaxPriorTransform(model)
         emu = model.emu
@@ -107,7 +108,7 @@ class JaxLogLike:
         self.emu_dtype = emu_dtype
         self._f32 = emu_dtype == "float32"
         if self._f32:
-            print("[jax_model] network hidden layers in float32 (NSS_EMU_DTYPE / emu_dtype): "
+            print("[likelihood] network hidden layers in float32 (NSS_EMU_DTYPE / emu_dtype): "
                   "not bitwise equal to float64 fits", flush=True)
         wd = jnp.float32 if self._f32 else jnp.float64
         self._W = [jnp.asarray(w, wd) for w in emu._W]
@@ -133,7 +134,6 @@ class JaxLogLike:
         self.mu = float(model.mu)
 
         v = model.valid
-        self.n_bands = int(np.asarray(v).size)                  # B: the catalogue's band list
         # galaxy-independent: the emulator sigma of every band of the band list
         self._sigma_mag_all = jnp.asarray(model.sigma_mag)
         # the model's own photometry (the constant-photometry API: ll(u), batch, loglike_theta)
@@ -176,10 +176,9 @@ class JaxLogLike:
         ll = self.loglike_theta_p(self.pt(jnp.clip(u, 0.0, 1.0)), phot)
         return jnp.where(inside & jnp.isfinite(ll), ll, -jnp.inf)
 
-    # the constant-photometry API keeps its own arithmetic (a sum over the used bands only),
-    # bitwise as before PhotArgs (test_fit_config.py compares it bitwise with a stored
-    # reference); the phot-arg version above sums over the band list with exact zeros, the same
-    # numbers to ~1e-15 relative (test_compile_once.py)
+    # the constant-photometry API sums over the used bands only, so it matches a stored
+    # reference bit for bit (test_fit_config.py); loglike_theta_p above sums over the whole
+    # band list with exact zeros, the same numbers to ~1e-15 relative (test_compile_once.py)
     def loglike_theta(self, theta):
         f_net = self.f_net(theta)[self._valid]
         scale = 10.0 ** (theta[self._c_mass] - REF_LOGMASS) * self.mu

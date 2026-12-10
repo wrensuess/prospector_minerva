@@ -1,8 +1,8 @@
 """Compare fits made with blackjax's own update (A) and with the async slice strategy (B,
-lockstep_strategy.py), galaxy by galaxy: are they the same, and how fast is each?
+async_update.py), galaxy by galaxy: are they the same, and how fast is each?
 
 Fits are found as <dir>/<id>_<tag><seed>.json (plus _draws.npz, and _counts.npz for B):
-  Mac runs (nss_jax.py --strategy / lockstep_fit.py): --a DIR --a-tag bj_s --b DIR --b-tag async_s
+  Mac runs (run_fits.py --strategy / lockstep_fit.py): --a DIR --a-tag bj_s --b DIR --b-tag async_s
   Blanca (lockstep_layout.sbatch): --a RUN/blackjax --a-tag seed --b RUN/async --b-tag seed
   Blanca queue workers (tasklist_layout.sbatch; `tar -xf` the shards in RUN, which gives
   RUN/<PRIOR>/<ID>_<PRIOR>_seed<S>.json): --a RUN_A/production --a-tag production_seed
@@ -19,7 +19,7 @@ Per galaxy:
   3. Convergence: rank-normalized R-hat per parameter across seeds (analyze_rhat.rhat_rank),
      median and worst, and the std of the main solution's weight, for A and B separately.
   4. Evaluations (B's counts): needed, computed by B, and what blackjax computes
-     (lockstep_strategy.lockstep_cost), per iteration; the ratio. Queue-worker fits keep no
+     (lockstep_tools.lockstep_cost), per iteration; the ratio. Queue-worker fits keep no
      counts: then the plot's third panel shows the whole-fit time ratio of same-CPU pairs.
   5. Time (JSON): sampling (wall_s without the prior start) and the whole fit
      (process_elapsed_s). The two strategies may run in different jobs on different nodes, so

@@ -29,7 +29,7 @@ import numpy as np
 
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from jax_model import JaxLogLike
+from likelihood import JaxLogLike
 
 
 class LinearMass:

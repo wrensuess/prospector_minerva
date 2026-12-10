@@ -3,14 +3,12 @@ same posterior and evidence; 25 sampled parameters instead of 26.
 
 Why: the photometry pins the flux normalization, i.e. mass x L/M(age, dust, Z, z), to a few
 hundredths of a dex. In the 26-d space the likelihood region is a thin sheet curved along
-that ridge, and the slice chains barely move (diagnose_nss.py; STATUS.md §4, "Parameters disagreed between
-seeds"). With
-mass integrated out, the remaining 25-d region is as roomy as an ellipsoid of the live
-covariance.
+that ridge, and the slice chains barely move (different seeds then disagree). With mass
+integrated out, the remaining 25-d region is as roomy as an ellipsoid of the live covariance.
 
 The joint prior is the efsps-photfit (Prospector-beta) one, unchanged:
     pi(z) p(m | z) p(Z | m) prod_j p(r_j | z, m) pi(rest)
-  p(m | z)    the tabulated mass-function prior (tabulated_mass_prior.py): the
+  p(m | z)    the tabulated mass-function prior (priors_nss.TabulatedMassPrior): the
               piecewise-linear density its inverse CDF inverts
   p(Z | m)    truncated normal, loc / scale from the mass-metallicity table at m
   r_j         = clip(y_j, lo_r, hi_r), with the UNCLIPPED y_j = expected_j(z, m) + o_j and
@@ -28,7 +26,8 @@ L(m, x) needs the emulator once: logmass is not an emulator input (it predicts f
 1e10 Msun), so only the flux scale 10^(m - REF) changes with m. The m integrals use a
 coarse grid over the whole prior range (the prior integral), and for the likelihood integral
 a fine grid (the "window") around the likelihood's peak in mass, plus the coarse grid for the
-rest of the range (trapezoid; test_mass_marginal.py measures the error against brute force).
+rest of the range (trapezoid; tests/test_mass_integrated_likelihood.py measures the error
+against brute force).
 The rest matters for faint galaxies: as m drops the model flux goes to zero and L levels off
 only ~(S/N)^2/2 nats below its peak, while the mass function rises, so at total S/N <~ 5 most
 of the integral can lie below the window. The mass posterior is recovered by drawing m from
@@ -40,21 +39,22 @@ L(m, x) q(m; x) for each posterior sample (sample_logmass).
     mm.theta(x, logmass)                  # -> 26-d theta
     mm.sample_logmass(key, x)             # one posterior draw of logmass given x
 
-Photometry as an argument (jax_model.PhotArgs; nss_jax.py compiles once per process for every
-galaxy with the same band list and prior): mm.loglike_p(x, phot), mm.logprior_and_loglike_p,
+Photometry as an argument (likelihood.PhotArgs, so one compiled function serves every galaxy
+with the same band list and prior): mm.loglike_p(x, phot), mm.logprior_and_loglike_p,
 mm.sample_logmass_p(key, x, phot), mm.log_like_m_p(x, m, phot). The methods above are these with
 the model's own photometry (mm.phot). For the prior start, the emulator output does not depend on
 the galaxy (logmass is not a network input): mm.features(x) -> f (flux per 1e10 Msun in every band
 of the band list), then mm.logprior_and_loglike_f(x, f, phot) is the same number as
 mm.logprior_and_loglike_p(x, phot) (the same arithmetic, the network run elsewhere).
 
-The A_V cap (dust_prior.py) comes with the model: by default MassMarginal(model) applies the cap
-of the prior the model was built from (model.nss_prior_config.dust_cap(), the prior file's
-av_cap), so every caller fits the same prior. dust_cap="none" turns it off explicitly (tests
-only); a dict (dust2 units, dust_prior.CAP_KEYS) replaces it. The soft-ceiling factor
-w(dust2; m) multiplies L q inside the mass integral (it depends on m through the cap). It is
-part of the likelihood, so the prior draws and log g are unchanged; logZ includes the global
-constant ln C = ln E_pi[w]. Without a cap every computation is exactly as before.
+The A_V cap (a soft ceiling on dust2 that depends on mass; priors_nss.check_cap / lnw_jax) comes
+with the model: by default MassMarginal(model) applies the cap of the prior the model was built
+from (model.nss_prior_config.dust_cap(), the prior file's av_cap), so every caller fits the same
+prior. dust_cap="none" turns it off explicitly (tests only); a dict (dust2 units,
+priors_nss.CAP_KEYS) replaces it. The factor w(dust2; m) multiplies L q inside the mass integral
+(it depends on m through the cap). It is part of the likelihood, so the prior draws and log g do
+not include it; logZ includes the global constant ln C = ln E_pi[w]. Without a cap w = 1 and
+none of this is computed.
 """
 import jax
 import jax.numpy as jnp
@@ -62,8 +62,8 @@ import numpy as np
 from jax.scipy.special import ndtr
 
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, REF_LOGMASS
-from jax_model import JaxLogLike, PhotArgs, phot_args          # noqa: F401 (re-exported)
-from jax_prior import truncated_t2_ppf, truncnorm_ppf, uniform_ppf, loguniform_ppf, simple_ppf
+from likelihood import JaxLogLike
+from jax_prior_transform import truncated_t2_ppf, simple_ppf
 
 COARSE_DX = 0.05        # dex: the coarse grid over the whole prior range, for the prior integral
                         # g(x) and the expected SFH ratios (interpolated to the fine grid); 111
@@ -82,7 +82,7 @@ def model_dust_cap(model, dust_cap=None):
     if dust_cap is None:
         cfg = getattr(model, "nss_prior_config", None)
         if cfg is None:
-            raise ValueError("the model carries no prior config (build it with nss_efsps.build), "
+            raise ValueError("the model carries no prior config (build it with build_model.build), "
                              "so its A_V cap (av_cap) is unknown; pass dust_cap explicitly, or "
                              "dust_cap=\"none\" for no cap")
         return cfg.dust_cap()
@@ -144,12 +144,12 @@ class MassMarginal:
         self._log_t2_norm = float(np.log(self.ts ** 2)
                                   - np.log(self.hw / np.sqrt(2 * self.ts ** 2 + self.hw ** 2)))
         self._build_ratio_table()
-        # the A_V cap (dust_prior.py): the model's prior file's, unless given; its numbers come
-        # whole from the prior file
+        # the A_V cap: the model's prior file's unless dust_cap is given; the priors_nss module
+        # (kept as self._dpr) checks it and evaluates ln w (dust_lnw)
         dust_cap = model_dust_cap(model, dust_cap)
         self.dust_cap = None
         if dust_cap is not None:
-            import dust_prior as DPR
+            import priors_nss as DPR
             if "dust2" not in col:
                 raise ValueError("the A_V cap needs a free dust2")
             self.dust_cap = DPR.check_cap(dust_cap)
@@ -164,10 +164,11 @@ class MassMarginal:
     # ------------------------------------------------------------------ expected-ratio table
     def _build_ratio_table(self, n_s=N_S_TABLE):
         """The expected SFH ratios depend on (z, m) only through the shifted age
-        s = log10 age(z) + delta_t_dex(m) (sfh.py ExpectedRatios.z_eff: shift, clip, invert
-        age -> z_eff, clamp to Z_SHIFT_CLAMP, interpolate the log z_eff table). Tabulate
+        s = log10 age(z) + delta_t_dex(m) (efsps_photfit.sfh ExpectedRatios.z_eff: shift, clip,
+        invert age -> z_eff, clamp to Z_SHIFT_CLAMP, interpolate the log z_eff table). Tabulate
         E_j(s) once with that same chain, on a uniform s grid between the ages at the clamp
-        redshifts (E is constant outside); test_mass_marginal.py measures the error."""
+        redshifts (E is constant outside); tests/test_mass_integrated_likelihood.py measures the
+        error."""
         pt = self.pt
         from efsps_photfit import sfh as S
         zlo, zhi = S.Z_SHIFT_CLAMP
@@ -192,7 +193,7 @@ class MassMarginal:
 
     def exp_ratios_tab(self, log10_age_z, m):
         """Tabulated expected ratios for a vector of m at one z: (M,) -> (M, n_r)."""
-        from jax_prior import delta_t_dex
+        from jax_prior_transform import delta_t_dex
         s = log10_age_z + delta_t_dex(m)
         t = jnp.clip((s - self._s0) / self._ds, 0.0, self._n_s - 1.0)
         i = jnp.clip(jnp.floor(t).astype(jnp.int32), 0, self._n_s - 2)
@@ -257,7 +258,7 @@ class MassMarginal:
         pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
         norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
         lp_m = jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
-        # p(Z | m): truncated normal (jax_prior.JaxPriorTransform.__call__)
+        # p(Z | m): truncated normal (jax_prior_transform.JaxPriorTransform.__call__)
         zs = self.zsol(x)
         loc = jnp.interp(m, pt._mm_x, pt._mm_p50)
         sig = jnp.interp(m, pt._mm_x, pt._mm_p84) - jnp.interp(m, pt._mm_x, pt._mm_p16)
@@ -305,10 +306,9 @@ class MassMarginal:
         division and one log: t1/d1 + ... + t4/d4 = [(t1 d2 + t2 d1) d34 + (t3 d4 + t4 d3) d12]
         / (d12 d34) and ln d1 + ... + ln d4 = ln(d12 d34), d12 = d1 d2, d34 = d3 d4 (d >= 1; no
         overflow below d ~ 1e77). The same sums to rounding (~1e-15 relative), with a quarter of
-        the divisions and logs, which dominate the cost of this grid. With no mask, XLA fuses
-        the divisions and logs into the band-sum reduction, as it did for the code before
-        PhotArgs; with a jnp.where mask over the padded bands it computed them in a separate
-        pass over all B bands (the per-iteration slowdown of the first compile-once version)."""
+        the divisions and logs, which dominate the cost of this grid. No mask on purpose: then
+        XLA fuses the divisions and logs into the band-sum reduction, while a jnp.where mask
+        makes it compute them in a separate, slower pass over all B bands."""
         A = A[:, None]
         t = (phot.snr[None, :] - fs[None, :] * A) ** 2
         d = 1.0 + cs[None, :] * A ** 2
@@ -366,7 +366,7 @@ class MassMarginal:
         If the (Newton-shifted) peak lies beyond m_lo or m_hi, the window instead starts at that
         bound and spans EDGE_NATS of log(L q), from its slope there: d log L/dm in closed form,
         d log q/dm from the coarse grid's end cell. (Clipping the +-N_SIG window to the bound
-        would leave a sliver: the integral came out up to 6 nats low; STATUS.md §4, "Mass integral wrong".)
+        would leave only a sliver of it inside the range, and the integral up to 6 nats low.)
 
         Also returns the rest of [m_lo, m_hi] outside the window, (m, log(L q)) on the coarse
         grid below and above it, ending at the window's own end values (integrated by _cells). There

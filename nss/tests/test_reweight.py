@@ -12,8 +12,8 @@ UNCOVER test galaxy only to build the fitter's own model; ~1 min). Runs from any
  3. the shipped prior files (production, tophat, leja20_counts, leja20_flat_below_1e9,
     leja20_flat_below_knee; prod_20261113 for the A_V cap): plan() names only the piece that
     differs, and the ratio at synthetic (z, log M, dust2) points equals the ratio of the densities
-    of the fitter's own model (nss_efsps.build + use_tabulated_mass_prior: model.mprior.log_pdf,
-    model.zprior.pdf; dust_prior.lnw_np); each mass prior is normalised over its bounds at every
+    of the fitter's own model (build_model.build + use_tabulated_mass_prior: model.mprior.log_pdf,
+    model.zprior.pdf; priors_nss.lnw_np); each mass prior is normalised over its bounds at every
     z, each z prior over its range; the 1-D densities equal 1 / (dx/du) of the fitter's own prior
     transform for every kind production uses (uniform, truncnormal, log_truncnormal,
     log_flat_gauss_tail, log_uniform);
@@ -45,7 +45,7 @@ if os.environ.get("EFSPS_PARENT"):                     # efsps-photfit (no defau
 import fit_config as FC                                                     # noqa: E402
 import posterior_store as PS                                                # noqa: E402
 import reweight as RW                                                       # noqa: E402
-from dust_prior import lnw_np                                               # noqa: E402
+from priors_nss import lnw_np                                               # noqa: E402
 
 PRIORS = os.path.join(HERE, "priors")
 UNCOVER = os.path.join(HERE, "uncover_test.csv")
@@ -159,9 +159,9 @@ check("2  identity: same prior -> no pieces, weights exactly as stored, delta lo
       and abs(info_id["dlogZ"]) < 1e-12, f"(dlogZ {info_id['dlogZ']:.1e})")
 
 # 3. the shipped prior files against the fitter's own densities ----------------------------
-from photometry import read_photometry                                      # noqa: E402
-from nss_efsps import build                                                  # noqa: E402
-from tabulated_mass_prior import use_tabulated_mass_prior                    # noqa: E402
+from read_photometry import read_photometry                                      # noqa: E402
+from build_model import build                                                  # noqa: E402
+from priors_nss import use_tabulated_mass_prior                    # noqa: E402
 
 phot = read_photometry(UNCOVER, ["58858"])[0]
 models, emu = {}, None

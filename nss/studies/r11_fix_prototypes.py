@@ -9,7 +9,7 @@ Gaussian sigma 0.06 at 0.3, narrow sigma 0.04 "moderate" or 0.035 "severe" at 0.
 weight 0.5, true log Z = 0) show the mid-run bottleneck: the narrow mode's share of the constrained
 volume dips (to ~3% and ~0.5%) and later dominates.
 
-The run loop here is nss_jax.run_nss_core's (_nss_run's) with a prior start, on a log-likelihood of
+The run loop here is run_fits.run_nss_core's (_nss_run's) with a prior start, on a log-likelihood of
 the unit cube, with two optional variants:
 
 1. Start boost (boost_live=M, boost_until_logx=a): hand over the best M (> n_live) of the N prior
@@ -62,7 +62,7 @@ the unit cube, with two optional variants:
    only as far as the slice chains have mixed).
 
 Cost: the prior draws (N) are counted separately from the sampling evaluations, which are counted
-by the async strategy's recorder (fit_engine.nss_algorithm(..., strategy="async", recorder=...)):
+by the async strategy's recorder (async_update.nss_algorithm(..., strategy="async", recorder=...)):
 "used" = the evaluations the slice chains need (the sum of every chain's stepping-out and shrink
 evaluations); "computed" = what the async strategy's batch computes (passes x batch width). All runs
 here use the async strategy (the same new points as blackjax's own).
@@ -112,10 +112,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from blackjax.ns.base import StateWithLogLikelihood                    # noqa: E402
 from blackjax.ns.integrator import NSIntegrator                         # noqa: E402
 from blackjax.smc.tuning.from_particles import particles_covariance_matrix   # noqa: E402
-from fit_engine import (nss_algorithm, cube_logprior, log_weights_fixed, finalise_np,   # noqa: E402
-                        logsumexp_np, async_levels, _blackjax_nss_default)
-from nss_jax import prior_start, RESAMPLE_DROPPED, _log1mexp            # noqa: E402
-from lockstep_strategy import async_strategy                           # noqa: E402
+from fit_engine import cube_logprior, log_weights_fixed, finalise_np, logsumexp_np   # noqa: E402
+from async_update import nss_algorithm, async_levels, _blackjax_nss_default      # noqa: E402
+from run_fits import prior_start, RESAMPLE_DROPPED, _log1mexp            # noqa: E402
+from async_update import async_strategy                                # noqa: E402
 from test_prior_start import make_loglike, D, TOYS                     # noqa: E402
 
 N_LIVE, NUM_DELETE, NUM_INNER = 200, 20, 3 * D
@@ -246,7 +246,7 @@ def shrink_live(state, n_keep, init_fn):
 
 
 def _prior(toy, n_hand, n_prior, k0):
-    """The prior start (nss_jax.prior_start, as _nss_run calls it) or the standard start."""
+    """The prior start (run_fits.prior_start, as _nss_run calls it) or the standard start."""
     if n_prior and n_prior > n_hand:
         with contextlib.redirect_stdout(io.StringIO()):
             ps = prior_start(None, D, n_hand, int(n_prior), k0, PRIOR_BATCH, KEEP_DISCARDS,

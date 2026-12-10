@@ -158,10 +158,10 @@ def main():
     ap.add_argument("--id", default="1197855")
     ap.add_argument("--skip-toy", action="store_true")
     a = ap.parse_args()
-    from nss_efsps import build
-    from photometry import read_photometry
-    from jax_model import JaxLogLike
-    from tabulated_mass_prior import use_tabulated_mass_prior
+    from build_model import build
+    from read_photometry import read_photometry
+    from likelihood import JaxLogLike
+    from priors_nss import use_tabulated_mass_prior
     from linear_mass import LinearMass
     model = build(read_photometry(a.catalog, [a.id])[0])
     use_tabulated_mass_prior(model)

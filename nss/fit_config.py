@@ -1,12 +1,12 @@
-"""One prior file per run (PRODUCTION_PLAN §4.6): read, check, hash and show it.
+"""One prior file per run: read, check, hash and show it.
 
 A prior file (priors/<name>.toml) is the COMPLETE prior of a fit, grouped by physics in five
 sections, [redshift], [stars], [dust], [agn] and [nebular]. Every emulator input (the nine SFH
 ratios as one entry, logsfr_ratios), logmass and the A_V cap (av_cap) appear exactly once.
-Nothing is inherited from code defaults. nss_efsps.build(phot, priors=...) turns the file into
+Nothing is inherited from code defaults. build_model.build(phot, priors=...) turns the file into
 a FitModel: the efsps-photfit table through efsps's own config.apply_overrides (efsps-photfit
 stays unmodified), then the NSS-only kinds and the chained z / mass priors through
-nss_priors.apply_nss_priors(model, cfg). nss_jax.py --priors FILE (default
+priors_nss.apply_nss_priors(model, cfg). run_fits.py --priors FILE (default
 priors/production.toml) fits with it and stores the prior it used, and its hash, in the fit
 JSON; postprocessing, spectra and analysis reruns rebuild the model from that stored copy
 (config_for_fit), never from defaults.
@@ -37,14 +37,15 @@ The chained (Prospector-beta) parameters take only their own kinds:
                    in log M below it; B a number inside the logmass bounds, "knee" (the
                    characteristic mass M*(z)) or "completeness" (the mass-completeness limit of
                    the data: Leja+20 Table 1; Weaver+23 eq. 3). leja20_tacchella18 takes none.
-                   Absent: the mass function itself. mass_functions.py has the definitions.
+                   Absent: the mass function itself. priors_nss.py has the definitions.
                    p(log M | z) is normalised over the bounds at every z
-    logzsol        mass_metallicity (Gallazzi+05); never fixed (MassMarginal needs it free)
+    logzsol        mass_metallicity (Gallazzi+05); never fixed (MassMarginal, the mass
+                   integral in mass_integrated_likelihood.py, needs it free)
     logsfr_ratios  sfh_continuity (t_scale), all nine ratios; bounds symmetric, [-h, h]: h is
                    also the Student-t offset's truncation; never fixed
     av_cap         { mass_nodes = [...], av_max = [...], width = W } (log10 M*, mag, mag; >= 2
                    strictly increasing nodes; flat outside the end nodes, linear between) or
-                   "none". Needs a free dust2 and nss_jax.py --mass-coord marginal.
+                   "none". Needs a free dust2 and run_fits.py --mass-coord marginal.
 Bounds are the SCIENCE bounds; a fit intersects them with the emulator's trained range (as
 efsps's resolve does); `show` prints both. Code constants (not in the file, recorded with
 every fit): the mass prior's grid step MASS_GRID_STEP = 0.01 dex, A_V = AV_PER_DUST2 x dust2.
@@ -81,8 +82,7 @@ EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsp
 if EFSPS_PARENT not in sys.path:
     sys.path.insert(0, EFSPS_PARENT)
 from efsps_photfit import config as C                                       # noqa: E402
-from dust_prior import AV_PER_DUST2                                         # noqa: E402
-import mass_functions as MF                                                 # noqa: E402
+from priors_nss import AV_PER_DUST2, BREAKS, MASS_FUNCTIONS                  # noqa: E402
 
 EMULATOR = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 PRIORS_DIR = os.path.join(HERE, "priors")
@@ -113,9 +113,9 @@ CHAINED = {"zred": {"uniform": (), "number_density": (), "galaxy_counts": ()},
            "logsfr_ratios": {"sfh_continuity": ("t_scale",)}}
 #: optional named arguments of a kind (absent: not in the content, so not in the hash)
 OPTIONAL_ARGS = {"mass_function": ("flat_below",)}
-STRING_ARGS = {"mass_function": MF.MASS_FUNCTIONS}
+STRING_ARGS = {"mass_function": MASS_FUNCTIONS}
 #: efsps NZSFH const_phi (efsps builds its MassPrior / n(z) with it; cosmos2020 and any
-#: flat_below replace that MassPrior with tabulated_mass_prior.ShapedMassPrior)
+#: flat_below replace that MassPrior with priors_nss.ShapedMassPrior)
 CONST_PHI = {"leja20": True, "leja20_tacchella18": False, "cosmos2020": True}
 EFSPS_KINDS = {"uniform": "uniform", "log_uniform": "loguniform", "truncnormal": "truncnormal"}
 NSS_KINDS = {"log_truncnormal": "logtruncnormal", "log_flat_gauss_tail": "logflat_gausstail"}
@@ -299,13 +299,13 @@ def _free(name, sec, e, limits):
 
 def _flat_below(name, v, mass_function, lo, hi):
     """flat_below of a mass_function prior: "knee", "completeness" or a log10 M in [lo, hi]."""
-    if not MF.BREAKS[mass_function]:
+    if not BREAKS[mass_function]:
         raise PriorConfigError(f"{name}: mass_function = {mass_function!r} takes no flat_below "
                                "(it has no knee or completeness limit here)")
     if isinstance(v, str):
-        if v not in MF.BREAKS[mass_function]:
+        if v not in BREAKS[mass_function]:
             raise PriorConfigError(f"{name}: flat_below = {v!r} is not one of "
-                                   f"{list(MF.BREAKS[mass_function])} or a number (log10 M)")
+                                   f"{list(BREAKS[mass_function])} or a number (log10 M)")
         return v
     v = _num(v, f"{name}: flat_below")
     if not lo <= v <= hi:
@@ -520,11 +520,11 @@ class PriorConfig:
     def efsps_overrides(self):
         """{row name: fields} for config.apply_overrides, one per row of efsps's table:
         efsps kinds as themselves, the chained rows as efsps's nzsfh kinds, the NSS-only kinds
-        as a placeholder log-uniform row with the science bounds (nss_priors.apply_nss_priors
+        as a placeholder log-uniform row with the science bounds (priors_nss.apply_nss_priors
         replaces its transform)."""
         if self.z_kind == "catalog":
             raise PriorConfigError("zred comes from the catalogue: resolve it for the galaxy "
-                                   "first (resolve_redshift / nss_jax.py)")
+                                   "first (resolve_redshift / run_fits.py)")
         ov = {}
         for n, p in self.params.items():
             rows = RATIOS if n == "logsfr_ratios" else (n,)
@@ -540,7 +540,7 @@ class PriorConfig:
                 row = dict(status="free", kind="loguniform", bounds=list(p.bounds), args=(),
                            value=None,
                            source=(f"NSS prior {p.prior}({', '.join(f'{a}={v:g}' for a, v in p.args)}) "
-                                   "from the prior file, applied by nss_priors.apply_nss_priors; "
+                                   "from the prior file, applied by priors_nss.apply_nss_priors; "
                                    "this row's kind is a placeholder"))
             for r in rows:
                 ov[r] = row
@@ -778,7 +778,7 @@ def as_config(priors=None, limits=None):
 
 def config_for_fit(summary, priors=None, what="this fit", catalog=None, gid=None):
     """The prior to rebuild an existing fit's model with: the one stored in its JSON summary.
-    A fit without one (made before prior files, 2026-11-23) is refused unless `priors` (a path
+    A fit without one (made before prior files existed) is refused unless `priors` (a path
     or PriorConfig, e.g. from --priors) is given; then the fit's own settings.fix_z /
     settings.z_window are applied, what the fit's JSON recorded about its prior is checked
     against the file (check_old_fit: a contradiction is refused, what cannot be checked is a
@@ -921,8 +921,8 @@ def check_old_fit(summary, cfg, what="this fit"):
 
 def z_window_of(summary):
     """The redshift range a free-z fit sampled: the final zred bounds of its prior (after
-    clipping to the emulator's range; a window run's narrowed window); for fits before
-    2026-11-23, settings.z_window (or the emulator's range) clipped the same way. None if the
+    clipping to the emulator's range; a window run's narrowed window); for fits made before
+    prior files, settings.z_window (or the emulator's range) clipped the same way. None if the
     fit's zred was fixed (a value or the catalogue)."""
     rec = (summary or {}).get("prior")
     if rec is not None:
@@ -963,7 +963,7 @@ def window_prior_mass(summary, priors=None, what="this fit"):
         return {"lo": lo, "hi": hi, "P": (hi - lo) / (fhi - flo),
                 "full": ("uniform", flo, fhi)}
     if cfg.z_kind == "galaxy_counts":
-        from nss_priors import GalaxyCountsRedshiftPrior
+        from priors_nss import GalaxyCountsRedshiftPrior
         m_lo, m_hi = cfg.params["logmass"].bounds
         full = GalaxyCountsRedshiftPrior(flo, fhi, cfg.mass_function, cfg.flat_below, m_lo, m_hi,
                                          cfg.mass_grid_points)
@@ -1076,11 +1076,11 @@ def plot(cfg, png, n=100_000, seed=1, catalog=None, gid=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from photometry import read_photometry
-    from nss_efsps import build
-    from tabulated_mass_prior import use_tabulated_mass_prior
-    from jax_prior import JaxPriorTransform
-    import dust_prior as DPR
+    from read_photometry import read_photometry
+    from build_model import build
+    from priors_nss import use_tabulated_mass_prior
+    from jax_prior_transform import JaxPriorTransform
+    import priors_nss as DPR
 
     cat = catalog or os.path.join(HERE, "uncover_test.csv")
     gid = gid or "58858"

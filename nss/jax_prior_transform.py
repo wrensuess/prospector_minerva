@@ -1,6 +1,6 @@
 """JAX port of the efsps-photfit prior transform (FitModel.prior_transform).
 
-Built FROM a numpy FitModel: every table (p(z) nodes, the mass grid, Gallazzi+05, the
+Built from a numpy FitModel: every table (p(z) nodes, the mass grid, Gallazzi+05, the
 expected-ratio table on z_eff, the age-of-universe splines) is taken from the model's own
 objects, so the two cannot drift apart in their inputs. Only the arithmetic is re-written.
 
@@ -9,7 +9,7 @@ objects, so the two cannot drift apart in their inputs. Only the arithmetic is r
     theta = pt.batch(u)      # (N, n_dim) -> (N, n_dim), jitted vmap
 
 Line references are to efsps_photfit/{model,priors,sfh}.py. The numpy code is the
-reference; tests are in test_jax_prior.py. Requires jax_enable_x64.
+reference; tests are in test_jax_prior_transform.py. Requires jax_enable_x64.
 """
 import jax
 import jax.numpy as jnp
@@ -74,17 +74,31 @@ def loguniform_ppf(u, lo, hi):
 
 
 def simple_ppf(kind, x, lo, hi, args):
-    """The 1-D prior transforms, shared by JaxPriorTransform and mass_marginal."""
+    """The 1-D prior transforms, shared by JaxPriorTransform and mass_integrated_likelihood."""
     if kind == "uniform":
         return uniform_ppf(x, lo, hi)
     if kind == "loguniform":
         return loguniform_ppf(x, lo, hi)
     if kind == "truncnormal":
         return truncnorm_ppf(x, args[0], args[1], lo, hi)
-    if kind in ("logflat_gausstail", "logtruncnormal"):
-        from nss_priors import ppf_value_jax
-        return ppf_value_jax(kind, args, x, lo, hi)
+    if kind == "logflat_gausstail":
+        return 10.0 ** logflat_gausstail_ppf(x, float(np.log10(lo)), float(np.log10(hi)), *args)
+    if kind == "logtruncnormal":
+        return jnp.clip(10.0 ** truncnorm_ppf(x, args[0], args[1], float(np.log10(lo)),
+                                              float(np.log10(hi))), lo, hi)
     raise ValueError(f"no transform for prior kind {kind!r}")
+
+
+def logflat_gausstail_ppf(u, a, b, x0, sig):
+    """JAX version of priors_nss.logflat_gausstail_ppf_np (a, b, x0, sig are Python floats)."""
+    from scipy.special import ndtr as ndtr_np
+    from priors_nss import _masses
+    m_flat, m_tail, norm = _masses(a, b, x0, sig)
+    p_top = float(ndtr_np(-(b - x0) / sig))
+    x_flat = a + u * norm
+    above = jnp.clip((1.0 - u) * norm, 0.0, m_tail)
+    x_tail = x0 - sig * ndtri(p_top + above / (sig * np.sqrt(2.0 * np.pi)))
+    return jnp.clip(jnp.where(u <= m_flat / norm, x_flat, x_tail), a, b)
 
 
 def _invert_cell(target, cum, pdf, x, h):
@@ -208,7 +222,7 @@ class JaxPriorTransform:
         self._m_h = jnp.asarray(np.diff(mp.grid))
         self._m_const_phi = mp.const_phi
         self._m_bounds = (mp.lo, mp.hi)
-        # tabulated mass prior (tabulated_mass_prior.TabulatedMassPrior): same tables
+        # tabulated mass prior (priors_nss.TabulatedMassPrior): the model's own tables
         self._m_tab = hasattr(mp, "cum_table")
         if self._m_tab:
             self._tab_pdf = jnp.asarray(mp.pdf_table)
@@ -253,7 +267,7 @@ class JaxPriorTransform:
         self._log_zeff = jnp.asarray(er.log_zeff)
         self._ratio_table = jnp.asarray(er.table)          # (n_zeff, 9)
 
-        # the 1-D priors; NSS-side overrides (nss_priors.apply_nss_priors) replace the
+        # the 1-D priors; NSS-side overrides (priors_nss.apply_nss_priors) replace the
         # config row's kind and args
         over = getattr(model, "nss_prior_overrides", {})
         self._simple = []
@@ -344,8 +358,8 @@ class JaxPriorTransform:
 
     # the transform -------------------------------------------------------------------
     def __call__(self, u, logmass=None):
-        """u -> theta. With logmass given (linear_mass.py), it replaces the mass inverse CDF
-        and u[logmass] is ignored; with logmass=None (default) nothing changes."""
+        """u -> theta. A logmass given (studies/linear_mass.py) is used instead of the mass
+        inverse CDF, and u[logmass] is then ignored."""
         th = jnp.zeros(self.n_dim, dtype=u.dtype)
         col = self.col
         if self._z_fixed is None:

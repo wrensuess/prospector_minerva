@@ -1,5 +1,5 @@
 # The production prior: every parameter of a fit, by section. Checked and used by fit_config.py
-# (nss_jax.py --priors, default this file). See it as the fit will use it, after clipping to the
+# (run_fits.py --priors, default this file). See it as the fit will use it, after clipping to the
 # emulator's range:   python fit_config.py show priors/production.toml [--plot prior.png]
 
 [redshift]

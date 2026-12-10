@@ -1,26 +1,28 @@
-"""nss_efsps.py with the pure-JAX likelihood (jax_model.JaxLogLike) in place of the numpy
-code behind jax.pure_callback. Same sampler, same loop, same summary (nss_efsps.summarise),
-so the outputs compare directly with the numpy-callback runs.
+"""Run NSS fits of galaxy photometry: one galaxy, or a worker fitting a queue of galaxies.
 
-The model-row counters of the callback runs are not available inside jit; the summary
-reports wall time, and compile time separately.
+One galaxy comes from the command line (--catalog, --id); a worker (--worker) fits queue items
+one after another in one process. A fit builds the model (build_model.build), samples it with
+nested slice sampling (the sampler from async_update.nss_algorithm; see --strategy) on the
+pure-JAX likelihood (likelihood.JaxLogLike, or mass_integrated_likelihood.MassMarginal with the
+mass integrated out), and writes a summary JSON <out>/<id>_<tag>.json plus, as asked, all weighted samples
+(.npz), the stored posterior (_draws.npz) and the postprocessed products (_post.h5). The
+summary reports wall time, and compile time separately.
 
-Prior start (--n-prior-start N, N > n_live; DEFAULT N = 1e6, use 0 for the standard start
-of n_live random prior draws): draw N points from the prior, delete the
-worst N - n_live one at a time WITHOUT replacement (no MCMC), and start NSS from the best
-n_live. This is ordinary nested sampling with a live set that shrinks from N to n_live.
-The bookkeeping is split in two:
-- discard phase: live counts N, N-1, ..., n_live+1 are known exactly. The handover
-  contour is the last deleted point, the (n_live+1)-th best of N, so the volume left is
-  X_h ~ Beta(n_live + 1, N - n_live), sampled exactly per Monte Carlo draw. The discards'
-  own evidence uses the expected volumes.
-- posterior weights: each sample's weight is the mean of its Monte Carlo weights (its
-  likelihood times its expected volume element), in both phases.
+Prior start (--n-prior-start N, N > n_live; default N = 1e6, 0 gives the standard start of
+n_live random prior draws): draw N points from the prior, delete the worst N - n_live one at a
+time WITHOUT replacement (no MCMC), and start NSS from the best n_live. This is ordinary nested
+sampling with a live set that shrinks from N to n_live. The bookkeeping is split in two:
+- discard phase: live counts N, N-1, ..., n_live+1 are known exactly. The handover contour is
+  the last deleted point, the (n_live+1)-th best of N, so the volume left is
+  X_h ~ Beta(n_live + 1, N - n_live), sampled exactly per Monte Carlo draw. The discards' own
+  evidence uses the expected volumes.
 - NSS phase: a standard run inside the constrained prior L > L* (its live points are iid
-  uniform there). blackjax's weights for it are relative to that volume, and are scaled
-  by X_h.
-Termination uses the NSS-phase evidence alone, which is stricter than the total
-(the total also includes the discard phase).
+  uniform there). blackjax's weights for it are relative to that volume, and are scaled by X_h.
+In both phases each sample's posterior weight is the mean of its Monte Carlo weights (its
+likelihood times its expected volume element).
+Termination uses the NSS-phase evidence alone, which is stricter than the total (the total
+also includes the discard phase).
+
 Only the best `keep_discards` discarded points keep their positions; the rest (the "dropped"
 discards, ~989,000 at the defaults) enter logZ but have no stored position. Their posterior
 weight (each ~ L / N, so the lowest-likelihood discards) is not always negligible: when the
@@ -37,18 +39,17 @@ about in the log above 1%).
 Compile once per process (fit_engine.py): the photometry is an argument of every compiled
 function, and an engine per (band list, prior, settings) holds them, so a process fitting many
 galaxies compiles once. With --mass-coord marginal, the prior start's network outputs are reused
-by later galaxies on the same engine and seed. The one-galaxy command line is unchanged.
+by later galaxies on the same engine and seed.
 
 Worker mode (--worker; the job scripts' fit lines, contract in blanca/README.md): fits queue items
 `Q/<ID>_<PRIOR>_seed<SEED>` (one line `CATALOG ID PRIOR SEED OUTDIR`) until --max-fits fits have
-started or the queue is empty; each fit as `nss_jax.py --catalog CATALOG --id ID --tag
+started or the queue is empty; each fit as `run_fits.py --catalog CATALOG --id ID --tag
 PRIOR_seedSEED --seed SEED --priors priors/PRIOR.toml --out OUTDIR <the worker's per-fit
 options>` would run it, with its own log OUTDIR/<stem>.log, its rc in PD/<stem>.rc and its
 _post.h5 queued for spectra (--spec-queue). See worker_main.
 """
 import argparse
 import os
-import resource
 import sys
 import time
 import traceback
@@ -64,22 +65,23 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from nss_efsps import build, summarise
+from build_model import build
+from efsps_photfit.fit import weighted_quantiles
 from efsps_photfit import config as C
 from efsps_photfit.catalog import CatalogRefusal, _norm_id
-from photometry import read_photometry
-from jax_model import JaxLogLike, phot_args                     # noqa: F401 (JaxLogLike: API)
-from tabulated_mass_prior import use_tabulated_mass_prior
+from read_photometry import read_photometry
+from likelihood import phot_args
+from priors_nss import use_tabulated_mass_prior
 from provenance import provenance, write_json_atomic
-import malloc_tools
 import posterior_store
 import fit_engine
-from fit_engine import (ENGINES, EMULATORS, COMPILES, nss_algorithm, cube_logprior,
+from async_update import STRATEGIES, nss_algorithm
+from fit_engine import (ENGINES, EMULATORS, COMPILES, cube_logprior,
                         log_weights_fixed, finalise_np, logsumexp_np, PeakMemory)
 
 #: Fit status in the summary JSON ("status"). Only "ok" is a finished fit whose posterior is
 #: complete; pipeline_status.py treats "bad_input" as final (never retried) and anything
-#: other than "ok" as not done; make_catalog_nss.py writes non-"ok" fits as masked rows.
+#: other than "ok" as not done; make_catalog.py writes non-"ok" fits as masked rows.
 #:   ok         terminated normally, logZ / logZ_err / ESS finite, ESS > 0
 #:   timed_out  stopped by --max-seconds (the summary's timed_out is true)
 #:   capped     stopped by --max-iterations
@@ -88,11 +90,6 @@ from fit_engine import (ENGINES, EMULATORS, COMPILES, nss_algorithm, cube_logpri
 #:   bad_input  deterministic input failure (id not in the catalogue, no usable band);
 #:              written by main() with no fit and no logZ
 STATUSES = ("ok", "timed_out", "capped", "nonfinite", "bad_input")
-
-
-class _NoCounts:
-    n_calls = n_rows = n_rows_outside = None
-    seconds = None
 
 
 def _log1mexp(x):
@@ -159,7 +156,7 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
     descending). resample_dropped = M > 0 also represents the rest (the "dropped" discards):
     res_u, res_l, res_logw are M draws from them by weight, each with weight logw_dropped -
     log M, or all of them with their own weights if there are no more than M (_resample_dropped);
-    their positions are regenerated from the key. M = 0: none (res_* empty), as before."""
+    their positions are regenerated from the key. M = 0: none (res_* empty)."""
     n_batches = -(-n_total // batch)
     all_l = np.empty(n_total)
     m_keep = n_live + keep_discards
@@ -235,20 +232,22 @@ def prior_start(loglike_batch, d, n_live, n_total, key, batch=20000, keep_discar
 
 def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                 max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
-                strategy="blackjax",     # fit_engine.STRATEGIES (engine key); the CLI default is async
+                strategy="async",     # async_update.STRATEGIES (part of the engine key)
                 keep_discards=10000, mass_coord="cdf", dust_cap=None, max_iterations=None,
                 engines=None, phot=None, resample_dropped=RESAMPLE_DROPPED):
-    """dust_cap: None (default) = the A_V cap of the prior the model was built from
+    """One galaxy's NSS run (_nss_run) on an engine compiled once per process.
+
+    dust_cap: None (default) = the A_V cap of the prior the model was built from
     (model.nss_prior_config, the prior file's av_cap); "none" = no cap; a dict (dust2 units)
-    replaces it (mass_marginal.model_dust_cap). The cap lives in the mass integral, so
+    replaces it (mass_integrated_likelihood.model_dust_cap). The cap lives in the mass integral, so
     mass_coord "cdf" refuses a prior whose av_cap is on.
 
     The compiled functions come from an engine (fit_engine.py) of `engines` (default the
     process's fit_engine.ENGINES), built on first use and reused by every later call with the
-    same band list, prior side and settings; phot (jax_model.PhotArgs) defaults to the model's
+    same band list, prior side and settings; phot (likelihood.PhotArgs) defaults to the model's
     own photometry. res["engine"] says whether the engine was reused and what this call
     compiled."""
-    from mass_marginal import model_dust_cap
+    from mass_integrated_likelihood import model_dust_cap
     if model_dust_cap(model, dust_cap) is not None and mass_coord != "marginal":
         raise ValueError("the prior's A_V cap (av_cap) is applied only with --mass-coord "
                          f"marginal, not {mass_coord}; use a prior file with av_cap = \"none\"")
@@ -266,7 +265,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
                    prior_batch, keep_discards, max_iterations, resample_dropped)
     res["emu_dtype"] = eng.emu_dtype
     if mass_coord == "marginal":
-        res["mass_marginal"] = eng.mm
+        res["mass_integrated_likelihood"] = eng.mm
         if res["status"] != "nonfinite":       # no usable weights: no mass draws (summary only)
             # the mass posterior: one draw of logmass from L(m, x) q(m; x) per sample
             m = eng.mass_draws(res["u"], seed, phot)
@@ -303,7 +302,7 @@ class _PlainSampler:
     """run_nss_core's functions of u, compiled for this call (no photometry argument)."""
 
     def __init__(self, loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x,
-                 strategy="blackjax"):
+                 strategy="async"):
         self.loglike_u = loglike_u
         self.d, self.d_u = d, d_u
         self.other = to_x is not None
@@ -332,7 +331,7 @@ class _PlainSampler:
 
 def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, termination=-3.0,
                  max_seconds=np.inf, log_every=50, n_prior_start=None, prior_batch=20000,
-                 strategy="blackjax",    # update strategy: fit_engine.STRATEGIES
+                 strategy="async",    # update strategy: async_update.STRATEGIES
                  keep_discards=10000, logprior=None, d_u=None, loglike_u=None, to_x=None,
                  max_iterations=None, resample_dropped=RESAMPLE_DROPPED):
     """NSS on the unit cube for a single-row log-likelihood u -> log L (pure JAX).
@@ -344,10 +343,10 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
     ("timed_out"; the prior start is not counted). A run that ends with non-finite logZ
     draws is "nonfinite" too. The returned dict has "status"; "timed_out" is kept.
 
-    Other sampling coordinates (mass_marginal.MassMarginal): logprior is their prior
+    Other sampling coordinates (mass_integrated_likelihood.MassMarginal): logprior is their prior
     log-density; prior draws (standard start and prior start) are made in the standard
     d_u-dimensional cube, ranked with loglike_u, and mapped with to_x. With all four left
-    at None this is the standard run, unchanged.
+    at None this is the standard unit-cube run.
 
     Compiles everything for this call (fits use run_nss_jax, whose engine compiles once per
     process); the loop is the same (_nss_run)."""
@@ -384,7 +383,7 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
             ps["live_u"] = sampler.to_x(ps["live_u"])
             ps["kept_u"] = sampler.to_x(ps["kept_u"]) if len(ps["kept_u"]) else np.empty((0, d))
             ps["res_u"] = sampler.to_x(ps["res_u"]) if len(ps["res_u"]) else np.empty((0, d))
-        malloc_tools.release_free_memory()       # memory only (malloc_tools.py)
+        fit_engine.release_free_memory()       # memory only
         print(f"  prior start: {ps['n_total']} draws in {ps['eval_s']:.1f} s; threshold "
               f"log L {ps['threshold']:.2f}; E[log X] at handover {ps['logx_expected']:.3f}",
               flush=True)
@@ -398,15 +397,15 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
     state = sampler.init(live0)
     step = sampler.compile_step(key, state)
     compile_s = time.time() - t_c + compile_prior_s
-    # the compile's ~0.8 GB, freed but kept by glibc (memory only; malloc_tools.py)
-    malloc_tools.release_free_memory()
+    # hand back the compile's ~0.8 GB, freed but kept by glibc (memory only)
+    fit_engine.release_free_memory()
 
     dead, it, t0 = [], 0, time.time()
     timed_out = False
     status = "ok"
     while True:
-        # the same float64 difference and comparison as before, in Python, so NaN is caught
-        # (at the start log Z = -inf and the criterion is +inf, which is fine)
+        # the criterion as a Python float, so a NaN is caught (comparing NaN < termination is
+        # False and would never stop). At the start log Z = -inf and the criterion is +inf.
         crit = float(state.integrator.logZ_live - state.integrator.logZ)
         if np.isnan(crit):
             status = "nonfinite"
@@ -423,8 +422,8 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
         key, sub = jax.random.split(key)
         state, info = step(sub, state)
         # keep only the dead particles: info.update_info holds every slice step's brackets
-        # for every chain (~2 MB per iteration at 52 steps), which nothing uses, and which
-        # pushed a 20-fit layout job past its memory limit (Blanca job 29439310, 1152437)
+        # for every chain (~2 MB per iteration at 52 steps), which nothing uses and which can
+        # push a many-fit job past its memory limit
         dead.append(info._replace(update_info=None))
         it += 1
         if it % log_every == 0:
@@ -440,8 +439,8 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
     jax.block_until_ready(state)
     wall = time.time() - t0
     # the arrays after the loop (log_weights, mass draws, theta) get their own mmaps, which go
-    # back to the system when freed, instead of growing the heap (memory only; malloc_tools.py)
-    malloc_tools.mmap_large_allocations()
+    # back to the system when freed, instead of growing the heap (memory only)
+    fit_engine.mmap_large_allocations()
 
     # finalise and log_weights as blackjax's, with fixed shapes (fit_engine: no compile per
     # number of dead points)
@@ -509,9 +508,8 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
         logz_draws = logsumexp_np(logw, axis=0)
     # Each sample's posterior weight: the MEAN of its Monte Carlo weights (log-mean-exp), i.e. its
     # likelihood times its expected volume element, as the discard phase's weights are. The mean
-    # of the log weights (used before R8's weight fix) sat ln 2 - psi(2) = 0.27 nats lower for the
-    # NSS-phase points (blackjax's trapezoid volume element), so it overweighted the prior-start
-    # discards against them by ~1.3x.
+    # of the log weights would sit ln 2 - psi(2) = 0.27 nats lower for the NSS-phase points
+    # (blackjax's trapezoid volume element) and overweight the prior-start discards ~1.3x.
     lw = logsumexp_np(logw, axis=1) - np.log(logw.shape[1])
     with np.errstate(invalid="ignore"):            # all -inf gives NaN weights: "nonfinite"
         lw -= lw.max()
@@ -521,7 +519,7 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
         status = "nonfinite"
     return dict(u=u_out, logl=logl_out, w=w, logz_draws=logz_draws,
                 iterations=it, wall_s=wall, compile_s=compile_s, timed_out=timed_out,
-                status=status, cb=_NoCounts(), **extra)
+                status=status, **extra)
 
 
 def build_parser():
@@ -532,35 +530,34 @@ def build_parser():
     p.add_argument("--id", default=None, help="the galaxy's id (required)")
     p.add_argument("--out", default=None, help="output folder (default results)")
     p.add_argument("--tag", default=None, help="output name tag (default jax)")
-    # defaults = the production setting validated on Blanca (STATUS.md §2.1)
+    # defaults: the production settings
     p.add_argument("--n-live", type=int, default=1000)
     p.add_argument("--num-delete", type=int, default=100)
-    p.add_argument("--strategy", choices=list(fit_engine.STRATEGIES), default="async",
-                   help="the slice chains' update strategy. async (default, plan S5): the same "
-                        "slice algorithm and random numbers as blackjax, chains not waiting for "
-                        "each other, about 2.5x fewer likelihood evaluations, about 2x faster "
-                        "whole fits with compile-once (Blanca, 2026-12-08). blackjax: blackjax's "
-                        "own (chains in lockstep), identical results")
+    p.add_argument("--strategy", choices=list(STRATEGIES), default="async",
+                   help="the slice chains' update strategy. async (default): chains do not wait "
+                        "for each other; the same new points as blackjax (same slice algorithm and "
+                        "random numbers) with about 2.5x fewer likelihood evaluations. blackjax: "
+                        "blackjax's own update (chains in lockstep), the reference; XLA may round "
+                        "the likelihood differently from async in the last bits")
     p.add_argument("--num-inner-steps", type=int, default=None,
                    help="slice steps per new point. Default 32 with --mass-coord marginal "
-                        "(chosen 2026-11-11 from 20-seed Blanca tests at 16-78 on 21 galaxies), "
-                        "130 with --mass-coord cdf (the earlier standard)")
+                        "(robust in 20-seed tests of 16-78 steps on 21 galaxies), 130 with "
+                        "--mass-coord cdf")
     p.add_argument("--seed", type=int, default=None, help="random seed (default 0)")
     p.add_argument("--termination", type=float, default=-3.0)
     p.add_argument("--max-seconds", type=float, default=5400.0,
                    help="stop sampling after this many seconds (prior start not counted); the "
                         "fit gets status timed_out and no postprocessing. Default 5400 (90 min; "
-                        "production fits take ~6-9 min on one Blanca core)")
+                        "production fits take ~6-9 min on one core)")
     p.add_argument("--max-iterations", type=int, default=5000,
                    help="stop after this many NSS iterations; the fit gets status capped and no "
                         "postprocessing. Default 5000 (production fits take ~60-400)")
     p.add_argument("--mass-prior", choices=["exact", "tabulated"], default="tabulated",
-                   help="tabulated (default): tabulated_mass_prior.py, no mass function per call; "
+                   help="tabulated (default): priors_nss.py, no mass function per call; "
                         "exact: the mass function evaluated per call")
     p.add_argument("--n-prior-start", type=float, default=1e6,
                    help="start from the best n_live of this many prior draws (see module doc). "
-                        "Default 1e6, adopted 2026-11-09 after the Blanca test on 9 MINERVA "
-                        "galaxies; 0 (or any value <= n_live) gives the standard start")
+                        "Default 1e6; 0 (or any value <= n_live) gives the standard start")
     p.add_argument("--keep-discards", type=int, default=10000,
                    help="the best this many discarded prior draws keep their positions for the "
                         "posterior (the rest are the 'dropped' discards; see --resample-dropped)")
@@ -569,14 +566,14 @@ def build_parser():
                         "n_live + --keep-discards) in the posterior by M draws from them with "
                         "probability proportional to weight, each carrying 1/M of their weight "
                         "(all of them, each with its own weight, if there are no more than M). "
-                        f"Default {RESAMPLE_DROPPED}. 0: leave them out, as before (logZ and the "
+                        f"Default {RESAMPLE_DROPPED}. 0: leave them out (logZ and the "
                         "sampling are the same either way; their weight share is then missing "
                         "from the posterior, recorded as prior_start.weight_fraction_unrepresented "
                         "and warned about above 1%%)")
     p.add_argument("--mass-coord", choices=["cdf", "marginal"], default="marginal",
-                   help="marginal (default, adopted 2026-11-11): integrate mass out of the "
-                        "likelihood (mass_marginal.py; needs --mass-prior tabulated); cdf: sample "
-                        "logmass through its prior inverse CDF (the earlier standard)")
+                   help="marginal (default): integrate mass out of the likelihood "
+                        "(mass_integrated_likelihood.py; needs --mass-prior tabulated); cdf: "
+                        "sample logmass through its prior inverse CDF")
     p.add_argument("--priors", default=None, metavar="FILE",
                    help="the prior file (fit_config.py): every parameter's prior, the redshift "
                         "(free, fixed, or each galaxy's catalogue value), the chained mass / "
@@ -591,15 +588,15 @@ def build_parser():
                         "this many of the fit's weighted samples, kept without repeats with "
                         "chance proportional to weight^--draws-beta, each with its weight; read "
                         "it with posterior_store.load_draws (0 = off)")
-    # 0.7 with --save-draws 2000 in the job scripts: chosen by Wren on 2026-12-09 from the P1 test
-    # (58 re-weightings production <-> top-hat on 29 galaxies): a median solution-share error of 1
-    # point from thinning, as today's 4,000 draws, at 118 kB a fit (380 kB before)
+    # 0.7 with --save-draws 2000 in the job scripts: re-weighting between two mass priors on 29
+    # galaxies, thinning then moves a redshift solution's share by a median 1 percentage point,
+    # at ~118 kB a fit
     p.add_argument("--draws-beta", type=float, default=0.7,
                    help="--save-draws: keep each sample with chance proportional to its weight to "
                         "this power (1: in proportion to the posterior; < 1 keeps low-weight "
                         "tails more often, for re-weighting to other priors). Default 0.7")
     p.add_argument("--no-postprocess", action="store_true",
-                   help="don't write <id>_<tag>_post.h5 (postprocess_nss.py: percentiles, SFH, "
+                   help="don't write <id>_<tag>_post.h5 (postprocess.py: percentiles, SFH, "
                         "stellar mass, SFRs, model photometry, 1000 draws with their likelihood)")
     p.add_argument("--include-miri", action="store_true",
                    help="fit MIRI bands too. Off by default: MIRI is fitted only when "
@@ -661,7 +658,7 @@ def _refuse_exact_mass_prior(cfg, mass_prior):
     if cfg.mass_kind == "uniform":
         raise SystemExit(f"REFUSED: {cfg.label()} has the top-hat mass prior (logmass prior "
                          "\"uniform\"), a table that is already exact "
-                         "(tabulated_mass_prior.TopHatMassPrior): use --mass-prior tabulated "
+                         "(priors_nss.TopHatMassPrior): use --mass-prior tabulated "
                          "(the default)")
     mf, fb = getattr(cfg, "mass_function", None), getattr(cfg, "flat_below", None)
     if mf == "cosmos2020" or fb is not None:
@@ -670,6 +667,57 @@ def _refuse_exact_mass_prior(cfg, mass_prior):
         raise SystemExit(f"REFUSED: {cfg.label()} has a tabulated mass prior ({what}), which "
                          "--mass-prior exact does not evaluate: use --mass-prior tabulated "
                          "(the default)")
+
+
+def _summary_head(model, res, phot, args, tag):
+    """The summary entries that need no usable posterior weights."""
+    w = res["w"]
+    with np.errstate(invalid="ignore", divide="ignore"):    # NaN only for "nonfinite" runs
+        ess = 1.0 / np.sum(w ** 2)
+        logz, logz_err = float(np.mean(res["logz_draws"])), float(np.std(res["logz_draws"]))
+    return {
+        "id": phot.id, "tag": tag, "n_dim": model.n_dim, "n_bands_used": int(model.valid.sum()),
+        "z_catalog": phot.z_catalog, "mu": phot.mu,
+        "settings": {"n_live": args.n_live, "num_delete": args.num_delete,
+                     "num_inner_steps": args.num_inner_steps, "seed": args.seed,
+                     "termination": args.termination},
+        "logZ": logz, "logZ_err": logz_err,
+        "max_logL": float(res["logl"].max()),
+        "chi2_at_max": None,
+        "ess": float(ess), "n_dead": int(len(w)), "iterations": res["iterations"],
+        "wall_s": res["wall_s"], "timed_out": res["timed_out"],
+    }
+
+
+def summarise(model, res, phot, args, tag):
+    """-> (summary dict, theta of every sample). A run with status "nonfinite" (no usable
+    weights) gets the entries that need no weights, empty percentiles and
+    theta None."""
+    if res.get("status") == "nonfinite":
+        out = _summary_head(model, res, phot, args, tag)
+        out["percentiles"] = {}
+        return out, None
+    # sampling coordinates other than the standard cube (--mass-coord marginal)
+    # come with their own 26-d theta, including a posterior draw of logmass per sample
+    theta = res["theta"] if "theta" in res else model.prior_transform(res["u"])
+    w = res["w"]
+    keep = w > 1e-8 * w.max()
+    names = model.free
+    out = _summary_head(model, res, phot, args, tag)
+    out["percentiles"] = {n: weighted_quantiles(theta[keep, i], w[keep]) for i, n in enumerate(names)}
+    best = theta[np.argmax(res["logl"])]
+    fm, sig_emu, _ = model.model_fluxes(best[None, :])
+    v = model.valid
+    var = model._var_obs + sig_emu[0, v] ** 2
+    out["chi2_at_max"] = float(np.sum((model._fv - fm[0, v]) ** 2 / var))
+    if "zred" in model.col:
+        z = theta[:, model.col["zred"]]
+        edges = np.array([0.0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 10, 12, 15.1])
+        frac = np.array([w[(z >= a) & (z < b)].sum() for a, b in zip(edges[:-1], edges[1:])])
+        out["z_weight_by_bin"] = {f"{a:g}-{b:g}": float(f) for a, b, f in
+                                  zip(edges[:-1], edges[1:], frac) if f > 1e-4}
+        out["z_at_max_logL"] = float(best[model.col["zred"]])
+    return out, theta
 
 
 def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
@@ -709,7 +757,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     except fit_config.BadRedshift as e:
         return write_bad_input(args, str(e), t_fit0, elapsed_from)
     try:
-        # the emulator of this band list, if this process has loaded it (nss_efsps.build checks it)
+        # the emulator of this band list, if this process has loaded it (build_model.build checks it)
         model = build(phot, priors=cfg, emu=EMULATORS.get(phot.bands))
         EMULATORS.put(model.emu)
     except ValueError as e:
@@ -751,14 +799,14 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     summary["settings"]["resample_dropped"] = args.resample_dropped
     if "prior_start" in res:
         summary["prior_start"] = res["prior_start"]
-    summary["likelihood"] = ("pure JAX (jax_model.JaxLogLike)" if args.mass_coord == "cdf" else
-                             "pure JAX, mass integrated out (mass_marginal.MassMarginal); "
+    summary["likelihood"] = ("pure JAX (likelihood.JaxLogLike)" if args.mass_coord == "cdf" else
+                             "pure JAX, mass integrated out (mass_integrated_likelihood.MassMarginal); "
                              "logl/max_logL are the mass-marginal L', logZ is the same evidence")
     summary["mass_coord"] = args.mass_coord
     summary["compile_s"] = res["compile_s"]
     summary["engine"] = res["engine"]
     summary["mass_prior"] = args.mass_prior
-    summary["malloc_tuning"] = malloc_tools.ENABLED
+    summary["malloc_tuning"] = fit_engine.MALLOC_TUNING
     summary["xla_flags"] = os.environ.get("XLA_FLAGS", "")
     # the whole prior: file, sha256, canonical content (what rebuilds use), final bounds
     summary["prior"] = cfg.record(model)
@@ -803,7 +851,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
         summary["postprocess"] = {"skipped": f"fit status {status}: the posterior is incomplete"}
         print(f"[{phot.id}] status {status}: postprocessing skipped", flush=True)
     elif not args.no_postprocess:
-        from postprocess_nss import postprocess
+        from postprocess import postprocess
         try:
             summary["postprocess"] = postprocess(model, phot, theta, res["w"], summary,
                                                  stem + "_post.h5", seed=args.seed)
@@ -817,11 +865,11 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
             print(f"[{phot.id}] POSTPROCESSING FAILED: {e!r}\n{tb}", flush=True)
             summary["postprocess"] = {"error": repr(e), "traceback": tb}
             if args.no_full_npz:
-                # keep the posterior, so postprocess_nss.py can be rerun on it standalone
+                # keep the posterior, so postprocess.py can be rerun on it standalone
                 save_full_npz()
                 summary["postprocess"]["full_npz_saved_for_rerun"] = True
-    if draws_info is not None:            # after postprocessing: _post.h5's copy of the summary
-        summary["draws"] = draws_info     # stays as before the store
+    if draws_info is not None:            # after postprocessing, so _post.h5's copy of the
+        summary["draws"] = draws_info     # summary has no "draws" entry
     c_fit1 = COMPILES.snapshot()          # every XLA compile of this fit, build to here
     summary["engine"]["xla_compiles_this_fit"] = c_fit1[0] - c_fit0[0]
     summary["engine"]["xla_compile_s_this_fit"] = c_fit1[1] - c_fit0[1]
@@ -841,7 +889,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
                                    else "worker mode: no per-fit RSS peak on this system "
                                         "(see peak_memory_mb)")
     else:
-        summary["peak_rss_mb"] = peak_rss_mb()
+        summary["peak_rss_mb"] = fit_engine.peak_rss_mb()
         summary["peak_rss_how"] = ("ru_maxrss: peak resident set of this one-fit process"
                                    + (" (macOS: overstates, freed pages stay counted)"
                                       if sys.platform == "darwin" else ""))
@@ -902,8 +950,9 @@ def _read_item(path):
 
 def _claim(q, current):
     """Claim the next queue item: rename Q/STEM to Q/.taken/STEM (a rename failing because the
-    item is gone means another worker took it; any other failure raises, see _rename_claim). Items with the CATALOG and PRIOR of `current` (the worker's engine) first,
-    by name; then any, by name. -> (stem, fields or None if malformed) or None (queue empty)."""
+    item is gone means another worker took it; any other failure raises, see _rename_claim).
+    Items with the CATALOG and PRIOR of `current` (the worker's engine) first, by name; then
+    any, by name. -> (stem, fields or None if malformed) or None (queue empty)."""
     taken = os.path.join(q, ".taken")
     os.makedirs(taken, exist_ok=True)
     while True:
@@ -1091,7 +1140,7 @@ def _run_item(args, stem, fields):
             fa = argparse.Namespace(**vars(args))
             fa.catalog, fa.id, fa.priors, fa.out = catalog, gid, f"priors/{prior}.toml", outdir
             fa.tag, fa.seed = f"{prior}_seed{seed}", int(seed)
-            malloc_tools.default_allocations()     # memory only: undo the last fit's mmap rule
+            fit_engine.default_allocations()     # memory only: undo the last fit's mmap rule
             pm.start()
             summary = fit_one(fa, t_fit0=t0, elapsed_from="this fit's start (worker mode)",
                               peak=pm)
@@ -1136,18 +1185,11 @@ def _per_object_refusal(e):
     return m.endswith("not found.") or "has no valid magnification" in m or "has invalid mu=" in m
 
 
-def peak_rss_mb():
-    """Peak resident set size of this process in MB (ru_maxrss is bytes on macOS, kB on
-    Linux). On macOS RSS overstates memory in use (freed pages stay counted)."""
-    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10
-
-
 def write_bad_input(args, reason, t_fit0=None, elapsed_from="process start (imports included)"):
     """<out>/<id>_<tag>.json = {"status": "bad_input", "reason", "id", "tag", "catalog",
     "provenance"}, with no logZ; returns from main() (exit code 0)."""
     t_fit0 = _T_PROCESS0 if t_fit0 is None else t_fit0
-    from nss_efsps import EMULATOR
+    from fit_config import EMULATOR
     os.makedirs(args.out, exist_ok=True)
     gid = _norm_id(args.id)
     out = {"status": "bad_input", "reason": reason, "id": gid, "tag": args.tag,

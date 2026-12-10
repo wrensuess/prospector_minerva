@@ -8,7 +8,7 @@ Every stage waits for events (a claim, a fit ended, a drain starting a galaxy), 
 it acts the same whether fits take 3 s or 20 min and whether they end together or spread out. It
 sees the fit workers only through the worker interface: the pass's queue folder (<pass>/fitq),
 each worker's list of claimed fits (<pass>/<worker>.claimed, its last line the fit it is on until
-<pass>/<stem>.rc or .skip appears) and the worker processes (python ... nss_jax.py --worker
+<pass>/<stem>.rc or .skip appears) and the worker processes (python ... run_fits.py --worker
 --pass-dir <pass> ... --worker-id <worker>). Its tool is freezing: a worker is stopped (SIGSTOP)
 the moment it has claimed a fit, so that fit is certainly in flight (claimed, no exit code) until
 the worker is let go (SIGCONT) or killed; a frozen worker takes no further fit.
@@ -214,7 +214,7 @@ def worker_pids(ps):
     """{worker name: pid of its python} for the fit workers of pass ps."""
     out = {}
     for pid, tok in procs():
-        if is_python(tok) and "nss_jax.py" in tok and "--worker" in tok and arg(tok, "--pass-dir") == ps.pd:
+        if is_python(tok) and "run_fits.py" in tok and "--worker" in tok and arg(tok, "--pass-dir") == ps.pd:
             out[arg(tok, "--worker-id")] = pid
     return out
 
@@ -223,7 +223,7 @@ def drains():
     """[(pid, progress file)] of the spectra drains of this run."""
     out = []
     for pid, tok in procs():
-        if is_python(tok) and "spectra_nss.py" in tok and (arg(tok, "--queue") or "").startswith(WORK + "/"):
+        if is_python(tok) and "generate_spectra.py" in tok and (arg(tok, "--queue") or "").startswith(WORK + "/"):
             out.append((pid, arg(tok, "--progress")))
     return out
 

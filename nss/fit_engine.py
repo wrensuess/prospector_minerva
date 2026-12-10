@@ -1,13 +1,14 @@
-"""Compile once per process (PRODUCTION_PLAN S2 + S3): the compiled pieces of an NSS fit, shared by
-every galaxy with the same band list, prior and sampler settings.
+"""Compile once per process: the compiled pieces of an NSS fit, shared by every galaxy with the
+same band list, prior and sampler settings; plus the process's memory helpers (handing freed
+memory back to the system, peak memory per fit).
 
 An NSS fit compiles the same functions for every galaxy: the prior-start batch, blackjax's init
 and step, the mass draws and theta. Only the photometry differs between galaxies with the same
-band list and prior, so here it is an argument (jax_model.PhotArgs) instead of a constant, and
+band list and prior, so here it is an argument (likelihood.PhotArgs) instead of a constant, and
 one Engine per process holds the compiled functions:
 
     eng, how = ENGINES.get(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch)
-    sampler = eng.sampler(phot_args(model))        # what nss_jax's loop drives
+    sampler = eng.sampler(phot_args(model))        # what run_fits's loop drives
     eng.mass_draws(x, seed, phot), eng.theta(x, m)  # mass_coord "marginal"
 
 What the engine is keyed on (EngineRegistry.get): the band list, the resolved prior's sha256,
@@ -20,12 +21,12 @@ MassMarginal read, i.e. everything but the photometry, plus the emulator's md5, 
 sigma, the likelihood settings and the A_V cap). A different fingerprint gets a new engine
 (compiled anew) and never the prior-draw cache. This catches a prior with zred = { fixed =
 "catalog" } (each galaxy its own z) and another catalogue's band list. One engine is kept per
-process (MAX_ENGINES): the old one, with its cache, is dropped and its memory returned before a
-new one is built, so a worker never holds more than a one-fit process (the job's memory budget
-was measured with those); the worker's claims prefer items of its current engine. Engine build
+process (MAX_ENGINES): the current one, with its cache, is dropped and its memory returned
+before a new one is built, so a worker never holds more than a one-fit process (the job's memory
+budget assumes that); the worker's claims prefer items of its current engine. Engine build
 asserts jax_threefry_partitionable (the fixed-shape log weights and key splits need it).
 
-Fixed shapes (S2): every compiled function sees one shape per engine, so no fit after the first
+Fixed shapes: every compiled function sees one shape per engine, so no fit after the first
 compiles again: the prior start's batches (already full batches), x_from_u of the live set and
 the kept discards (padded to one prior batch), the mass draws and theta (chunks of CHUNK rows,
 the last one padded; pad rows dropped), init and step (n_live points). The end of the run
@@ -33,18 +34,18 @@ the last one padded; pad rows dropped), init and step (n_live points). The end o
 padded to a few capacities (16384, 24576, 32768, 49152, ...: a process compiles each capacity its
 fits need once), the same numbers as blackjax's log_weights; the mass-draw keys likewise.
 
-Prior-draw reuse (S3): at a fixed seed the prior start's draws do not depend on the galaxy, nor
+Prior-draw reuse: at a fixed seed the prior start's draws do not depend on the galaxy, nor
 does their network output (flux per 1e10 Msun; logmass is not a network input). For mass_coord
 "marginal" the first galaxy's prior start stores the network output of every draw (B float64
 values per draw: 1e6 x 28 x 8 B = 224 MB for UDS) and later galaxies on the same engine, seed,
 number of draws and batch size regenerate x from the same keys and reuse it; the mass integral,
 which needs the photometry, is evaluated per galaxy. The cache is filled only by a prior start
-that completed; an engine holds at most one (a miss frees the old one before filling the new).
+that completed; an engine holds at most one (a miss frees the stored one before filling anew).
 No cache is stored for cdf runs, nor for a prior with zred = { fixed = "catalog" } (each galaxy
 its own engine: it could never be hit).
 
-The sampler is built in one place, nss_algorithm (here), for both this engine and nss_jax's
-run_nss_core.
+The sampler is built in one place, async_update.nss_algorithm, for both this engine and
+run_fits's run_nss_core.
 """
 import collections
 import gc
@@ -64,15 +65,14 @@ import jax
 import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
-import blackjax
 from blackjax.ns.utils import log1mexp
 
 sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jax_model import JaxLogLike, PhotArgs, phot_args          # noqa: E402,F401
-from malloc_tools import release_free_memory                     # noqa: E402
+from likelihood import JaxLogLike                                # noqa: E402
+from async_update import STRATEGIES, nss_algorithm               # noqa: E402
 
-CHUNK = 5000              # rows per mass-draw / theta call (as before; the last chunk is padded)
+CHUNK = 5000              # rows per mass-draw / theta call (the last chunk is padded)
 CAPACITY_MIN = 16384      # smallest padded size of the dead-point list for log_weights_fixed: one
                           # size for every fit with up to 16384 samples (n_live 1000: ~150
                           # iterations), then 24576, 32768, 49152, ... (each compiled once)
@@ -84,61 +84,6 @@ BACKEND_COMPILE_EVENT = "/jax/core/compile/backend_compile_duration"
 
 
 # ------------------------------------------------------------------ the sampler
-#: update strategies of nss_algorithm: "blackjax" = blackjax's own (update_with_mcmc_take_last,
-#: its slice chains in lockstep); "async" = lockstep_strategy.async_strategy, the same slice
-#: algorithm with the same random numbers, each chain moving on by itself (PRODUCTION_PLAN S5)
-STRATEGIES = ("blackjax", "async")
-
-
-def _blackjax_nss_default(name):
-    """A default of blackjax.nss's own signature (blackjax.ns.nss.as_top_level_api: max_steps
-    10, max_shrinkage 100 in 1.7.1), read so the async strategy's caps cannot drift from what
-    blackjax's kernel uses."""
-    import inspect
-    from blackjax.ns import nss as _bj_nss
-    return inspect.signature(_bj_nss.as_top_level_api).parameters[name].default
-
-
-def async_levels(num_delete):
-    """Batch widths of the async strategy: num_delete, then halves and quarters (100 -> (100, 50,
-    25)), dropping widths that are zero or not smaller than the one before."""
-    out = []
-    for w in (int(num_delete), int(num_delete) // 2, int(num_delete) // 4):
-        if w >= 1 and (not out or w < out[-1]):
-            out.append(w)
-    return tuple(out)
-
-
-def nss_algorithm(logprior_fn, loglikelihood_fn, num_inner_steps, num_delete,
-                  strategy="blackjax", recorder=None):
-    """The NSS algorithm of every fit (blackjax.nss). The one place it is built: nss_jax's
-    run_nss_core and the Engine below both call this.
-
-    strategy "blackjax" (default): blackjax.nss exactly as before. "async":
-    lockstep_strategy.async_strategy (levels async_levels(num_delete), blackjax.nss's own
-    caps on stepping out and shrinking) as blackjax.nss's update_strategy; the same new points
-    as blackjax, with fewer likelihood evaluations. recorder (async only): called once per
-    iteration with each chain's counts (lockstep_strategy's info: n_left, n_right, n_shrink,
-    accepted, insertion_rank, insertion_nsurv, passes, widths); blackjax has no recorder (its
-    counts are in the step's update_info)."""
-    if strategy not in STRATEGIES:
-        raise ValueError(f"unknown update strategy {strategy!r}; one of {STRATEGIES}")
-    if strategy == "blackjax":
-        if recorder is not None:
-            raise ValueError("a recorder needs strategy \"async\": blackjax's own strategy "
-                             "reports its counts in the step's update_info")
-        return blackjax.nss(logprior_fn=logprior_fn, loglikelihood_fn=loglikelihood_fn,
-                            num_inner_steps=num_inner_steps, num_delete=num_delete)
-    from lockstep_strategy import async_strategy
-    st = async_strategy(logprior_fn, loglikelihood_fn,
-                        max_expansions=_blackjax_nss_default("max_steps"),
-                        max_shrinkage=_blackjax_nss_default("max_shrinkage"),
-                        levels=async_levels(num_delete), recorder=recorder)
-    return blackjax.nss(logprior_fn=logprior_fn, loglikelihood_fn=loglikelihood_fn,
-                        num_inner_steps=num_inner_steps, num_delete=num_delete,
-                        update_strategy=st)
-
-
 def cube_logprior(u):
     """The standard unit-cube prior (0 inside, -inf outside)."""
     return jnp.where(jnp.all((u >= 0.0) & (u <= 1.0)), 0.0, -jnp.inf)
@@ -152,7 +97,6 @@ class CompileCounter:
     def __init__(self):
         self.count = 0
         self.seconds = 0.0
-        self.names = collections.Counter()
         self._lock = threading.Lock()
         jax.monitoring.register_event_duration_secs_listener(self._on)
 
@@ -161,11 +105,10 @@ class CompileCounter:
             with self._lock:
                 self.count += 1
                 self.seconds += float(duration)
-                self.names[str(kw.get("fun_name", "?"))] += 1
 
     def snapshot(self):
         with self._lock:
-            return self.count, self.seconds, collections.Counter(self.names)
+            return self.count, self.seconds
 
 
 COMPILES = CompileCounter()
@@ -276,6 +219,8 @@ class FingerprintError(TypeError):
     pass
 
 
+# Feeds obj's content into the hash h, recursively: numbers and strings by repr, arrays by dtype,
+# shape and bytes, containers element by element, dataclasses and other objects by attributes.
 def _feed(h, obj, seen):
     t = type(obj)
     if obj is None or isinstance(obj, (bool, int, float, complex, str, bytes, np.generic)):
@@ -333,12 +278,7 @@ def _slots(t):
     return [k for k in out if k not in ("__dict__", "__weakref__")]
 
 
-def model_dust_cap_or_none(model, dust_cap=None):
-    from mass_marginal import model_dust_cap
-    return model_dust_cap(model, dust_cap)
-
-
-def prior_fingerprint(model, mass_coord, dust_cap=None, emu_dtype=None):
+def prior_fingerprint(model, mass_coord, dust_cap=None):
     """sha256 of everything about a built FitModel that the compiled functions read, except the
     photometry: every attribute of the model (tables of the z, mass, metallicity and SFH priors,
     bounds, fixed values, free list, NSS prior overrides, nzsfh and likelihood settings, band
@@ -351,8 +291,9 @@ def prior_fingerprint(model, mass_coord, dust_cap=None, emu_dtype=None):
     _feed(h, {"emu_md5": emu.md5, "emu_bands": list(emu.bands),
               "emu_parameters": list(emu.parameters), "emu_limits": np.asarray(emu.limits),
               "emu_np_dtype": np.dtype(emu.dtype).str}, seen)
-    _feed(h, {"dust_cap": model_dust_cap_or_none(model, dust_cap), "mass_coord": mass_coord,
-              "emu_dtype": emu_dtype or os.environ.get("NSS_EMU_DTYPE") or "float64"}, seen)
+    from mass_integrated_likelihood import model_dust_cap
+    _feed(h, {"dust_cap": model_dust_cap(model, dust_cap), "mass_coord": mass_coord,
+              "emu_dtype": os.environ.get("NSS_EMU_DTYPE") or "float64"}, seen)
     return h.hexdigest()
 
 
@@ -374,14 +315,14 @@ def z_per_galaxy(model):
     return src is not None and getattr(src, "z_kind", None) == "catalog"
 
 
-def engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch, emu_dtype=None,
-               strategy="blackjax"):
+def engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
+               strategy="async"):
     """What an engine is looked up by (the fingerprint must match too). The update strategy is
     the last element (key[10]), so an engine is never reused across strategies."""
     return (tuple(model.bands), getattr(model, "nss_prior_sha256", None), model.emu.md5,
             mass_coord, "tabulated" if hasattr(model.mprior, "cum_table") else "exact",
             int(n_live), int(num_delete), int(num_inner_steps), int(prior_batch),
-            emu_dtype or os.environ.get("NSS_EMU_DTYPE") or "float64",
+            os.environ.get("NSS_EMU_DTYPE") or "float64",
             str(strategy))
 
 
@@ -390,13 +331,12 @@ class Engine:
     """The compiled functions of one (band list, prior, settings), each taking PhotArgs."""
 
     def __init__(self, model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
-                 dust_cap=None, key=None, fingerprint=None, strategy="blackjax"):
+                 dust_cap=None, key=None, fingerprint=None, strategy="async"):
         check_threefry_partitionable()
         if strategy not in STRATEGIES:
             raise ValueError(f"unknown update strategy {strategy!r}; one of {STRATEGIES}")
         self.strategy = strategy
         t0 = time.time()
-        c0 = COMPILES.snapshot()
         self.key, self.fingerprint = key, fingerprint
         self.cache_ok = not z_per_galaxy(model)   # no prior-draw cache for a per-galaxy z
         self.mass_coord = mass_coord
@@ -404,7 +344,7 @@ class Engine:
         self.num_inner_steps, self.prior_batch = int(num_inner_steps), int(prior_batch)
         self.n_bands = len(model.bands)
         if mass_coord == "marginal":
-            from mass_marginal import MassMarginal
+            from mass_integrated_likelihood import MassMarginal
             self.mm = MassMarginal(model, dust_cap=dust_cap)
             self.ll = self.mm.ll
             self.d, self.d_u = self.mm.n_dim, model.n_dim
@@ -422,10 +362,9 @@ class Engine:
         self._c = {}                       # name -> compiled function
         self.compile_s = 0.0               # every compile of this engine (once per process)
         self.build_s = time.time() - t0    # MassMarginal / JaxLogLike construction (tables)
-        self.build_compiles = COMPILES.snapshot()[0] - c0[0]
         self.n_fits = 0
         self._fcache = None                # (cache key, [f per batch]) for the prior start:
-                                           # at most one (a miss frees the old one first)
+                                           # at most one (a miss frees the stored one first)
 
     # -- compiling -----------------------------------------------------------------------
     def _compiled(self, name, make, *args):
@@ -493,9 +432,9 @@ class Engine:
         mm = self.mm
         n_batches = -(-int(n_total) // self.prior_batch)
         ck = (tuple(int(v) for v in np.asarray(k0).ravel()), int(n_total), self.prior_batch)
-        # one function of u per path, as the code before the cache compiled (x, the network and
-        # the mass integral fused): "full" -> (log L, network output f) for a miss or no cache,
-        # "cached" -> log L from f of the cache (no network)
+        # one compiled function of u per path, with x, the network and the mass integral fused:
+        # "full" -> (log L, network output f) for a miss or no cache, "cached" -> log L from the
+        # cache's f (no network)
         def full(u, ph):
             x = mm._x_from_u(u)[0]
             f = mm.features(x)
@@ -525,7 +464,7 @@ class Engine:
             return (lambda b, u: ll_cached(u, fs[b], phot)), compile_s, info
         if not self.cache_ok:
             return (lambda b, u: ll_full(u, phot)[0]), compile_s, info
-        self.free_cache()                  # one cache: the old one goes before a new one fills
+        self.free_cache()                  # one cache: the stored one goes before a new one fills
         new = []
 
         def ev(b, u):
@@ -541,7 +480,7 @@ class Engine:
         return ev, compile_s, info
 
     def free_cache(self):
-        """Drop the prior-draw cache and return its memory (malloc_tools.release_free_memory)."""
+        """Drop the prior-draw cache and return its memory (release_free_memory)."""
         if self._fcache is not None:
             self._fcache = None
             gc.collect()
@@ -553,7 +492,7 @@ class Engine:
         return sum(int(np.prod(f.shape)) * f.dtype.itemsize for f in self._fcache[1]) / 2 ** 20
 
     def mass_draws(self, x, seed, phot):
-        """One logmass draw per row of x (MassMarginal.sample_logmass), keys as before:
+        """One logmass draw per row of x (MassMarginal.sample_logmass), with keys
         split(fold_in(PRNGKey(seed), 7), N); chunks of CHUNK rows, the last one padded."""
         mm = self.mm
         x = np.asarray(x, np.float64)
@@ -589,10 +528,9 @@ class Engine:
         return EngineSampler(self, phot)
 
 
-def _chunk(n, target=None):
+def _chunk(n):
     """The largest divisor of n that is <= PRIOR_CHUNK (lax.map's batch_size)."""
-    target = PRIOR_CHUNK if target is None else target
-    return max(c for c in range(1, min(n, target) + 1) if n % c == 0)
+    return max(c for c in range(1, min(n, PRIOR_CHUNK) + 1) if n % c == 0)
 
 
 def _pad_rows(a, n=CHUNK):
@@ -604,7 +542,7 @@ def _pad_rows(a, n=CHUNK):
 
 
 class EngineSampler:
-    """What nss_jax's loop drives, for one galaxy (phot) on an engine."""
+    """What run_fits's loop drives, for one galaxy (phot) on an engine."""
 
     def __init__(self, engine, phot):
         self.e, self.phot = engine, phot
@@ -642,8 +580,11 @@ class EngineRegistry:
         self._d = collections.OrderedDict()
         self.n_built = 0
 
+    def __len__(self):
+        return len(self._d)
+
     def get(self, model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
-            dust_cap=None, strategy="blackjax"):
+            dust_cap=None, strategy="async"):
         """-> (engine, how): how is "reused", "new" or "new (prior fingerprint differs ...)".
         strategy: nss_algorithm's update strategy (part of the key: never reused across)."""
         if strategy not in STRATEGIES:             # before any engine is dropped
@@ -658,7 +599,7 @@ class EngineRegistry:
         how = "new"
         if any(kk[0] == key for kk in self._d):
             how = "new (same key, prior fingerprint differs from the cached engine's)"
-        while len(self._d) >= self.max_engines:    # drop the old engine (and its cache) first
+        while len(self._d) >= self.max_engines:    # drop the oldest engine (and its cache) first
             self._drop_oldest()
         eng = Engine(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
                      dust_cap=dust_cap, key=key, fingerprint=fp, strategy=strategy)
@@ -674,19 +615,12 @@ class EngineRegistry:
         gc.collect()
         release_free_memory()
 
-    def __len__(self):
-        return len(self._d)
-
-    def clear(self):
-        while self._d:
-            self._drop_oldest()
-
 
 ENGINES = EngineRegistry()
 
 
 class EmulatorCache:
-    """Loaded PhotEmulators by band list (at most max_n), for nss_efsps.build(emu=...)."""
+    """Loaded PhotEmulators by band list (at most max_n), for build_model.build(emu=...)."""
 
     def __init__(self, max_n=MAX_ENGINES):
         self.max_n = max_n
@@ -710,7 +644,71 @@ class EmulatorCache:
 EMULATORS = EmulatorCache()
 
 
-# ------------------------------------------------------------------ peak memory per fit
+# ------------------------------------------------------------------ memory
+# Handing freed memory back to the system during a fit (glibc only). These calls change how
+# memory is allocated, never what is computed. The data a fit holds is 0.15-0.6 GB, but the XLA
+# compiles use ~0.85 GB for ~30 s, and glibc keeps that memory after it is freed; the large
+# arrays at the end of the run (log weights, mass draws, theta) then grow the heap further.
+#   release_free_memory()     malloc_trim(0): returns the free pages inside the heap
+#   mmap_large_allocations()  from then on, allocations >= 1 MiB get their own mmap, returned
+#                             when freed. Used only after the sampling loop: set for the whole
+#                             fit (the variable MALLOC_MMAP_THRESHOLD_) it slows fits by ~5%.
+#   default_allocations()     undoes it before the next fit of a worker: the threshold goes to
+#                             glibc's dynamic maximum (32 MiB on 64-bit), the value glibc's own
+#                             dynamic threshold grows towards (glibc cannot be put back into its
+#                             dynamic mode).
+# Off on systems without glibc (macOS) and when the environment sets NSS_MALLOC_TUNING=0.
+M_MMAP_THRESHOLD = -3                       # glibc mallopt parameter number
+GLIBC_MMAP_THRESHOLD_MAX = 32 * 1024 * 1024  # DEFAULT_MMAP_THRESHOLD_MAX on 64-bit systems
+
+
+def _load_libc():
+    if not sys.platform.startswith("linux") or os.environ.get("NSS_MALLOC_TUNING", "1") == "0":
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim, libc.mallopt          # noqa: B018 (both must exist)
+    except (OSError, AttributeError):
+        return None
+    return libc
+
+
+_libc = _load_libc()
+MALLOC_TUNING = _libc is not None
+_mmap_rule_on = False
+
+
+def release_free_memory():
+    """Return the heap's free pages to the system (malloc_trim(0)); no-op when off."""
+    if _libc is not None:
+        _libc.malloc_trim(0)
+
+
+def mmap_large_allocations(threshold=1 << 20):
+    """Serve allocations >= threshold bytes by mmap from now on; no-op when off."""
+    global _mmap_rule_on
+    if _libc is not None:
+        _libc.mallopt(M_MMAP_THRESHOLD, int(threshold))
+        _mmap_rule_on = True
+
+
+def default_allocations():
+    """Before another fit in the same process: allocations below 32 MiB from the heap again;
+    no-op when off or when mmap_large_allocations was not called."""
+    global _mmap_rule_on
+    if _libc is not None and _mmap_rule_on:
+        _libc.mallopt(M_MMAP_THRESHOLD, GLIBC_MMAP_THRESHOLD_MAX)
+        _mmap_rule_on = False
+
+
+def peak_rss_mb():
+    """Peak resident set size of this process in MB (ru_maxrss is bytes on macOS, kB on
+    Linux). On macOS RSS overstates memory in use (freed pages stay counted)."""
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r / 2 ** 20 if sys.platform == "darwin" else r / 2 ** 10
+
+
 class PeakMemory:
     """Peak memory of this process during one fit. Linux: VmHWM (peak resident set), reset at
     start() by writing 5 to /proc/self/clear_refs. macOS: phys_footprint (never RSS, which keeps

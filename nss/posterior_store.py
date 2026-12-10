@@ -1,6 +1,6 @@
 """The stored posterior of one fit, `<id>_<tag>_draws.npz`, and the one reader for it.
 
-What is stored (format "weighted_store_v1", written by nss_jax.py --save-draws N)
+What is stored (format "weighted_store_v1", written by run_fits.py --save-draws N)
 ---------------------------------------------------------------------------------
 A fit ends with tens of thousands of weighted samples (nested-sampling dead points, the kept
 prior-start draws and the stand-ins for the dropped ones). The store keeps N of them, picked
@@ -28,11 +28,11 @@ ALWAYS through this module: the rows are NOT equal-weight draws.
     d.solutions()                                 # redshift solutions with their weights
     d.pz(edges)                                   # p(z) on a grid
     d.mean("logmass"), d.std("logmass"), d.ess()  # weighted mean / sd, Kish effective size
-    x = d.equal_weight_draws(4000)                # plain equal-weight draws, for any old code
+    x = d.equal_weight_draws(4000)                # plain equal-weight draws, for unweighted code
 
-Files written before the store (4,000 equal-weight float32 draws, keys draws, names, logZ,
-logZ_err) are read by the same reader with equal weights; for them equal_weight_draws() with no
-n returns the stored rows exactly, so old numbers reproduce bit for bit.
+Equal-weight draws files (OLD_FORMAT: 4,000 float32 draws, keys draws, names, logZ, logZ_err)
+are read by the same reader with equal weights; for them equal_weight_draws() with no n returns
+the stored rows exactly, so numbers computed from them do not change.
 
 The fitter writes this file; this module needs only numpy (no JAX, no efsps), so studies,
 products and status tools all read it the same way.
@@ -44,13 +44,13 @@ import os
 import numpy as np
 
 FORMAT = "weighted_store_v1"
-OLD_FORMAT = "equal_weight_v0"          # the 4,000 equal-weight draws written before the store
+OLD_FORMAT = "equal_weight_v0"          # files of 4,000 equal-weight draws, without weights
 #: 16-bit quantisation: q in 0..QMAX
 QMAX = 65535
 #: the store's random numbers: numpy Generator seeded from (fit seed, this offset), a stream of
 #: its own (no JAX key, no other generator of the fit is touched)
 SEED_OFFSET = 20261209
-#: SOL_* : the redshift-solution finder's constants (the Z1 benchmark's, seed_noise.py)
+#: SOL_* : the redshift-solution finder's constants (those of studies/seed_noise.py)
 SOL_BIN, SOL_SEP, SOL_DIP, SOL_WMIN = 0.02, math.log10(1 + 0.15), 0.5, 0.02
 
 
@@ -214,9 +214,9 @@ class PosteriorDraws:
     """A fit's stored posterior: rows of parameter values with weights. Every method is
     weight-aware; equal_weight_draws() gives plain draws.
 
-    format: FORMAT or OLD_FORMAT; names (list); values (N, d) (an old file's stored array as it
-    is, float32); weights (N,) normalised; logl (N,) or None (old files); logZ, logZ_err; beta,
-    n_source, seed (None for old files); nbytes (file size, if read from a file)."""
+    format: FORMAT or OLD_FORMAT; names (list); values (N, d) (an OLD_FORMAT file's stored array
+    as it is, float32); weights (N,) normalised; logl (N,) or None (OLD_FORMAT); logZ, logZ_err;
+    beta, n_source, seed (None for OLD_FORMAT); nbytes (file size, if read from a file)."""
 
     def __init__(self, names, values, weights=None, logl=None, fmt=FORMAT, logZ=np.nan,
                  logZ_err=np.nan, beta=None, n_source=None, seed=None, nbytes=None):
@@ -301,7 +301,7 @@ class PosteriorDraws:
 
     def solutions(self, name="zred"):
         """(n_sol, [(z_median, weight), ...] sorted by weight, largest first): the redshift
-        solutions. The Z1 benchmark's finder (seed_noise.solutions) with each row counted by its
+        solutions. The finder of studies/seed_noise.solutions with each row counted by its
         weight: histogram of log10(1 + z) in 0.02-dex bins, 1-2-1 smoothed; neighbouring peaks
         stay apart only if >= log10(1.15) apart and the smoothed histogram between them dips to
         <= half the lower peak; a solution's weight is the weight between its valleys, its z
@@ -311,7 +311,7 @@ class PosteriorDraws:
 
     # -- plain draws -----------------------------------------------------------------------
     def equal_weight_draws(self, n=None, seed=0):
-        """(n, d) equal-weight draws. With equal weights (an old file) and n None (or n equal
+        """(n, d) equal-weight draws. With equal weights (an OLD_FORMAT file) and n None (or n equal
         to the number of rows) the stored rows themselves, unchanged; otherwise n draws by
         systematic resampling (random order), numpy Generator from `seed`. n None: as many as
         rows."""
@@ -396,7 +396,7 @@ def _scalar(v, kind=float):
 def load_draws(src):
     """A fit's stored posterior -> PosteriorDraws. src: a path, bytes (e.g. a shard member), an
     open binary file, an np.load result, a dict of arrays, or a PosteriorDraws (returned as it
-    is). Reads the store (format weighted_store_v1) and the older 4,000 equal-weight draws."""
+    is). Reads the store (FORMAT) and OLD_FORMAT files of equal-weight draws."""
     if isinstance(src, PosteriorDraws):
         return src
     nbytes = None

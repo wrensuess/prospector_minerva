@@ -1,6 +1,6 @@
-"""Tests of compile-once (fit_engine.py, the photometry as an argument, nss_jax.py --worker).
+"""Tests of compile-once (fit_engine.py, the photometry as an argument, run_fits.py --worker).
 
- a. the likelihoods with the photometry as an argument (jax_model.PhotArgs) equal the code before
+ a. the likelihoods with the photometry as an argument (likelihood.PhotArgs) equal the code before
     it (the pre-PhotArgs arithmetic, kept verbatim below as old_*) and the numpy reference
     (efsps FitModel.loglike), on prior draws of galaxies across z with different band sets:
     JaxLogLike (log L) and MassMarginal (log g, log L', the per-mass log L, the mass draws);
@@ -51,13 +51,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 import fit_engine as FE                                              # noqa: E402
+from async_update import nss_algorithm                               # noqa: E402
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, REF_LOGMASS   # noqa: E402
-from jax_model import JaxLogLike, phot_args                          # noqa: E402
-from mass_marginal import MassMarginal                               # noqa: E402
-from nss_efsps import build                                          # noqa: E402
-from photometry import read_photometry                               # noqa: E402
-from tabulated_mass_prior import use_tabulated_mass_prior            # noqa: E402
-from test_jax_prior import loglike_safe                              # noqa: E402
+from likelihood import JaxLogLike, phot_args                          # noqa: E402
+from mass_integrated_likelihood import MassMarginal                               # noqa: E402
+from build_model import build                                          # noqa: E402
+from read_photometry import read_photometry                               # noqa: E402
+from priors_nss import use_tabulated_mass_prior            # noqa: E402
+from test_jax_prior_transform import loglike_safe                              # noqa: E402
 
 PY = sys.executable
 #: (catalogue, id, what): z_spec 0.14, 6.1, 8.5, 2.1, 4.0, 0.12; 58858 has mu = 1.58
@@ -97,7 +98,7 @@ def load(cat, gid, priors=None):
 
 
 # ------------------------------------------------------------------ the code before PhotArgs
-# Verbatim from commit 20b31e2 (jax_model.py JaxLogLike.loglike_theta / __call__, mass_marginal.py
+# Verbatim from commit 20b31e2 (likelihood.py JaxLogLike.loglike_theta / __call__, mass_integrated_likelihood.py
 # MassMarginal._fine / logprior_and_loglike / sample_logmass), with self -> ll / mm. They read the
 # model's own photometry from the attributes the classes still keep (_valid, _sigma_mag, _fv,
 # _var_obs, mu, _logl0, _A_c).
@@ -272,7 +273,7 @@ def test_ab(n):
 # ------------------------------------------------------------------ c
 def test_c(n_total=100_000):
     print(f"c. prior start with and without the prior-draw cache, {n_total} draws")
-    from nss_jax import prior_start
+    from run_fits import prior_start
     gals = [("minerva_uds_benchmark.fits", "1212906"), ("minerva_uds_benchmark.fits", "1197855")]
     models = [load(c, g)[1] for c, g in gals]
     k0 = jax.random.split(jax.random.PRNGKey(0))[1]
@@ -332,7 +333,7 @@ def test_c(n_total=100_000):
 # ------------------------------------------------------------------ d
 def test_d(out):
     print("d. prior fingerprint and engine reuse")
-    from nss_jax import prior_start
+    from run_fits import prior_start
     reg = FE.EngineRegistry(max_engines=8)
     kw = dict(n_live=200, num_delete=20, num_inner_steps=32, prior_batch=20000)
     a = load("minerva_uds_benchmark.fits", "1212906")[1]
@@ -430,7 +431,7 @@ def test_g():
 
     for name, f, n_it in (("Gaussian", gauss, 60), ("-inf on half the prior", half_inf, 40),
                           ("NaN on 2% of the prior", some_nan, 20)):
-        algo = FE.nss_algorithm(FE.cube_logprior, f, 8, 10)
+        algo = nss_algorithm(FE.cube_logprior, f, 8, 10)
         key = jax.random.PRNGKey(3)
         state = jax.jit(algo.init)(jax.random.uniform(key, (100, d), dtype=jnp.float64))
         step = jax.jit(algo.step)
@@ -505,7 +506,7 @@ def test_ef(out):
     # claim order: 1197855 (first by name), then the items of its engine (catalogue and prior):
     # 1212906, 999999999; then by name: the missing catalogue, 1215494; 999999998 is left
     other = put(q, "minerva_uds_specz1k.fits", "999999998", "production", 0, res)
-    cmd = [PY, "-u", "nss_jax.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id", "w1",
+    cmd = [PY, "-u", "run_fits.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id", "w1",
            "--max-fits", "5", "--spec-queue", qs, "--save-draws", "400"] + SHORT
     rc, wall, txt = run(cmd, os.path.join(root, "w1.log"))
     lines = [ln for ln in txt.splitlines() if ln.startswith("[worker w1] ") and " rc " in ln]
@@ -554,16 +555,16 @@ def test_ef(out):
           f"{[(j['status'], round(j['peak_memory_mb'])) for j in js]}; {js[0].get('peak_memory_how')}")
 
     # --latest-start in the past: skip, no rc, exit 0
-    rc2, _, txt2 = run([PY, "-u", "nss_jax.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id",
+    rc2, _, txt2 = run([PY, "-u", "run_fits.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id",
                         "w2", "--latest-start", str(time.time() - 10)] + SHORT, os.path.join(root, "w2.log"))
     check("f past --latest-start: PD/STEM.skip, no rc, queue emptied, exit 0",
           rc2 == 0 and os.path.exists(os.path.join(pd, f"{other}.skip"))
           and not os.path.exists(os.path.join(pd, f"{other}.rc"))
           and not [n for n in os.listdir(q) if not n.startswith(".")], f"exit {rc2}")
-    rc3, _, _ = run([PY, "-u", "nss_jax.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id",
+    rc3, _, _ = run([PY, "-u", "run_fits.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id",
                      "w3"], os.path.join(root, "w3.log"))
     check("f empty queue: exit 0 at once", rc3 == 0, f"exit {rc3}")
-    rc4, _, t4 = run([PY, "nss_jax.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id", "w4",
+    rc4, _, t4 = run([PY, "run_fits.py", "--worker", "--queue", q, "--pass-dir", pd, "--worker-id", "w4",
                       "--id", "1"], os.path.join(root, "w4.log"))
     check("f --id with --worker refused", rc4 == 2 and "must not be given" in t4, f"exit {rc4}")
 
@@ -571,7 +572,7 @@ def test_ef(out):
     cli = os.path.join(root, "cli")
     s1 = fits[1]                      # the 2nd galaxy fitted: reused engine and prior-draw cache
     cat1 = "minerva_uds_specz1k.fits" if s1.startswith("1215494") else "minerva_uds_benchmark.fits"
-    rc5, _, _ = run([PY, "nss_jax.py", "--catalog", os.path.join(CATS, cat1), "--id", s1.split("_")[0],
+    rc5, _, _ = run([PY, "run_fits.py", "--catalog", os.path.join(CATS, cat1), "--id", s1.split("_")[0],
                      "--tag", "production_seed0", "--seed", "0", "--priors", "priors/production.toml",
                      "--out", cli, "--save-draws", "400"] + SHORT, os.path.join(root, "cli.log"))
     fw = sorted(n for n in os.listdir(res) if n.startswith(s1) and not n.endswith(".log"))
@@ -598,7 +599,7 @@ def test_h(out):
     import contextlib
     import io
     import threading
-    import nss_jax as NJ
+    import run_fits as NJ
     base = os.path.join(out, "h")
     shutil.rmtree(base, ignore_errors=True)
     os.makedirs(base)
