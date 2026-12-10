@@ -72,6 +72,7 @@ from jax_model import JaxLogLike, phot_args                     # noqa: F401 (Ja
 from tabulated_mass_prior import use_tabulated_mass_prior
 from provenance import provenance, write_json_atomic
 import malloc_tools
+import posterior_store
 import fit_engine
 from fit_engine import (ENGINES, EMULATORS, COMPILES, nss_algorithm, cube_logprior,
                         log_weights_fixed, finalise_np, logsumexp_np, PeakMemory)
@@ -586,8 +587,17 @@ def build_parser():
                    help="don't write <id>_<tag>.npz (all weighted samples, ~14 MB); use with "
                         "--save-draws for large test runs where only the draws are copied back")
     p.add_argument("--save-draws", type=int, default=0,
-                   help="also write <id>_<tag>_draws.npz: this many equal-weight posterior draws "
-                        "of theta (float32), for small transfers from Blanca (0 = off)")
+                   help="also write <id>_<tag>_draws.npz, the stored posterior (posterior_store.py): "
+                        "this many of the fit's weighted samples, kept without repeats with "
+                        "chance proportional to weight^--draws-beta, each with its weight; read "
+                        "it with posterior_store.load_draws (0 = off)")
+    # 0.7 with --save-draws 2000 in the job scripts: chosen by Wren on 2026-12-09 from the P1 test
+    # (58 re-weightings production <-> top-hat on 29 galaxies): a median solution-share error of 1
+    # point from thinning, as today's 4,000 draws, at 118 kB a fit (380 kB before)
+    p.add_argument("--draws-beta", type=float, default=0.7,
+                   help="--save-draws: keep each sample with chance proportional to its weight to "
+                        "this power (1: in proportion to the posterior; < 1 keeps low-weight "
+                        "tails more often, for re-weighting to other priors). Default 0.7")
     p.add_argument("--no-postprocess", action="store_true",
                    help="don't write <id>_<tag>_post.h5 (postprocess_nss.py: percentiles, SFH, "
                         "stellar mass, SFRs, model photometry, 1000 draws with their likelihood)")
@@ -771,14 +781,22 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
 
     if not args.no_full_npz and theta is not None:       # theta None: "nonfinite", no weights
         save_full_npz()
+    draws_info = None
     if args.save_draws > 0 and theta is not None:
+        # the stored posterior (posterior_store.py), from the same samples and weights, with its
+        # own random stream: nothing the fit writes otherwise depends on it
         t_draws = time.time()
-        w = res["w"] / res["w"].sum()
-        pick = np.random.default_rng(args.seed).choice(w.size, args.save_draws, p=w)
-        np.savez_compressed(stem + "_draws.npz", draws=theta[pick].astype(np.float32),
-                            names=np.array(model.free), logZ=summary["logZ"],
-                            logZ_err=summary["logZ_err"])
-        print(f"[{phot.id}] draws written in {time.time() - t_draws:.2f} s", flush=True)
+        log_cols = [n for n in model.free if n in cfg.params and cfg.params[n].status == "free"
+                    and cfg.params[n].prior in fit_config.LOG_KINDS]
+        store = posterior_store.build_store(theta, res["w"], res["logl"], model.free,
+                                            args.save_draws, args.draws_beta, args.seed,
+                                            log_columns=log_cols)
+        nbytes = posterior_store.write_store(stem + "_draws.npz", store, logZ=summary["logZ"],
+                                             logZ_err=summary["logZ_err"])
+        draws_info = posterior_store.describe(store, nbytes)
+        print(f"[{phot.id}] stored posterior written in {time.time() - t_draws:.2f} s: "
+              f"{draws_info['n']} of {draws_info['n_source']} samples, beta {args.draws_beta:g}, "
+              f"own ESS {draws_info['ess_own']:.0f}, {nbytes / 1e3:.0f} kB", flush=True)
     # postprocessing BEFORE the json: job scripts take the json as "this fit is finished".
     # Only for status ok: a timed-out, capped or non-finite posterior is incomplete.
     if not args.no_postprocess and status != "ok":
@@ -802,6 +820,8 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
                 # keep the posterior, so postprocess_nss.py can be rerun on it standalone
                 save_full_npz()
                 summary["postprocess"]["full_npz_saved_for_rerun"] = True
+    if draws_info is not None:            # after postprocessing: _post.h5's copy of the summary
+        summary["draws"] = draws_info     # stays as before the store
     c_fit1 = COMPILES.snapshot()          # every XLA compile of this fit, build to here
     summary["engine"]["xla_compiles_this_fit"] = c_fit1[0] - c_fit0[0]
     summary["engine"]["xla_compile_s_this_fit"] = c_fit1[1] - c_fit0[1]

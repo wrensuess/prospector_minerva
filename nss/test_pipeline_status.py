@@ -485,6 +485,7 @@ import threading                                                   # noqa: E402
 import time                                                        # noqa: E402
 
 import shards as SH                                                # noqa: E402
+import posterior_store                                             # noqa: E402
 
 sh_root = tempfile.mkdtemp()
 
@@ -496,7 +497,8 @@ def fit_files(d, i, spectra=True, prior="mass"):
     make_json(st, status="ok")
     make_post(st, spectra=spectra)
     open(st + ".log", "w").write(f"log of {i}\n")
-    np.savez(st + "_draws.npz", draws=np.ones((10, 3), np.float32))
+    posterior_store.write_store(st + "_draws.npz", posterior_store.build_store(   # nss_jax.py's format
+        np.arange(30.0).reshape(10, 3), np.ones(10), np.zeros(10), ["a", "b", "c"], 10))
     return st
 
 
@@ -532,6 +534,9 @@ idx, st = SH.append(tarp, idxp, [fit_entry(stems[2])], extras=[("spectra_logs/j_
 back = all(SH.read_member(tarp, idx["fits"][os.path.basename(x)]["m"][suf]) == open(x + suf, "rb").read()
            for x in stems[:3] for suf in (".json", "_post.h5", ".log", "_draws.npz"))
 check("10a two appends: every member reads back byte for byte with its crc32", back and idx["appends"] == 2)
+check("10a' the stored posterior (_draws.npz) read in place from the shard gives its values back (16-bit)",
+      np.allclose(posterior_store.load_draws(SH.read_member(tarp, idx["fits"][os.path.basename(stems[0])]["m"]["_draws.npz"]))
+                  .equal_weight_draws(), np.arange(30.0).reshape(10, 3), rtol=0, atol=27 / 65535))
 check("10b tar length = committed length + tar's end marker; timings reported",
       os.path.getsize(tarp) == idx["length"] + 1024 and all(k in st for k in ("write_s", "fsync_s", "index_s")))
 with tarfile.open(tarp) as tf:

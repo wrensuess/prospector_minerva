@@ -16,7 +16,9 @@ import numpy as np
 
 N = 2000
 for d in sys.argv[1:]:
-    files = sorted(glob.glob(os.path.join(d, "*_seed*.npz")),
+    # the full sample files only (not the fits' stored posteriors, <stem>_draws.npz, or counts)
+    files = sorted((f for f in glob.glob(os.path.join(d, "*_seed*.npz"))
+                    if re.search(r"_seed\d+\.npz$", f)),
                    key=lambda f: int(re.search(r"_seed(\d+)\.npz$", f).group(1)))
     if not files:
         print(f"{d}: no fits, skipped")

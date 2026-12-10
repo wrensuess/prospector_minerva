@@ -51,6 +51,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze_rhat import rhat_rank
+import posterior_store                                         # noqa: E402
 
 
 def find_solutions(z, min_peak=0.05, depth=0.2):
@@ -93,9 +94,9 @@ def load(d, tag, ids=None):
         stem = f[:-5]
         rec = dict(json=s)
         if os.path.exists(stem + "_draws.npz"):
-            z = np.load(stem + "_draws.npz")
-            rec["draws"] = z["draws"].astype(float)
-            rec["names"] = [str(n) for n in z["names"]]
+            z = posterior_store.load_draws(stem + "_draws.npz")   # older files: rows as stored
+            rec["draws"] = z.equal_weight_draws().astype(float)
+            rec["names"] = z.names
         if os.path.exists(stem + "_counts.npz"):
             rec["counts"] = dict(np.load(stem + "_counts.npz", allow_pickle=True))
         out[m.group(1)][int(m.group(2))] = rec

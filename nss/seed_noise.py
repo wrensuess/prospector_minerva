@@ -14,7 +14,9 @@ Definitions
 Inputs per fit: the fit JSON (logZ, logZ_err, prior_start.log10_weight_fraction_dropped_discards,
 prior_start.weight_fraction_unrepresented and dropped_represented_by where present, status,
 settings.seed, settings.n_live, catalog, provenance.cpu_model, and the cost keys COST_KEYS) and its _draws.npz
-(4000 equal-weight posterior draws; we use zred and logmass).
+(the stored posterior, read with posterior_store.load_draws: older fits' 4000 equal-weight draws
+exactly as stored, a weighted store as equal-weight draws resampled from it; we use zred and
+logmass).
 
   logZ, logZ_err  JSON logZ is the mean over 100 Monte Carlo draws of the nested-sampling volume
            shrinkage (incl. the Beta-distributed hand-over volume from the 1e6-draw prior start
@@ -76,13 +78,14 @@ Noise model: sigma_w(p) for the weight of a solution of share p, fitted from see
   z50, the preferred solution and outlier status.
 """
 import glob
-import io
 import json
 import math
 import os
 import re
 
 import numpy as np
+
+import posterior_store
 
 try:  # same folder (nss/)
     import photoz_metrics as pm
@@ -113,7 +116,10 @@ def _field_of(catalog):
 
 
 def fit_record(d, npz=None, stem=None):
-    """One fit as a plain dict from its parsed JSON `d` and (optional) loaded _draws.npz."""
+    """One fit as a plain dict from its parsed JSON `d` and (optional) _draws.npz: anything
+    posterior_store.load_draws reads (a path, bytes, a loaded npz or dict, a PosteriorDraws).
+    z / logm are equal-weight draws (PosteriorDraws.equal_weight_draws: an older file's rows as
+    stored)."""
     ps = d.get('prior_start') if isinstance(d.get('prior_start'), dict) else {}
     v = ps.get('log10_weight_fraction_dropped_discards')
     dropped = 0.0 if v is None else float(10 ** v)
@@ -141,11 +147,11 @@ def fit_record(d, npz=None, stem=None):
                cpu=(d.get('provenance') or {}).get('cpu_model') if isinstance(d.get('provenance'), dict) else None)
     rec.update({k: _num(d.get(k)) for k in COST_KEYS})
     if npz is not None:
-        names = [str(x) for x in npz['names']]
-        D = npz['draws']
-        rec['z'] = np.asarray(D[:, names.index('zred')], float)
-        if 'logmass' in names:
-            rec['logm'] = np.asarray(D[:, names.index('logmass')], float)
+        P = posterior_store.load_draws(npz)
+        D = P.equal_weight_draws()
+        rec['z'] = np.asarray(D[:, P.index('zred')], float)
+        if P.has('logmass'):
+            rec['logm'] = np.asarray(D[:, P.index('logmass')], float)
     return rec
 
 
@@ -172,7 +178,7 @@ def read_folder(folder, pattern='*_seed*.json', recursive=False, need_draws=True
             continue
         with open(f) as fh:
             d = json.load(fh)
-        out.append(fit_record(d, np.load(dn) if has else None, stem))
+        out.append(fit_record(d, dn if has else None, stem))
     return out
 
 
@@ -200,7 +206,7 @@ def read_shards(sdir, prior=None, ids=None, need_draws=True, verify=False):
                 d = json.loads(shards.read_member(tar, mm['.json'], verify=verify, fh=fh))
                 npz = None
                 if '_draws.npz' in mm:
-                    npz = np.load(io.BytesIO(shards.read_member(tar, mm['_draws.npz'], verify=verify, fh=fh)))
+                    npz = shards.read_member(tar, mm['_draws.npz'], verify=verify, fh=fh)
                 out.append(fit_record(d, npz, stem))
     return out
 
