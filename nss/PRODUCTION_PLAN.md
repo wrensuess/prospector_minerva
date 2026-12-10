@@ -2,19 +2,26 @@
 
 ## Where we are in the plan
 
-- **Current:** step 2 of §6, running at scale, is done except O9 (a). Built and committed
+- **Current:** step 2 of §6, running at scale, is done except O9 (a); of step 3 the prior
+  refits are done and the choice of prior is open. Built and committed
   (`20b31e2`); two Blanca runs of 2,000 fits passed; the restart test on queue workers passed
   on Blanca on 2026-12-08 (job 30189730, `62fffcb`). S2+S3, S5 and M5 are done and merged
   (2026-12-08, one merge commit, `a4b4b59`), ahead of their steps; S5 is in the fitter and its
   default (`b37064f`, D10).
-- **Next:** the analysis of the stage-2 and stage-3 refits of step 3, which Wren submitted on
-  Blanca on 2026-12-09 (the M5 thread); the weighted-sample store (P1; thread started
-  2026-12-09); then the rest of §6.
-- **Waiting on Wren:** S4's default; her look at M1's `show` output; sending the two notes to
-  Joel (J1), or confirming they were sent.
+- **Next:** Wren's choice of the production mass prior, after she talks to Joel; she leans
+  to Leja+20 made flat below 10⁹ (STATUS §3.5). Meanwhile the code of steps 4 and 5, which
+  waits on neither Joel nor the prior: P1 (running), the map of `nss/` and its first move
+  (O11), then in parallel threads O1, P2, the numerics loose ends (R7, M2, M3), the Blanca
+  facts (O9, S1, O3's copy) and readiness for the new emulator; the driver and the products
+  follow, before the emulator arrives if it is late (Wren, 2026-12-09).
+- **Waiting on Wren:** the mass prior; S4's default; her look at M1's `show` output.
 - **Waiting on others:** Joel's retrained emulator, needed at Gate A (D7), not by steps 2–5.
-- **New on 2026-12-09:** R9 and R11 are finished: seed noise goes into the products (STATUS
-  §3.2), and narrow solutions missed in some seeds get no fix for now (STATUS §3.4).
+  He confirmed the retrain on 2026-12-09; the date and whether the inputs change are open.
+- **New on 2026-12-09:** the stage-2 and stage-3 prior refits are done and analysed (STATUS
+  §2.4, §3.5), and their task lists are merged. The damping wing is in E-FSPS and comes with
+  the new emulator (Z4). A close-pair photo-z test for the faint end is started (Z5). R9 and
+  R11 are finished: seed noise goes into the products (STATUS §3.2), and narrow solutions
+  missed in some seeds get no fix for now (STATUS §3.4).
 - **New on 2026-12-08:** the thread on seed noise on two-solution galaxies (R9; STATUS §3.2);
   code organisation (D11, §4.7, O11).
 - **Measurements** are in `STATUS.md`; each task row names the STATUS section.
@@ -84,7 +91,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 |---|---|
 | Reliable | R1, R8, R9, R10, R11 (done), R2–R7 |
 | Fast | S1–S7 (S2, S3, S5 done) |
-| Photo-z | Z1 (two band sets done), Z1b (done), Z2–Z4, J1, M4, M5 (done) |
+| Photo-z | Z1 (two band sets done), Z1b (done), Z2–Z5, J1, M4, M5 (done) |
 | Products | P1–P6, O4 (done) |
 | Re-weighting | P1, P3 |
 | Easy to run | O0 (done), O1–O3, O5, O6, O9, O10 (done), O11, P5, P6 |
@@ -104,7 +111,7 @@ Counted 2026-11-16 on the catalogues in `/Volumes/DarkPhoenix/Surveys/MINERVA`:
 | D8 | 2026-12-07 | Wren | The prior file as built (§4.6) is confirmed; whether production adopts the top-hat or a free `afe` follows M4's report. The user guide states the AGN and dust prior options and why they are not flat. |
 | D9 | 2026-12-07 | Wren | A change meant not to alter the science must give meaningfully the same results; the limits are under the table, and a narrow miss goes to Wren, not straight to "fail". |
 | D10 | 2026-12-08 | Wren | S5's asynchronous slice chains become the fitter's sampler and then the production default, once wired in and tested inside queue workers on Blanca (S5). |
-| D11 | 2026-12-08 | Wren | `nss/` is to be well organised, and eventually an installable package (not soon). The structure is mapped out once the code is built (O11); until then additions follow the rules of §4.7. |
+| D11 | 2026-12-08, -12-09 | Wren | `nss/` is to be well organised, and eventually an installable package (not soon). The map of where things go is drawn now (2026-12-09; first it was to wait until the code was built); until the move, additions follow the rules of §4.7 (O11). |
 
 **D3, band sets.** BB = every HST band + JWST wide bands + F410M. MB = every other NIRCam medium
 band (F140M, F162M, F182M, F210M, F250M, F300M, F335M, F360M, F430M, F460M, F480M). MIRI = the
@@ -164,6 +171,9 @@ per-seed posteriors and SFHs agree by eye.
 | 2026-12-09 | Wren | Seed noise goes into the products, not into the fits: a weight error per redshift solution, a "preferred solution uncertain" flag, and the quoted log Z error × 1.5 (× 2.5 at S/N ≥ 50). No refit of bright two-solution galaxies now; three pooled seeds is the route if the bright fits give trouble (R9; STATUS §3.2). |
 | 2026-12-09 | Wren | Storage: bundles stay out of the home folder and are deleted once copied to Blanca; unneeded results are deleted from the Mac and Blanca when a run is done. |
 | 2026-12-09 | Wren | Testing is sized to the change: small changes (docs, paths, builders, analysis scripts) do not need fits re-run; fits only when a fit's result could change. |
+| 2026-12-09 | Wren | The damping wing comes with Joel's retrained emulator (it is in E-FSPS since 2026-12-08); no refits with our own per-band correction (Z4). |
+| 2026-12-09 | Wren | The close-pair test (Z5) is an overall validation, done when it can be (the pilot; production fits re-weighted by P1's tool). It does not hold up the choice of prior and gets no Blanca run of its own. |
+| 2026-12-09 | Wren | The driver and the catalogue products may be built before the new emulator arrives. |
 | 2026-12-09 | Wren | Narrow solutions missed in some seeds (R11): no fix for now, no sampler change and no larger prior start. If they turn up often, the option to try is a short optimisation after each fit from the best prior-start draws of each redshift group the fit dropped, with a refit when one beats the fit by about 2 nats (untested; STATUS §3.4). |
 
 Standing rules: one core per fit; robustness before speed; tests span redshift on real
@@ -207,13 +217,15 @@ fits re-run for a change that cannot alter a fit's result). Both in HANDOFF §7.
    `flat_below` and redshift `prior = "galaxy_counts"`; `--mass-prior {tabulated,exact}` stays
    as the numerical method. Syntax and every kind: `fit_config.py`'s docstring, README §4,
    HANDOFF §4.
-7. **Organise the code once it is built; keep it movable until then** (D11, O11). `nss/` mixes
-   the fitter (22 of its 78 Python files) with tests, studies, builders and data. The
-   structure is not fixed now: the driver and the products (O2, P1–P5) will change what
-   belongs together. The goal: tests, validation studies and builders in their own folders,
-   superseded code in `legacy/`, eventually an installable package as mophongo is; the fitter
-   may get subfolders. A move that edits the fitter's own code is a change under D9, so it
-   lands before Gate A or after production. Rules until O11:
+7. **Organise the code by role; keep it movable until the move** (D11, O11). `nss/` mixes
+   the fitter (22 of its 79 top-level Python files) with tests, studies, builders and data.
+   The goal: tests, validation studies and builders in their own folders, superseded code in
+   `legacy/`, private catalogue subsets out of the folder, eventually an installable package
+   as mophongo is. Two moves. The first takes everything but the fitter's own 22 files, so no
+   fit can change; it follows Wren's approval of the map, once the P1 branch is merged and
+   before new threads start. The second gives the fitter its own layout (a package); it
+   edits the fitter's code, a change under D9, so it lands before Gate A or after production.
+   Rules until the first move:
    - no file moves; a new file's row in HANDOFF §4 says what kind it is;
    - the fitter imports only the fitter, never a test, a study or a builder;
    - no absolute paths and no dependence on the working directory; a private location comes
@@ -254,9 +266,10 @@ unrepresented is 0 by construction and is recorded per fit, so no status value w
 | Z1 | Standing benchmark: every Z1b spec-z, tuning and confirmation halves, one frozen metrics script, fitted in all three band sets [M + Blanca] | see note Z1 | waiting (on O1's band-set switch, for BB only); two band sets done | STATUS §2.4 |
 | Z1b | Spec-z truth from DJA by segmentation map, one source per spectrum, photo-zs never used [M] | Wren's by-eye check of the change list (z ≥ 7 + random 50) | ✓ done (`c61fa3b`); open (Wren): full EGS F444W mosaic | STATUS §4 "Spec-z truth" |
 | Z2 | Per-outlier diagnosis by failure class: best χ² at the spec-z against the chosen z [M] | table per class: truth fits better / equal / worse | todo (step 3): only what is left after Z3/Z4 (z 5.5–7, F444W > 28) | STATUS §2.4 |
-| Z3 | Levers by re-weighting on the tuning half, confirmed by refit on the other half; first the stage-2 refits [L; numerics] | see note Z3 | doing (M5 thread); submitted on Blanca 2026-12-09 | STATUS §2.4, §3.5 |
-| Z4 | Levers that need refits: the Lyα damping wing (Joel retrains, or our per-band correction) and the retrained emulator [M + Blanca; numerics] | each tried on the benchmark; adopted only if it helps on the confirmation half without lowering z ≥ 9 recovery | doing: re-weighting done; refits todo (step 3); retrain at Gate A | STATUS §3.6 |
-| J1 | Requests to Joel: the retrain and the damping-wing / mass-prior note [S; numerics] | messages sent; new emulator md5 in the manifest; numerics tests pass on it | waiting (on Wren: confirm both were sent) | STATUS §3.6, §3.7 |
+| Z3 | Levers by re-weighting on the tuning half, confirmed by refit on the other half; first the stage-2 refits [L; numerics] | see note Z3 | doing: stages 2 and 3 refitted and analysed (2026-12-09); the choice of prior is Wren's, after Joel; zero points and error floor not refitted | STATUS §2.4, §3.5 |
+| Z4 | The retrained emulator, which carries the Lyα damping wing (in E-FSPS since 2026-12-08): the z ≥ 9 bias and the chosen prior measured again on it [M + Blanca; numerics] | at Gate B on the benchmark: the z ≥ 9 bias, and production against the chosen prior on the stage-2 set; the prior stays only if it still helps without lowering z ≥ 9 recovery | waiting (on Joel's emulator); the refits with our per-band correction are dropped (Wren, 2026-12-09) | STATUS §3.6, §3.7 |
+| Z5 | Close-pair photo-z test for the faint end, where there are no spec-zs (Quadri & Williams 2010): a basic version [M] | tool and its test committed; validated against spec-z truth on eazy and production Prospector; states the sky density of fits it needs; then run on the pilot and on re-weighted production fits | doing: thread started 2026-12-09; an overall validation, no Blanca run of its own (Wren) | STATUS §3.5 |
+| J1 | Requests to Joel: the retrain and the damping-wing / mass-prior note [S; numerics] | new emulator md5 in the manifest; numerics tests pass on it | doing: Joel confirmed the retrain to Wren (2026-12-09) and the damping wing is in E-FSPS; open with him: the date, whether the 29 inputs and 42 bands stay, his view of the flat low-mass prior | STATUS §3.6, §3.7 |
 
 **Note Z1.** The sample: every Z1b spec-z on a `use_phot = 1` source in UDS, COSMOS and EGS,
 including every one above z 7; possible blends and conflicting spectra flagged, not dropped;
@@ -271,22 +284,19 @@ points, a lower error floor; not yet tried: nebular and line priors, q_PAH tied 
 metallicity. Choose by outlier rate and σ_NMAD weighed at least equally, with no z or magnitude
 bin worse and z ≥ 9 recovery not reduced; any replacement of the mass function keeps the
 high-mass cut-off. Two rounds at most. Done when the chosen prior set is confirmed by refit on
-the confirmation half. **Stage 2:** the five priors Wren chose (§3) on 4,362 galaxies (4,163 from
-the tuning half; 199 confirmation-half galaxies for the vetoes only), 24,295 fits, ~1.4k–1.8k
-core-hours (estimate; from the M5 thread's report); Prospector-β by re-weighting, checked by the
-M5 thread. Wren approved the set on 2026-12-08, keeping the full tuning half rather than a set
-flat in redshift. With it, a random photometric sample with faint low-z galaxies (stage 3,
-1,611 galaxies, 8,375 fits, ~0.5k–0.6k core-hours, estimate; in the same submission as stage 2, Wren
-2026-12-08; both stages 32,670 fits, ~2.2k core-hours, ~2.5–4.5 days, estimate with queue workers
-and asynchronous chains; STATUS §3.5),
-before anything is adopted (M4).
+the confirmation half. **Stages 2 and 3 (done 2026-12-09):** the five priors Wren chose (§3)
+on 4,362 spec-z galaxies (4,163 of the tuning half for the ranking; 199 confirmation-half
+galaxies for the two vetoes only) and on 1,611 random catalogue galaxies without a spec-z;
+with the MIRI set 36,739 fits, 2.9k core-hours. Prospector-β by re-weighting. Results:
+STATUS §2.4.
 
 **Note J1.** Asked for: one mixture component drawn from the Prospector-β SFH prior; coverage
 kept to z 15; an emulator error term matching the new training; duste_gamma sampled up to 1;
 one cosmology for distances and ages (Planck18 preferred; training used WMAP9). To stay the
 same: the 29 parameters and ranges, the 42 bands, Chabrier IMF, w256, file layout. The second
 note (private `benchmark/v45/note_joel_dampingwing_flatM.md`): retrain with a damping-wing input
-or use our per-band correction; and his view of a flat log M prior for photo-z fits.
+or use our per-band correction (settled: the damping wing is in E-FSPS and comes with the
+retrain); and his view of a flat log M prior for photo-z fits (Wren talks to him).
 
 ### M. Model and priors: one prior file per run
 
@@ -295,8 +305,8 @@ or use our per-band correction; and his view of a flat log M prior for photo-z f
 | M1 | Prior file, loader, `show`, task lists by prior name, every rebuild from the stored prior [M] | `production.toml` matches `652a242` within D9 at z 0.1–11; older-settings files match theirs; every refusal tested; Wren has seen `show` for `production.toml` | waiting (on Wren: her look at `show`); built (`ddb1a2b`) | STATUS §4 "Priors spread over five places" |
 | M2 | Top-hat mass prior, flat in log M on [6, 12.5] (`tophat.toml`) [S; numerics if adopted] | JAX and numpy agree; mass integral matches brute force; draws flat at z 0.5, 3, 8, 12 | doing: built; brute-force test left (step 3) | STATUS §3.11 |
 | M3 | Fix or free any parameter from the file; first [α/Fe] (`afe_free.toml`) [S, + Blanca if adopted; numerics if adopted] | prior, likelihood, postprocessing and spectra tests pass with `afe` free; smoke fits across z; if adopted, 21 × 20 meets the criteria | doing: built; tests left (step 3) | — |
-| M4 | Science check before adopting M2 or M3: Z1 metrics by z bin, dwarf-trap count, refits, mass posteriors, faint low-z galaxies [S + Blanca] | report to Wren stating that with the A_V cap the effective log M prior is not flat; adoption is hers | doing, within Z3's stage 2; `afe` todo | STATUS §2.4, §3.5 |
-| M5 | Mass and redshift prior options: flat below a break, COSMOS2020, z weighted by galaxy counts [S; numerics if adopted] | JAX and numpy agree; draws follow the intended shape at z 0.5, 3, 8, 12; mass integral matches brute force | ✓ done (`c455cf8`); the `exact` guard comes with R8 | STATUS §2.4, §3.11 |
+| M4 | Science check before adopting M2 or M3: Z1 metrics by z bin, dwarf-trap count, refits, mass posteriors, faint low-z galaxies [S + Blanca] | report to Wren stating that with the A_V cap the effective log M prior is not flat; adoption is hers | doing: photo-z metrics by z bin, faint low-z galaxies and the shift in log M measured in stages 2 and 3; SFR and SFH posteriors not looked at; `afe` todo | STATUS §2.4, §3.5 |
+| M5 | Mass and redshift prior options: flat below a break, COSMOS2020, z weighted by galaxy counts [S; numerics if adopted] | JAX and numpy agree; draws follow the intended shape at z 0.5, 3, 8, 12; mass integral matches brute force | ✓ done (`c455cf8`); the `exact` guard came with R8; the chosen prior's mass-integral test at every z is left (STATUS §3.11) | STATUS §2.4, §3.11 |
 
 ### S. Speed
 
@@ -326,7 +336,7 @@ preemption loses at most part of one fit per core).
 | O6 | Runbook (one page, exact commands) and a dry run [S] | the postdoc runs the pilot from the runbook alone | todo (step 5) | — |
 | O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type [S + Blanca] | both recorded in STATUS §5 | doing: (b) most types probed; (a) todo (step 2) | STATUS §3.9 |
 | O10 | A time-limit requeue that cannot get stuck: long steps in the background, a watchdog [S] | a chaos case with a status scan stalled across the signal ends REQUEUED | ✓ done (`20b31e2`); the stalled status scan and the watchdog requeued on real Slurm in the restart test (job 30189730) | STATUS §4 "Slowdown on the shared filesystem" |
-| O11 | Map out where everything in `nss/` should go (Wren approves the map), then move it in one commit [M–L + Blanca] | after the move every suite, a bundle build and the fake-fit rehearsal pass; a same-seed fit on Blanca is unchanged | todo: the map after step 5; the move when no thread branch is open | STATUS §3.3 |
+| O11 | Map out where everything in `nss/` should go (Wren approves the map), then move it in one commit [M–L + Blanca] | after the move every suite, a bundle build and the fake-fit rehearsal pass; a same-seed fit on Blanca is unchanged | doing: the map now, for Wren's approval (2026-12-09); the first move (everything but the fitter's own files; suites, a bundle build and the rehearsal, no Blanca fit) once P1 is merged and before new threads start; the fitter's own layout before Gate A or after production, with the Blanca fit | STATUS §3.3 |
 
 **Note O5.** Cases: real preemption, `mpirun` death, missing catalogue, full disk (local and
 shared), truncated but openable h5 and shard, duplicate submission, status during a run, the
@@ -339,7 +349,7 @@ then ≥ 2 elements on `preemptable` (step 5).
 
 | ID | Task | Done when | Status | Numbers |
 |---|---|---|---|---|
-| P1 | Weighted-sample store and `nss_run.py reweight`: new prior in, re-weighted columns, ESS and a refit list out [M] | re-weighted z weights match refits within seed noise above the ESS threshold; threshold and bytes per fit recorded | doing: thread started 2026-12-09, design approved by Wren | STATUS §3.9 |
+| P1 | Weighted-sample store and `nss_run.py reweight`: new prior in, re-weighted columns, ESS and a refit list out [M] | re-weighted z weights match refits within seed noise above the ESS threshold; threshold and bytes per fit recorded | doing: store and tool written, not committed; the study of when re-weighting can be trusted is running on the stage-2 and stage-3 fits | STATUS §3.9 |
 | P2 | One compact per-fit file and a single format bump: compressed draws, no derivable columns, quantised spectra, float32 [M] | ≤ 0.35 MB per fit with spectra and the P1 store (≤ 0.6 TB in all); postprocessing tests pass | todo (step 4) | STATUS §3.9 |
 | P3 | Postprocessing regenerable from the P1 store [S] | regenerated file equals the original within D9 | todo (step 4) | — |
 | P4 | Collected products per (field, band set), each complete, run name in every file name; see note P4 [M] | built for the pilot; reviewed by Wren | todo (step 5) | STATUS §3.9 |
@@ -363,19 +373,20 @@ as attributes.
 Wren agreed to this order on 2026-12-07. The schedule of 2026-11-16 has passed. Since 2026-12-07
 the work runs as separate threads (HANDOFF §7), so S5, M5 and S2+S3 finished ahead of their steps.
 Estimates are agent work plus Blanca turnaround; Wren or the postdoc runs every Blanca command.
-Uncertain: Blanca round trips over the holidays, the photo-z refits (two rounds at most), the
-cost of R8's fix, and the date of Joel's emulator.
+Uncertain: Blanca round trips over the holidays and the date of Joel's emulator. Steps 4 and 5
+wait on neither Joel nor the prior and run as parallel threads; the driver and the products may
+be finished before the emulator arrives (Wren, 2026-12-09).
 
 | Step | Work | Estimate | Status |
 |---|---|---|---|
 | 1. Prior file | M1 and the code parts of M2, M3 | — | ✓ done (`ddb1a2b`) |
 | 2. Running at scale | O3, O10, S6's time limit and spectra in the pool; then the one-element restart test on the merged code (O5); O9 (a). Every later Blanca run depends on it | restart test 1 h 36 min on CASA's own node (5 cores) | ✓ done except O9 (a) (`20b31e2`; restart test `62fffcb`, job 30189730) |
-| 3. Photo-z confirmation | Stage-2 refits (note Z3); damping-wing refits on the 57-galaxy list, then the tuning half; mass posteriors; a random photometric sample; what is left of Z2; M2's and M3's tests; the notes to Joel | ~1–2 days agent work for the correction, ~2–3 days analysis; stages 2 and 3 ~2.2k core-hours (estimate) | doing: stages 2 and 3 submitted on Blanca 2026-12-09 |
-| 4. Foundations | Rest of O1, R3, then P1 → P2, P3; R8, R10; R9; R11; S4's default; S5 wired in and made the default (done); S1; R7 | ~2 weeks, partly alongside step 3 | doing: R8 and R10 done (`0477777`); R9 done; R11 done (no fix for now); P1 started; S5 done |
-| 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements; then O11's map | ~1½–2 weeks + Blanca chaos test | todo |
-| 6. **Gate A, configuration freeze** | Joel's retrained emulator swapped in; D8's choices in the production prior file; R8's and R10's fixes in (done); S5 the sampler (done); one commit the manifest names; every numerics suite passes (below the table) | not before early January; nearer mid-January at the task sizes | todo |
-| 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4's confirmation (9,642 × 3), O5: ~45k fits, ~6k core-hours. Reported criterion by criterion, outliers and σ_NMAD side by side, z 7–9 / 9–11 / > 11 separate; Wren decides pass | ~1 week | todo |
-| 8. **Gate C, pilot** | ~10,000 random `use_phot = 1` galaxies per field, BB+MB, run by the postdoc from the runbook, end to end with one re-weighting demo; measures failures, wall time per CPU type, idle cores, storage, status and collect times | ~1 week | todo |
+| 3. Photo-z confirmation | Stage-2 and stage-3 refits (done); the choice of prior (Wren, after Joel); what is left of Z2; M2's and M3's tests; the close-pair tool (Z5) | stages 2 and 3 took 2.9k core-hours | doing: refits done and analysed 2026-12-09; the prior choice is open |
+| 4. Foundations | P1 → P2, P3; the map of `nss/` and its first move (O11); rest of O1, R3; S4's default; S1; R7; O9 (a) and O3's copy; readiness for the new emulator (J1) | ~2 weeks, in parallel threads | doing: R8, R10, R9, R11 and S5 done; P1's store written, its study running; the map being drawn |
+| 5. Driver and products | O2, P4, P5, P6, O6, R2, S7, the rest of S6, then O5 with ≥ 2 elements | ~1½–2 weeks + Blanca chaos test | todo |
+| 6. **Gate A, configuration freeze** | Joel's retrained emulator swapped in, with the damping wing; the chosen mass prior and D8's choices in the production prior file; R8's and R10's fixes in (done); S5 the sampler (done); one commit the manifest names; every numerics suite passes (below the table) | not before early January; nearer mid-January at the task sizes | todo |
+| 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4's confirmation (9,642 × 3), O5: ~45k fits, ~6k core-hours; plus production against the chosen prior on the stage-2 set (~8.7k fits, ~0.7k core-hours, estimate). Reported criterion by criterion, outliers and σ_NMAD side by side, z 7–9 / 9–11 / > 11 separate; Wren decides pass | ~1 week | todo |
+| 8. **Gate C, pilot** | ~10,000 `use_phot = 1` galaxies per field (random; proposed to Wren: a contiguous patch, so that the close-pair test can run on it), BB+MB, run by the postdoc from the runbook, end to end with one re-weighting demo; measures failures, wall time per CPU type, idle cores, storage, status and collect times | ~1 week | todo |
 | 9. Production | One field and band set at a time: BB+MB, then BB only, then BB+MB+MIRI, skipping unchanged galaxies (S7); a 1% second-seed spot check at 52 inner steps during each run; QA report, packing, copy to PetaLibrary, scratch released | late January at the earliest, 2–3 weeks | todo |
 | 10. After | Re-weighting studies; refit only the galaxies the tool lists; GOODS-N (and GOODS-S) once their catalogues exist and D3's open point is settled | — | — |
 
@@ -387,15 +398,17 @@ the fit changed.
 ## 7. Risks to keep in view
 
 - **Photo-z may stay short of eazy's with physical priors.** The gap is in multi-solution
-  posteriors; re-weighting closes most of it but only refits confirm, and the numbers come from
-  draws that sometimes leave out part of the posterior (R8). Two rounds at most; if the gap
-  remains, Wren chooses between shipping and delaying (D1). STATUS §2.4, §3.5.
-- **A flat log M prior may help photo-z and hurt elsewhere.** It moves weight from low-mass,
-  low-z solutions; the spec-z sample has almost no faint galaxies really at low z; its effect on
-  mass posteriors is unmeasured; with the A_V cap its effective prior is not flat. Hence the
-  random sample and mass-posterior check (M4), and any replacement keeps the high-mass cut-off.
-- **High redshift is thinly tested.** Z1 has every available z ≥ 9 spec-z; until the damping wing
-  is handled (Z4) z ≥ 9 redshifts read high. STATUS §3.6.
+  posteriors. Refits confirm that a mass prior flat at low mass closes 1.5 of the 4 points;
+  the zero points and the error floor are unconfirmed. If the gap remains, Wren chooses
+  between shipping and delaying (D1). STATUS §2.4, §3.5.
+- **A mass prior flat at low mass helps photo-z and changes the catalogue.** Measured in
+  stages 2 and 3: two to three times as many catalogue galaxies at z > 7, with no truth to
+  check them; a few more confidently wrong z ≥ 9 picks and faint z < 1 galaxies missed; log M
+  up by 0.06–0.13 dex below 10⁹; SFR and SFH posteriors unmeasured. The spec-z sample has
+  almost no faint galaxies really at low z. Hence the close-pair test on the pilot (Z5); any
+  replacement keeps the high-mass cut-off.
+- **High redshift is thinly tested.** Z1 has every available z ≥ 9 spec-z; until the retrained
+  emulator with the damping wing (Z4) z ≥ 9 redshifts read high. STATUS §3.6.
 - **Tuning priors on the test sample.** Hence the tuning/confirmation split.
 - **Fits made before the stored-draw fixes** (R8, R10; `0477777`) store biased draws; anything
   built on them, Z1's MIRI numbers included, inherits it until refitted. STATUS §3.1.
@@ -411,8 +424,10 @@ the fit changed.
   steps were not tuned for, and what `logzsol` means with `afe` ≠ 0 is Joel's to confirm; a
   top-hat moves prior weight from dwarfs to massive galaxies. Neither is adopted without M4's
   report and R4's check.
-- **The retrained emulator arrives late or behaves differently.** Gate A slips with it, and
-  prior choices are re-confirmed on the new network (Z4). A change after Gate B is a new run.
+- **The retrained emulator arrives late or behaves differently.** Gate A slips with it.
+  E-FSPS's model has changed since the current network (AGN, dust emission, age bins) and the
+  inputs may change with it (STATUS §3.7); prior choices are re-confirmed on the new network
+  (Z4). A change after Gate B is a new run.
 - **Shared limits.** 2,000 preemptable cores per user; PetaLibrary space is shared with Ikki.
 - **The shared filesystem under load.** O3 removed the Z1 slowdown in two 100-element runs. Not
   yet shown: hours-long runs with ~95 elements; shards of hundreds of MB (production reaches
