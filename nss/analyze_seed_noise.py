@@ -975,7 +975,7 @@ def sec_g(say, gal, ext, out, args):
                 continue
             with open(c) as fh:
                 d = json.load(fh)
-            q = sn.fit_record(d, np.load(dn), os.path.basename(c)[:-5])
+            q = sn.fit_record(d, dn, os.path.basename(c)[:-5])
             if r.field in ('?', q['field']) or q['field'] == '?':
                 rec = q
                 break

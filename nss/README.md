@@ -262,6 +262,26 @@ usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5`, `
 nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
 are still read the same way.
 
+**Reading a fit's posterior.** `_draws.npz` holds 2,000 weighted points, not equal-weight
+draws, so never take `np.percentile` of its columns. Use the reader:
+
+```python
+import posterior_store
+d = posterior_store.load_draws("<ID>_<PRIOR>_seed0_draws.npz")
+d.percentiles("zred")            # 16, 50, 84
+d.prob("zred", 9)                # P(z > 9)
+d.pz(edges)                      # p(z) on your grid
+d.solutions()                    # redshift solutions and their shares
+d.equal_weight_draws(1000)       # ordinary samples, if you want them
+```
+
+The same calls read the 4,000-draw files of older fits.
+
+**A new prior without refitting.** `python reweight.py RESULTS --prior priors/NEW.toml` applies
+a new redshift or mass prior to finished fits. It writes the re-weighted numbers and a task
+list of the fits that must be refitted instead (those that keep less than half of their
+effective sample size; a few percent, more at z > 4).
+
 **Read one fit back** (anywhere with `tar`, e.g. on the Mac after the rsync of
 [`blanca/README.md`](blanca/README.md)):
 
@@ -324,5 +344,6 @@ galaxies from low to high redshift:
 - Never fit sources with `use_phot = 0`.
 - Running at scale (§5) was run twice on Blanca at 100 elements (2026-12-07), the second time
   with production-length fits, before the fits ran as worker processes. Not yet shown there:
-  runs lasting hours with ~95 elements at once, packed files of hundreds of MB, and restarts
-  after kills (the restart test, still to come on the code with worker processes).
+  runs lasting hours with ~95 elements at once and packed files of hundreds of MB. The
+  restart test with kills passed on the code with worker processes (one job element,
+  2026-12-08).

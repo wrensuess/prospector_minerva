@@ -23,6 +23,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_outputs as FO                                        # noqa: E402
+import posterior_store                                           # noqa: E402 (nss/, via fake_outputs)
 
 argv = sys.argv[1:]
 script = [a for a in argv if a.endswith((".py"))][0]
@@ -49,7 +50,9 @@ def fit(catalog, gid, tag, out, args):
     dt = float(os.environ.get("FAKE_FIT_S", 0)) or 3.0 + (zlib.crc32(gid.encode()) % 300) / 100.0
     time.sleep(dt)
     logz = FO.fake_logz(gid)
-    np.savez_compressed(stem + "_draws.npz", draws=np.ones((4000, 3), np.float32))
+    # the stored posterior, in nss_jax.py's format (posterior_store.py): 4000 points of 3 fake columns
+    posterior_store.write_store(stem + "_draws.npz", posterior_store.build_store(
+        np.ones((4000, 3)), np.ones(4000), np.zeros(4000), ["a", "b", "c"], 4000), logz, 0.1)
     if "--no-full-npz" not in args:
         np.savez_compressed(stem + ".npz", u=np.zeros((3, 2)), theta=np.zeros((3, 2)), logl=np.zeros(3),
                             w=np.ones(3), logz_draws=np.zeros(3), names=np.array(["a", "b"]))

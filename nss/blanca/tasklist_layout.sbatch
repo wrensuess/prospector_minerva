@@ -136,7 +136,8 @@
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
 #   sbatch --array=0-28 tasklist_layout.sbatch
 # Output: RESULTS_ROOT/$RUN/shards/<first>-<last>.tar with, per fit, <PRIOR>/<ID>_<PRIOR>_seed<S>.json,
-# .log, _post.h5 (with spectra) and _draws.npz (4000 equal-weight posterior draws, float32);
+# .log, _post.h5 (with spectra) and _draws.npz (the stored posterior: 2000 weighted samples,
+# posterior_store.py; read it with posterior_store.load_draws);
 # `tar -xf` gives the per-file layout. The full .npz is never packed (it stays on the node).
 # Check a run by hand (login node): see blanca/README.md, "Checking a run".
 #
@@ -763,7 +764,7 @@ for PASS in $(seq 1 $MAX_PASSES); do
         # mark yet) gets the worker's exit code, after 2 s (a job-wide kill leaves none). Every line
         # ends with <name>.rc (the worker's exit code; 0 for a line that ran none); <name>.claimed
         # exists only for a line that ran its worker.
-        local nm=$1 W="$WCMD --worker-id $1 --max-fits $2 --save-draws 4000 $EXTRA"
+        local nm=$1 W="$WCMD --worker-id $1 --max-fits $2 --save-draws 2000 $EXTRA"
         if [ $BREAK_ALL = 1 ]; then W="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit worker fails before taking a fit')\""; fi
         echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then for f in $FQ/*; do [ -e \"\$f\" ] || continue; s=\${f##*/}; mv \"\$f\" $FQ/.taken/\$s 2> /dev/null && : > $PD/\$s.skip; done; rc=0; elif [ -z \"\$(ls -A $FQ | grep -v '^\.')\" ]; then rc=0; else : >> $PD/$nm.claimed; { $AFF; $TIMEV $W; } > $PD/$nm.log 2>&1; rc=\$?; if [ \$rc -ne 0 ]; then sleep 2; s=\$(tail -n 1 $PD/$nm.claimed); if [ -n \"\$s\" ] && [ ! -e $PD/\$s.rc ] && [ ! -e $PD/\$s.skip ]; then echo \$rc > $PD/\$s.rc.tmp && mv $PD/\$s.rc.tmp $PD/\$s.rc; fi; fi; fi; echo \$rc > $PD/$nm.rc.tmp && mv $PD/$nm.rc.tmp $PD/$nm.rc"
     }

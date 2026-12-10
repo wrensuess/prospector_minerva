@@ -26,11 +26,12 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   (`0fe2101`; §3.2); each of these was tested on Blanca and committed on its own branch first.
   Then the study of narrow solutions that some seeds miss (`bbba4d7`; §3.4), Mac fits only.
   Then the task lists of the stage-2 and stage-3 prior refits with their builder (the M5
-  thread; §2.4), which add no fitter code.
-- **Being worked on:** the choice of the production mass prior, which is Wren's after she
-  talks to Joel; she leans to Leja+20 made flat below 10⁹ (§3.5). The weighted-sample store
-  and re-weighting tool (P1 thread; §3.9). A close-pair photo-z test for the faint end (Z5
-  thread; §3.5). The map of where the code in `nss/` should go (the coordinator; §3.3).
+  thread; `272562d`; §2.4), which add no fitter code. Then the stored weighted posterior and
+  the re-weighting tool (the P1 thread; `9ab8392`; §2.6).
+- **Being worked on:** the production mass prior: Wren has tentatively chosen Leja+20 made
+  flat below 10⁹ (2026-12-09), final after she talks to Joel (§3.5). A close-pair photo-z
+  test for the faint end (Z5 thread; §3.5). The re-organisation of `nss/`: Wren approved the
+  map in outline, the move is next (the coordinator; §3.3).
 - **Open:** photo-z still trails eazy (on the stage-2 set 10.3% outliers, 8.7% with a mass
   prior flat at low mass, eazy 6.3%; §2.4); the split between two redshift solutions moves
   from seed to seed by more than any quoted error (§3.2); a narrow solution is found by only
@@ -77,6 +78,14 @@ Tests on the stage-2 and stage-3 task lists (Mac, 2026-12-09, the coordinator): 
 seven files and changes none; the builder's test reproduces the committed lists and
 `test_fit_config.py` loads the new prior file. No fit was run: no fit can change.
 
+Tests on the stored posterior and the re-weighting tool (Mac, 2026-12-09): the P1 thread ran
+its three new test files, the seed-noise test and the status tests on the merged tree; the
+coordinator ran `test_posterior_store`, `test_reweight`, `test_nss_jax`, `test_fit_guards`
+and `test_pipeline_status` on the same commit, and one short fit of UNCOVER 58858 whose store
+(119 kB) reads back with the percentiles of the fit's own summary. The sampling code is
+unchanged, so no fit was re-run on Blanca; the first Blanca run with the store is its check
+there (Wren, 2026-12-09: no separate run for it).
+
 ## 2. Current settings and numbers
 
 ### 2.1 Production settings
@@ -86,6 +95,7 @@ seven files and changes none; the builder's test reproduces the committed lists 
 | Model | efsps-photfit model (Joel Leja), E-FSPS emulator w256 (about ±2.5%), 26 free parameters, AGN free, [α/Fe] fixed at 0 |
 | Sampler | blackjax nested slice sampling: 1000 live points, 100 deleted per iteration, 32 inner slice steps |
 | Start | the best 1000 of 10⁶ prior draws; positions of those plus the next 10,000 are stored (`--keep-discards`); the other 989,000 are represented by 10,000 of them picked in proportion to their weight (`--resample-dropped`) |
+| Stored posterior | 2,000 weighted points per fit (`--save-draws 2000`), each kept with chance ∝ weight^0.7 so that low-weight tails survive for re-weighting; all parameters, log L and a weight; 0.12 MB (Wren chose both numbers, 2026-12-09; §2.6). Read it only with `posterior_store.load_draws` |
 | Stellar mass | integrated out of the likelihood on a tabulated mass prior, then drawn back for every posterior sample |
 | Prior file | `priors/production.toml` |
 | Redshift and mass priors | z uniform on [0.001, 15] (the emulator covers 0.01–15); Leja+20 mass function held at its z = 0.2 and z = 3 forms; log M 6–12.5 |
@@ -273,6 +283,65 @@ Not yet shown on Blanca: hours-long runs with about 95 elements at once; shards 
 MB; the start-up check on a shard that already holds fits; a restart with fits already packed;
 `FIT_BUDGET_S` in action (no element came near its limit).
 
+### 2.6 Re-weighting a finished fit to another prior
+
+`reweight.py RESULTS --prior priors/NEW.toml` applies a new redshift or mass prior to finished
+fits from their stored posterior and writes the re-weighted percentiles and solution shares,
+the effective sample size (ESS) and a list of fits to refit. Tested on the stage-2 and stage-3
+fits, where every galaxy also has its own fit under the new prior (§2.4): 87,180 re-weightings
+on the spec-z set and 32,220 on the catalogue set, every ordered pair of the five priors.
+
+- **Rule (the P1 thread):** re-weight when f = ESS after / ESS before is at least 0.5; refit
+  below. A second diagnostic, the Pareto tail index, is reported but adds nothing once f is
+  known.
+- **Refits the rule asks for** (checked by the coordinator from the cached draws, by another
+  route):
+
+| Prior change | Spec-z set | Catalogue set (weighted) |
+|---|---|---|
+| all 20 changes | 0.6% | 5.7% |
+| production → flat below 10⁹ | 0.1% | 1.5% |
+| production → uniform log M | 1.0% | 9.1% |
+| flat below 10⁹ → production | 0.3% | 2.4% |
+| flat below 10⁹ → uniform log M | 0.7% | 3.1% |
+| flat below 10⁹ → Leja+20 × galaxy counts | 1.2% | 7.8% |
+
+- **High redshift is the weak spot:** on the catalogue set, above photo-z 4, 20–31% of all
+  changes need a refit (flat below 10⁹ → production: 8–13% at photo-z 4–7, 3% at 7–9 and
+  26% at 9–11, where the set has 11 galaxies; to the counts prior 34–98%). On the spec-z
+  set, at most 13% at z 9–11 (4 of 30, for one change into the counts prior).
+- **How well a trusted re-weighting does** (against the new prior's own fit, with a second
+  seed of the same galaxies as the yardstick): at f ≥ 0.5 the 90th percentile of the shift
+  in median log M is 0.039 dex against 0.041 between seeds on the spec-z set (9,760 cases),
+  and 0.038 against 0.039 on the catalogue set (1,241). Below 0.5 it is 0.070 against 0.054
+  (140 cases) and 0.113 against 0.044 (39).
+- **Where the 0.5 comes from** (all re-weightings of galaxies with more than one redshift
+  solution, in bins of f; a second seed moves a solution's share by more than 15 points in
+  3% of such galaxies on the spec-z set and 1% on the catalogue set, and median log M by
+  0.055 and 0.044 dex at the 90th percentile):
+
+| f | Spec-z set: share moved > 15 points | log M shift (90th pct) | Catalogue set: share moved > 15 points | log M shift (90th pct) |
+|---|---|---|---|---|
+| below 0.2 | 24% (17 cases) | 0.39 dex | 2% (202) | 0.18 dex |
+| 0.2–0.35 | 14% (51) | 0.30 | 1% (450) | 0.07 |
+| 0.35–0.5 | 10% (320) | 0.26 | 1% (981) | 0.05 |
+| 0.5–0.65 | 3% (1,179) | 0.10 | 1% (2,132) | 0.05 |
+| 0.65–0.8 | 3% (2,795) | 0.07 | 1% (4,421) | 0.04 |
+| above 0.8 | 3–4% (13,217) | 0.06 | 1% (10,378) | 0.04 |
+
+  On the spec-z set the errors step up below 0.5. On the catalogue set they stay near the
+  seed level down to 0.2. So 0.5 is right for the bright spec-z galaxies and cautious for
+  the faint catalogue: at 0.35 the catalogue set's refits would fall from 5.7% to 2.4%.
+  The threshold is `--min-ess-frac` of `reweight.py`.
+- **Limits:** re-weighting cannot add a redshift solution the fit never found, and f does not
+  flag that. The study used the 4,000 equal-weight draws those fits stored; on 58 Mac cases
+  with both, f is the same for the new store (median ratio 1.01; the P1 thread, not
+  rechecked). The tool refuses, and lists for a refit: wider bounds, a freed parameter,
+  redshift fixed ↔ free, a changed SFH or metallicity prior, another emulator. A new band
+  set changes the likelihood and is always a refit.
+- Private: `results/p1_reweight_store/P1_report_2026-12-09.md`; the coordinator's check in
+  `results/p1_reweight_store/coordinator_check/`.
+
 ## 3. Open issues
 
 ### 3.1 Fits made before the stored-draw fixes
@@ -352,10 +421,12 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   private folder). Three committed files hold paths to folders on Wren's Mac (`make_csv.py`,
   `blanca/make_benchmark_sample.py`, `blanca/README.md`), and `blanca/m5_refit57_tasks.txt`
   has no builder.
-- **Owner:** the coordinator. **Next:** Wren asked for the map now (2026-12-09): a draft of
-  where every file goes, for her approval. Then one move of everything but the fitter's own
-  22 files, which cannot change a fit, once the P1 branch is merged and before new threads
-  start. Until then additions follow the rules of PRODUCTION_PLAN §4.7. Plan O11.
+- **Owner:** the coordinator. **Next:** Wren approved the map in outline (2026-12-09): the
+  old logs and results leave the tree, task lists go to `blanca/runs/`, the private
+  catalogue subsets go to a catalogue folder outside the repository, and no prior file is
+  deleted. One move of everything but the fitter's own 22 files, which cannot change a fit,
+  before new threads start. Until then additions follow the rules of PRODUCTION_PLAN §4.7.
+  Plan O11.
 
 ### 3.4 A narrow solution is found by only some seeds
 - **What:** in a few galaxies a narrow redshift solution is found by some seeds and not by
@@ -396,12 +467,14 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   prior flat at low mass removes 1.5 of the 4 points between production and eazy. The cost
   is a few more confidently wrong z ≥ 9 picks, a few more faint z < 1 galaxies missed, and a
   catalogue with two to three times as many galaxies at z > 7, which nothing can check.
-- **The choice is Wren's, after she talks to Joel.** She leans to Leja+20 made flat below 10⁹
-  (2026-12-09): it has the whole outlier gain, changes the catalogue least of the three flat
-  priors (3.5% at z > 7 against 5.1–5.2%, more of it confirmed by eazy) and leaves masses
-  above 10⁹ alone. The two priors weighted by galaxy numbers are out: more outliers than
-  production and one more real z ≥ 9 galaxy missed. The write-up for Joel is a private doc of
-  Wren's; its figures and scripts are in private `benchmark/v45/m5/coordinator_check/`.
+- **Wren's choice, tentative (2026-12-09): Leja+20 made flat below 10⁹; final after she
+  talks to Joel.** It has the whole outlier gain, changes the catalogue least of the three
+  flat priors (3.5% at z > 7 against 5.1–5.2%, more of it confirmed by eazy) and leaves
+  masses above 10⁹ alone. The two priors weighted by galaxy numbers are out: more outliers
+  than production and one more real z ≥ 9 galaxy missed. No prior file is deleted (Wren);
+  `priors/production.toml` changes when the choice is final. The write-up for Joel is a
+  private doc of Wren's; its figures and scripts are in private
+  `benchmark/v45/m5/coordinator_check/`.
 - **Limits:** the catalogue result has no truth; the spec-z set is unlike the catalogue
   (total S/N < 20: 6% against 58%; log M < 8: 17% against 64%); the z ≥ 9 counts are small;
   one seed per prior; SFR and SFH posteriors have not been looked at; everything was measured
@@ -413,7 +486,8 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   (2010), Z5 thread, started 2026-12-09. Wren: it is an overall validation, not a condition
   for the prior, and gets no Blanca run of its own. The tool is validated on eazy and
   production Prospector now; NSS needs fits that are dense on the sky (the 1,611 stage-3
-  galaxies are not), so it runs on the pilot and on production fits re-weighted by P1's tool.
+  galaxies are not), so it runs on production fits re-weighted by P1's tool (§2.6). The
+  thread's results are in its own report until its code is merged.
 - **Owner:** Wren (the choice); the Z5 thread (the pair test). **Next:** the chosen prior goes
   into `priors/production.toml`, with its mass-integral check at every redshift (§3.11); it
   is confirmed again on the retrained emulator at Gate B. Plan Z3, Z4, Z5, M4.
@@ -454,19 +528,17 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
 - Owner: none until Gate B.
 
 ### 3.9 Products, driver and manifest not built
-- About 1.08 MB per fit (target about 0.3 MB); no p(z) product, solution table or
-  quality and multi-modality flags in the catalogue; a format change forces refits because no
-  weighted samples are kept; no reader or column documentation (plan P1–P6).
+- About 0.8 MB per fit (1.08 MB before the stored posterior shrank the draws file from 0.38
+  to 0.12 MB; target about 0.3 MB); no p(z) product, solution table or quality and
+  multi-modality flags in the catalogue; no column documentation (plan P2–P6).
 - No band-set switch (BB-only fits impossible); `EXTRA` replaces the default flags instead of
   adding to them (78 Z1 MIRI fits ran without MIRI that way); no run manifest, so editing a
   prior file does not invalidate finished fits made under it; `catalog_runs.sbatch` knows only
   UDS and COSMOS and rebuilds everything (plan O1, O2, P5).
 - Not built: the copy of finished shards to `/pl/active/suess-minerva/`, the space check
   before submit; not known whether `/pl/active` is visible inside a job (plan O3, O9).
-- Owner: P1, the P1 thread (started 2026-12-09; design approved by Wren). The store (2,000
-  weighted points per fit in place of the 4,000 draws, about 0.12 MB by the thread's count)
-  and the re-weighting tool are written, not committed; its study of when re-weighting can be
-  trusted is running on the stage-2 and stage-3 fits. The rest: none yet (steps 4–5).
+- Done: the stored weighted posterior and the re-weighting tool (P1; §2.6). Owner of the
+  rest: none yet (steps 4–5).
 
 ### 3.10 Slow CPU types
 - The Gold 6230 ran 1.98× the EPYC 9354 at full node load, against 1.36× with 8 fits per node;
@@ -751,6 +823,7 @@ MB; the start-up check on a shard that already holds fits; a restart with fits a
   `results/m5_refit57/`, the stage-2, stage-3 and MIRI prior refits in `results/m5/blanca/`
   (25 GB of fit files, kept until P1's study and the Z5 thread have read them) with the
   coordinator's check and the decision figures in `benchmark/v45/m5/coordinator_check/`,
+  the stored posterior and re-weighting study in `results/p1_reweight_store/`,
   the stored-draw fixes in `results/r8_dropped_posterior/`, the restart
   test on queue workers in `results/restart_test_workers/`,
   seed noise in `seed_noise/`, the merge tests in `results/merge_*/`. The fit files of the

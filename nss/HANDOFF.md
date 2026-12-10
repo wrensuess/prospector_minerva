@@ -48,8 +48,9 @@ ran on Blanca on 2026-12-09 and are analysed (STATUS §2.4); their task lists ar
 the choice of the production mass prior is Wren's, after she talks to Joel (STATUS §3.5).
 Next: the seed-noise columns Wren chose (STATUS §3.2) are built with the collected products
 (plan P4); the study of narrow solutions missed in some seeds is finished and merged
-(`bbba4d7`), with no fix for now (STATUS §3.4); the weighted-sample store (plan P1) and the
-close-pair photo-z test (plan Z5) have their own threads; then the order of work in
+(`bbba4d7`), with no fix for now (STATUS §3.4); the stored weighted posterior and the
+re-weighting tool are merged (`9ab8392`; STATUS §2.6); the close-pair photo-z test (plan Z5)
+has its own thread; then the order of work in
 PRODUCTION_PLAN §6. New code follows the rules of PRODUCTION_PLAN §4.7 until the code is
 re-organised; the map of where things go is being drawn (O11).
 The public parts live here, on branch `nss-efsps` of `wrensuess/prospector_minerva`, in
@@ -171,6 +172,9 @@ a test, a validation study, a one-off builder or a run input; a new file's row s
 | `blanca/make_seed_noise_round2_tasks.py`, `blanca/seed_noise_nlive2000_tasks.txt` | (R9; builder and run input) The second round: the 27 two-solution galaxies with total S/N ≥ 50, picked from round one's per-galaxy table (private, given by argument), × 10 seeds = 270 fits. The 2,000 live points are not in the task list; they are given at submission (`EXTRA="--no-full-npz --n-live 2000"`). Ran as job 30194011. |
 | `r11_missed_solutions.py`, `test_r11_missed_solutions.py` | (R11, validation study) Where a fit's live points sit in redshift. `census` redoes a fit's prior start exactly and keeps the best draws; `track` runs a normal fit while recording every iteration's live and deleted points (the fit itself is unchanged, which the test checks); `summary` counts the live points in a redshift window and plots them. Outputs for MINERVA galaxies go outside the repo. |
 | `r11_fix_prototypes.py`, `test_r11_fix_prototypes.py` | (R11, validation study) Candidate fixes for a narrow mode that some seeds lose, on the toys of `test_prior_start.py`: a larger prior start, more live points only at the start, protecting groups of live points that have separated; compared with more live points and pooled seeds by how often the mode is lost and by cost. None is adopted (STATUS §3.4). |
+| `posterior_store.py`, `test_posterior_store.py` | (P1, 2026-12-09; fitter and its test) The stored posterior of a fit, `<id>_<tag>_draws.npz`: 2,000 of the fit's weighted samples (`nss_jax.py --save-draws 2000 --draws-beta 0.7`, what `blanca/tasklist_layout.sbatch` runs), kept without repeats with chance ∝ weight^0.7, each with all parameters, log L and a weight, quantised to 16 bits; about 0.12 MB. **Every reader goes through `load_draws`**: `.percentiles(name)`, `.quantiles(name, q)`, `.prob(name, above)`, `.pz(edges)`, `.solutions()`, `.mean/.std`, `.ess()` and `.equal_weight_draws(n)` for ordinary samples; the 4,000-draw files of older fits read the same way. Never take `np.percentile` of the file's columns. |
+| `reweight.py`, `test_reweight.py` | (P1; products tool and its test; the fitter never imports it) `python reweight.py RESULTS --prior priors/NEW.toml [--from-prior TAG]`: applies a new redshift or mass prior to finished fits from their stored posterior, with the old prior taken from the copy in each fit's JSON. Writes `reweight_<new>.csv` (re-weighted percentiles, solution shares, ESS, the share of the ESS kept, new log Z) and `refit_<new>.txt`, a task list of the fits that keep less than half their ESS (STATUS §2.6). `nss_run.py reweight` will call its `main` (plan O2). |
+| `p1_reweight_study.py`, `test_p1_reweight_study.py` | (P1; validation study and its test) When re-weighting can be trusted: every fit of a run re-weighted to every other prior of the run and compared with that prior's own fit, against second seeds of the same galaxies. Run on the stage-2 and stage-3 fits (STATUS §2.6). |
 | `test_nss_jax.py` | (R8, R10; test) The stored draws: toys with known posteriors for both fixes, positions rebuilt from the seed, identical sampling with and without the resample, the `exact` guard. ~2–3 min on the Mac. |
 | `blanca/make_r8_refit_tasks.py`, `blanca/r8_refit_tasks.txt` | (R8; builder and run input) The 1,223 Z1 fits with more than 1% of the posterior in the prior start, built from the Z1 task list and fit results given as arguments; ran as job 30192167. |
 | `blanca/chaos_monkey.sh`, `blanca/chaos_stages.py`, `blanca/check_restart_test.py`, `blanca/restart_test_tasks.txt` | (O5) The restart test with injected failures, on queue workers: `chaos_stages.py` holds the stages that act on the workers, the shard and the node's files (a worker is frozen as it claims a fit, then let go, killed or left hung); `check_restart_test.py` judges the run and fails if a stage could not act. Blanca: `CHAOS=1` with `--ntasks=5` and 20 task lines, ~1.6 h on CASA's own node (`blanca/README.md`). |
@@ -412,8 +416,11 @@ EPYC 7713P 45). ~230-365 iterations per fit at 1000 live points. At the median C
   posterior. Check `prior_start.log10_weight_fraction_dropped_discards` in an old fit's JSON
   before trusting its draws or re-weighting them. Newer fits record
   `prior_start.weight_fraction_unrepresented`, which is 0.
-- **Percentiles from the 4,000 stored draws are noisy** by 1–2% of the 16–84 width, and can
-  jump across the gap between two solutions; compare fits on the JSON's own percentiles.
+- **Percentiles from the stored posterior are noisy** by 1–2% of the 16–84 width (measured on
+  the 4,000 draws of fits before `9ab8392`), and can jump across the gap between two
+  solutions; compare fits on the JSON's own percentiles. Since `9ab8392` the file holds
+  weighted points, not draws: read it with `posterior_store.load_draws`, never with
+  `np.percentile` on its columns.
 - NSS's quoted logZ error covers shrinkage only, not imperfect mixing - use seed repeats. On a
   two-solution galaxy the gap can be large (COSMOS 2264892, 2026-12-08: log Z up to 0.6 apart
   between seeds against a quoted 0.08, and the correct solution's share 0.47–0.70; STATUS §3.2),
@@ -468,7 +475,7 @@ results go"; the stellar library copied once to node-local disk (S6) in
 - **O9:** if `/pl/active/suess-minerva` is not visible inside a job (it is on the login node),
   O3 copies from a login or compile node. CURC's docs say "most" Blanca nodes have a local SSD
   of 100–400 GB; the probes in STATUS §5 replace that.
-- **P1:** the new input may also be a likelihood setting (Z1's zero points, the damping-wing
+- **P1 (built for priors; this part not built):** the new input may also be a likelihood setting (Z1's zero points, the damping-wing
   correction), applied by re-running the emulator on the stored points (~40 µs each).
 - **P2:** draws as one compressed array without derivable columns; no per-file wavelength grid;
   spectrum percentiles in quantised log (3 or 5 of them); float32 throughout; no separate
