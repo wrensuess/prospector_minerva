@@ -68,8 +68,9 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
-sys.path.insert(0, EFSPS_PARENT)
+from utils import EFSPS_PARENT, add_efsps_to_path, git_commit, unfinished_stems, write_atomic   # noqa: E402
+from provenance import code_version                                     # noqa: E402
+add_efsps_to_path()
 EFSPS_SRC = os.environ.get("EFSPS_SRC", os.path.join(os.path.dirname(os.path.abspath(EFSPS_PARENT)), "E-FSPS"))
 
 COSMO = "WMAP9"
@@ -99,9 +100,7 @@ def make_slim(src, dst):
             d = pickle.load(fh)
         d.pop("residuals", None)
         out = os.path.join(dst, "ann", os.path.basename(f))
-        with open(out + ".tmp", "wb") as fh:
-            pickle.dump(d, fh, protocol=4)
-        os.replace(out + ".tmp", out)
+        write_atomic(out, pickle.dumps(d, protocol=4))
         print(f"  {os.path.basename(f)}: {os.path.getsize(f) / 1e9:.2f} GB -> "
               f"{os.path.getsize(out) / 1e6:.0f} MB", flush=True)
 
@@ -147,12 +146,24 @@ def _predict_spec_fixed_sigma(self, theta):
 
 def enable_fast_lines(model):
     """Patch E-FSPS's NebLineEmulator for every model in this process; model must have a fixed
-    eline_sigma (the patch would be wrong otherwise)."""
-    from efsps.emulators.nebular import NebLineEmulator
-    free = list(getattr(model, "free_parameter_order", []) or [])
-    if "eline_sigma" in free:
+    eline_sigma (the patch would be wrong otherwise). Refused (ValueError) for a model whose
+    free parameters cannot be read."""
+    free = getattr(model, "free_parameter_order", None)
+    if free is None:
+        raise ValueError(f"the fast emission lines need a model with free_parameter_order "
+                         f"(an E-FSPS SpecModel); got {type(model).__name__}.")
+    if "eline_sigma" in list(free):
         raise ValueError("the fast emission lines need a FIXED eline_sigma; it is free in this model.")
+    from efsps.emulators.nebular import NebLineEmulator
     NebLineEmulator.predict_spec = _predict_spec_fixed_sigma
+
+
+def code_record():
+    """Which code made the spectra: the E-FSPS source and its commit (its folder is a git
+    checkout, also on Blanca), and the nss and efsps-photfit versions (provenance.code_version:
+    from git, or from BUNDLE_INFO.txt in a Blanca bundle)."""
+    return {"efsps_src": EFSPS_SRC, "efsps_git": git_commit(EFSPS_SRC) or "unknown",
+            "code": code_version()}
 
 
 class Spectra:
@@ -220,8 +231,8 @@ class Spectra:
                        "stellar_library": str(meta.get("stellar library")),
                        "imf_type": np.asarray(meta.get("imf_type")).tolist(),
                        "cosmo": cosmo, "switches": SWITCHES, "fixed": self.fixed,
-                       "fast_lines": self.fast_lines, "efsps_src": EFSPS_SRC,
-                       "efsps_git": _git(EFSPS_SRC), "emulator_md5": self.emu.md5}
+                       "fast_lines": self.fast_lines, "emulator_md5": self.emu.md5,
+                       **code_record()}
 
     def _rest_filter_file(self):
         import hashlib
@@ -286,15 +297,6 @@ class Spectra:
         flam_rest = fnu_obs.astype(float) * AB_FNU * C_AA / (self.wave[None, :] ** 2 * (1.0 + _p(z)[:, None]))
         with np.errstate(divide="ignore", invalid="ignore"):
             return -2.5 * np.log10((flam_rest @ self.rest_w.T) / self.rest_zero[None, :])
-
-
-def _git(path):
-    import subprocess
-    try:
-        h = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
-        return h.stdout.strip() if h.returncode == 0 else "unknown"
-    except Exception:
-        return "unknown"
 
 
 # ------------------------------------------------------------------ one galaxy
@@ -423,25 +425,12 @@ def _pass_running(pd):
     names in <pass>/workers); once every worker line has ended (<name>.rc each), a fit without an
     exit code (left in the queue, or its worker died between taking it and noting it) will not be
     run in this pass, so it is not waited for."""
-    n = 0
     try:
         names = [l.strip() for l in open(os.path.join(pd, "workers")) if l.strip()]
         workers_done = all(os.path.exists(os.path.join(pd, w + ".rc")) for w in names)
     except FileNotFoundError:
         workers_done = False
-    for k in ("w.fit", "w.post"):
-        if k == "w.fit" and workers_done:
-            continue
-        try:
-            rows = [l.split() for l in open(os.path.join(pd, k))]
-        except FileNotFoundError:
-            continue
-        for f in rows:
-            if len(f) == 4:
-                b = f"{f[1]}_{f[2]}_seed{f[3]}"
-                n += not (os.path.exists(os.path.join(pd, b + ".rc")) or
-                          os.path.exists(os.path.join(pd, b + ".skip")))
-    return n
+    return len(unfinished_stems(pd, ("w.post",) if workers_done else ("w.fit", "w.post")))
 
 
 def _take_slot(qdir, n):

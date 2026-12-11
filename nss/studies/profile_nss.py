@@ -136,7 +136,7 @@ def make_loglike(ll, extra=None, counter=None):
             elif extra == "mass":
                 e = pt.mass_ppf(uc[cm] * one, th[cz] * one)
             elif extra == "mass_pdf":
-                e = jnp.sum(J.mass_function(th[cz] * one, pt._m_grid, pt._m_const_phi,
+                e = jnp.sum(J.mass_function(th[cz] * one, pt.m_grid, pt._m_const_phi,
                                             pt._m_bounds))
             elif extra == "ratios":
                 e = jnp.sum(pt.expected_ratios(th[cz] * one, th[cm] * one))
@@ -215,7 +215,7 @@ def micro(ll, model, rng, n=100, reps=400):
     u = jnp.asarray(dead["u"][rng.choice(dead["u"].shape[0], n, replace=False)])
     th = jnp.asarray(model.prior_transform(np.asarray(u)))
     z, m = th[:, cz], th[:, cm]
-    pdf = jax.vmap(lambda zz: J.mass_function(zz, pt._m_grid, pt._m_const_phi,
+    pdf = jax.vmap(lambda zz: J.mass_function(zz, pt.m_grid, pt._m_const_phi,
                                               pt._m_bounds))(z)
     V = jax.vmap
     fns = {
@@ -224,7 +224,7 @@ def micro(ll, model, rng, n=100, reps=400):
         "    z inverse CDF": (jax.jit(V(pt.z_ppf)), (u[:, cz],)),
         "    mass inverse CDF (all)": (jax.jit(V(pt.mass_ppf)), (u[:, cm], z)),
         "      mass function on grid": (jax.jit(V(lambda zz: J.mass_function(
-            zz, pt._m_grid, pt._m_const_phi, pt._m_bounds))), (z,)),
+            zz, pt.m_grid, pt._m_const_phi, pt._m_bounds))), (z,)),
         "      sequential cumsum": (jax.jit(V(lambda p: J._cum_trapz(p, pt._m_h))), (pdf,)),
         "    expected SFH ratios": (jax.jit(V(pt.expected_ratios)), (z, m)),
         "  network f_net(theta)": (jax.jit(V(ll.f_net)), (th,)),

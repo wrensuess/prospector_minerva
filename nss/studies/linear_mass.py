@@ -36,7 +36,7 @@ class LinearMass:
     def __init__(self, model):
         self.ll = JaxLogLike(model)
         self.pt = self.ll.pt
-        if not self.pt._m_tab:
+        if not self.pt.m_tab:
             raise ValueError("linear logmass needs the tabulated mass prior "
                              "(use_tabulated_mass_prior(model)).")
         self.n_dim = model.n_dim
@@ -50,9 +50,9 @@ class LinearMass:
 
     def _z(self, x):
         pt = self.pt
-        if pt._z_fixed is None:
+        if pt.z_fixed is None:
             return pt.z_ppf(x[pt.col["zred"]])
-        return jnp.asarray(pt._z_fixed, dtype=x.dtype)
+        return jnp.asarray(pt.z_fixed, dtype=x.dtype)
 
     def logmass(self, x):
         return self.lo + (self.hi - self.lo) * x[self.im]
@@ -61,9 +61,9 @@ class LinearMass:
         """log p(logM = m | z): the piecewise-linear density that _mass_ppf_tab inverts."""
         pt = self.pt
         ra, rb, wa, wb = pt.tab_rows_and_weights(z)
-        pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
-        norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
-        return jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
+        pdf = wa * pt.tab_pdf[ra] + wb * pt.tab_pdf[rb]
+        norm = wa * pt.tab_cum[ra, -1] + wb * pt.tab_cum[rb, -1]
+        return jnp.log(jnp.interp(m, pt.m_grid, pdf)) - jnp.log(norm)
 
     def theta(self, x):
         xc = jnp.clip(x, 0.0, 1.0)

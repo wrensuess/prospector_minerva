@@ -56,6 +56,7 @@ import os
 import sys
 import threading
 import time
+import typing
 from functools import partial
 
 import numpy as np
@@ -67,8 +68,9 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 from blackjax.ns.utils import log1mexp
 
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from utils import add_efsps_to_path   # noqa: E402
+add_efsps_to_path()
 from likelihood import JaxLogLike                                # noqa: E402
 from async_update import STRATEGIES, nss_algorithm               # noqa: E402
 
@@ -315,15 +317,28 @@ def z_per_galaxy(model):
     return src is not None and getattr(src, "z_kind", None) == "catalog"
 
 
+class EngineKey(typing.NamedTuple):
+    """What an engine is looked up by (the prior fingerprint must match too)."""
+    bands: tuple
+    prior_sha256: str
+    emulator_md5: str
+    mass_coord: str
+    mass_prior: str              # "tabulated" or "exact"
+    n_live: int
+    num_delete: int
+    num_inner_steps: int
+    prior_batch: int
+    emu_dtype: str               # the network's dtype (NSS_EMU_DTYPE)
+    strategy: str                # the update strategy: an engine is never reused across them
+
+
 def engine_key(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch,
                strategy="async"):
-    """What an engine is looked up by (the fingerprint must match too). The update strategy is
-    the last element (key[10]), so an engine is never reused across strategies."""
-    return (tuple(model.bands), getattr(model, "nss_prior_sha256", None), model.emu.md5,
-            mass_coord, "tabulated" if hasattr(model.mprior, "cum_table") else "exact",
-            int(n_live), int(num_delete), int(num_inner_steps), int(prior_batch),
-            os.environ.get("NSS_EMU_DTYPE") or "float64",
-            str(strategy))
+    """The EngineKey of a built model and these settings."""
+    return EngineKey(tuple(model.bands), getattr(model, "nss_prior_sha256", None), model.emu.md5,
+                     mass_coord, "tabulated" if hasattr(model.mprior, "cum_table") else "exact",
+                     int(n_live), int(num_delete), int(num_inner_steps), int(prior_batch),
+                     os.environ.get("NSS_EMU_DTYPE") or "float64", str(strategy))
 
 
 # ------------------------------------------------------------------ the engine

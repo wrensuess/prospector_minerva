@@ -382,6 +382,15 @@ check("6g refit flag: ess_frac = ESS / ess_store; refit just above the fit's rat
       and hi["1000001"]["refit"] == "True" and "ESS after / before" in hi["1000001"]["reason"]
       and lo["1000001"]["refit"] == "False", f"(ess_frac {f1:.3f})")
 
+# a bad-input fit in a folder: left out of the table and the refit list, as in shards
+bad = fake_fit("1000004", "bad_input", 9.5, 0.3)
+out3 = os.path.join(tmp, "t3.csv")
+RW.main([fits, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out3])
+ids3 = [r["id"] for r in csv.DictReader(open(out3))]
+refit3 = open(os.path.join(tmp, "refit_tophat.txt")).read()
+check("6h a bad-input fit (folder of files) is left out of the table and the refit list",
+      "1000004" not in ids3 and "1000004" not in refit3 and len(ids3) == 3, f"{ids3}")
+
 print(f"({time.time() - T0:.0f} s)")
 print("RESULT: " + ("PASS" if not FAILS else "FAIL"))
 sys.exit(1 if FAILS else 0)

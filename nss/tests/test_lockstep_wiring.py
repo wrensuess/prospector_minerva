@@ -187,7 +187,7 @@ def test_engines(model):
           "reused, reused", (h1, h2, h3, h4) == ("new", "new", "reused", "reused")
           and e3 is e1 and e4 is e2 and e2 is not e1
           and (e1.strategy, e2.strategy) == ("blackjax", "async")
-          and (e1.key[10], e2.key[10]) == ("blackjax", "async"),
+          and (e1.key.strategy, e2.key.strategy) == ("blackjax", "async"),
           f"{h1}, {h2}, {h3}, {h4}; strategies {e1.strategy} / {e2.strategy}; built {reg.n_built}")
     # one engine per process (the default): a strategy change builds a new engine
     reg1 = FE.EngineRegistry(max_engines=1)

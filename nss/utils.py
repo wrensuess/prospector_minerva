@@ -1,0 +1,163 @@
+"""Small helpers that several run files share. Standard library and numpy only (no JAX, no
+efsps), so pipeline_status.py and shards.py can use them on a login node.
+
+  EFSPS_PARENT, add_efsps_to_path   where efsps-photfit is, and making it importable
+  weighted_percentiles, weighted_quantiles, kish_ess, WEIGHT_KEEP   posterior summaries
+  write_atomic, retry               crash-safe writes and reads that tolerate a flaky filesystem
+  git, git_commit                   commit look-up of a checkout
+  fit_stem, parse_stem              the <id>_<prior>_seed<S> name of one fit's files
+  unfinished_stems                  the fits of a running pass that have not ended
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+# ------------------------------------------------------------------ efsps-photfit
+#: the folder holding the efsps_photfit package (a clone of efsps-photfit)
+EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
+
+
+def add_efsps_to_path():
+    """Make efsps_photfit importable (EFSPS_PARENT first on sys.path)."""
+    if EFSPS_PARENT not in sys.path:
+        sys.path.insert(0, EFSPS_PARENT)
+
+
+# ------------------------------------------------------------------ posterior summaries
+#: samples with weight <= WEIGHT_KEEP x the largest weight are left out of a fit's summary
+WEIGHT_KEEP = 1e-8
+
+
+def weighted_percentiles(x, w, percents):
+    """Weighted percentiles along axis 0, efsps-photfit's convention (fit.weighted_quantiles):
+    the cumulative weight at each sorted point's midpoint, linear interpolation, held at the
+    ends. Tied values are ordered by weight, largest first: the result depends only on the
+    (value, weight) pairs, not on their order, and a value many samples share (e.g. SFR = 0
+    beyond the oldest age bin) holds its percentiles up to nearly its whole weight.
+    x (N,) -> (P,); x (N, M...) -> (M..., P). Non-finite values are left out per column; a
+    column with none finite gives NaN."""
+    x = np.asarray(x, float)
+    one = x.ndim == 1
+    x2 = x[:, None] if one else x.reshape(x.shape[0], -1)
+    q = np.asarray(percents, float) / 100.0
+    out = np.full((x2.shape[1], q.size), np.nan)
+    w = np.asarray(w, float)
+    for j in range(x2.shape[1]):
+        col = x2[:, j]
+        ok = np.isfinite(col)
+        if not ok.any():
+            continue
+        o = np.lexsort((-w[ok], col[ok]))
+        xs, ws = col[ok][o], w[ok][o]
+        c = np.cumsum(ws)
+        c = (c - 0.5 * ws) / c[-1]
+        out[j] = np.interp(q, c, xs)
+    if one:
+        return out[0]
+    return out.reshape(x.shape[1:] + (q.size,))
+
+
+def weighted_quantiles(x, w, qs=(0.16, 0.5, 0.84)):
+    """weighted_percentiles of a 1-D x, with qs as fractions; a list of floats."""
+    return [float(v) for v in weighted_percentiles(np.ravel(x), np.ravel(w), np.asarray(qs) * 100.0)]
+
+
+def kish_ess(w):
+    """Kish's effective sample size (sum w)^2 / sum w^2; 0 for no positive weight."""
+    w = np.asarray(w, float)
+    s = w.sum()
+    return float(s * s / np.sum(w * w)) if s > 0 else 0.0
+
+
+# ------------------------------------------------------------------ files
+def write_atomic(path, data, makedirs=False, fsync=True):
+    """bytes or str -> path, crash-safe: a temporary file next to it (<path>.tmp.<pid>), fsync,
+    then rename, so readers see the old file or the new one, never a partial one. fsync=False
+    for scratch copies that need not survive a crash of the machine (node-local mirrors)."""
+    if makedirs:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "wb" if isinstance(data, (bytes, bytearray, memoryview)) else "w") as fh:
+            fh.write(data)
+            if fsync:
+                fh.flush()
+                os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def retry(fn, waits):
+    """fn(), tried again after each wait (s) in waits while it raises OSError (a transient error
+    of a network filesystem); the last error is raised. FileNotFoundError is not retried: a
+    missing file is an answer, not a failure."""
+    err = None
+    for w in (0.0,) + tuple(waits):
+        if w:
+            time.sleep(w)
+        try:
+            return fn()
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            err = e
+    raise err
+
+
+# ------------------------------------------------------------------ git
+def git(path, *cmd):
+    """stdout of `git -C path cmd`, or None if git fails (not a checkout, no git)."""
+    try:
+        r = subprocess.run(["git", "-C", path, *cmd], capture_output=True, text=True, timeout=20)
+    except Exception:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def git_commit(path):
+    """The commit checked out at path, or None if path is not a git checkout."""
+    out = git(path, "rev-parse", "HEAD")
+    return out.strip() if out else None
+
+
+# ------------------------------------------------------------------ fit names
+#: <id>_<prior tag>_seed<S>: the id has no "_" in it; the prior tag may
+STEM_RE = re.compile(r"^(?P<id>[^_]+)_(?P<prior>.+)_seed(?P<seed>-?\d+)$")
+
+
+def fit_stem(obj_id, prior, seed):
+    """The base name of one fit's files: <id>_<prior>_seed<seed>."""
+    return f"{obj_id}_{prior}_seed{seed}"
+
+
+def parse_stem(stem):
+    """(id, prior, seed) of a fit's base name, or None if it is not one."""
+    m = STEM_RE.match(stem)
+    return (m.group("id"), m.group("prior"), int(m.group("seed"))) if m else None
+
+
+# ------------------------------------------------------------------ a pass of the job script
+def unfinished_stems(pass_dir, lists=("w.fit", "w.post")):
+    """The fits named in a pass folder's task lists (w.fit, w.post: lines CATALOG ID PRIOR SEED)
+    that have not ended: no <stem>.rc and no <stem>.skip in the pass folder. A missing list
+    counts as empty."""
+    out = set()
+    for k in lists:
+        try:
+            with open(os.path.join(pass_dir, k)) as fh:
+                rows = [line.split() for line in fh]
+        except FileNotFoundError:
+            continue
+        for f in rows:
+            if len(f) == 4:
+                s = fit_stem(f[1], f[2], f[3])
+                if not (os.path.exists(os.path.join(pass_dir, s + ".rc")) or
+                        os.path.exists(os.path.join(pass_dir, s + ".skip"))):
+                    out.add(s)
+    return out

@@ -78,9 +78,8 @@ from dataclasses import dataclass
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
-if EFSPS_PARENT not in sys.path:
-    sys.path.insert(0, EFSPS_PARENT)
+from utils import EFSPS_PARENT, add_efsps_to_path                           # noqa: E402
+add_efsps_to_path()
 from efsps_photfit import config as C                                       # noqa: E402
 from priors_nss import AV_PER_DUST2, BREAKS, MASS_FUNCTIONS                  # noqa: E402
 
@@ -653,10 +652,17 @@ class PriorConfig:
 
 
 # ------------------------------------------------------------------ catalogue values
+def _refuse_repeated(path, gid, rows):
+    if len(rows) > 1:
+        raise BadRedshift(f"{path}: object {gid} is on rows {list(map(int, rows))[:5]} (from 0); a "
+                          "catalogue must list each object once.")
+
+
 def catalog_value(path, gid, column):
     """One galaxy's value of a catalogue column (FITS or CSV, rows found by id). A column the
     catalogue lacks is a PriorConfigError (the whole run is misconfigured); an id it lacks or
-    a non-numeric value is BadRedshift."""
+    a non-numeric value is BadRedshift, and so is an id on several rows (the photometry reader
+    refuses it too, read_photometry.refuse_repeated)."""
     from efsps_photfit.catalog import _norm_id
     import numpy as np
     want = _norm_id(gid)
@@ -668,8 +674,13 @@ def catalog_value(path, gid, column):
                 raise PriorConfigError(f"{path} has no column {column!r} (prior file: zred = "
                                        "{ fixed = \"catalog\" })")
             ids, vals = d["id"], d[column]
-            rows = np.flatnonzero(np.asarray([_norm_id(v) for v in ids]) == want) \
-                if ids.dtype.kind not in "iu" else np.flatnonzero(ids == int(want))
+            if ids.dtype.kind not in "iu":
+                rows = np.flatnonzero(np.asarray([_norm_id(v) for v in ids]) == want)
+            elif want.lstrip("-").isdigit():
+                rows = np.flatnonzero(ids == int(want))
+            else:                                       # a non-numeric id in an integer column
+                rows = np.array([], int)
+            _refuse_repeated(path, gid, rows)
             v = float(vals[rows[0]]) if rows.size else None
     else:
         from astropy.table import Table
@@ -678,6 +689,7 @@ def catalog_value(path, gid, column):
             raise PriorConfigError(f"{path} has no column {column!r} (prior file: zred = "
                                    "{ fixed = \"catalog\" })")
         rows = [i for i, v in enumerate(t["id"]) if _norm_id(v) == want]
+        _refuse_repeated(path, gid, rows)
         v = None
         if rows:
             x = t[column][rows[0]]

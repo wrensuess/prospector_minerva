@@ -101,7 +101,7 @@ def parse_seeds(text):
 def z_coordinate_column(eng):
     """The column of the sampling coordinate x that holds zred, and the prior transform."""
     pt = eng.ll.pt
-    if pt._z_fixed is not None:
+    if pt.z_fixed is not None:
         raise SystemExit("REFUSED: this prior fixes the redshift; there is nothing to track")
     return (pt.col["zred"] if eng.mm is None else eng.mm.x_z), pt
 

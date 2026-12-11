@@ -143,27 +143,24 @@ def src_bytes(src):
 
 def shard_sources(indir):
     """{stem path as the per-file layout would have it: (_post.h5 source or None, json source or None)}
-    from every shard index below indir; a fit in several shards: the one packed last."""
-    out, when = {}, {}
-    for idxp in glob.glob(os.path.join(indir, "**", "shards", "*.idx.json"), recursive=True):
-        sdir = os.path.dirname(idxp)
-        name = os.path.basename(idxp)[:-len(".idx.json")]
-        if SH.name_range(name) is None:
-            continue
-        idx = SH.read_index(idxp)
-        tarp = SH.paths(sdir, name)[0]
-        for stem, e in idx["fits"].items():
-            key = os.path.join(os.path.dirname(sdir), e["prior"], stem)
+    from every shard folder below indir (shards.read_fits: the newest copy of each fit; a
+    damaged shard or fit is reported and left out)."""
+    out = {}
+    sdirs = sorted({os.path.dirname(p) for p in glob.glob(os.path.join(indir, "**", "shards", "*"),
+                                                          recursive=True)})
+    for sdir in sdirs:
+        fits, problems, _ = SH.read_fits(sdir)
+        for name, why in problems:
+            print(f"WARNING shard {os.path.join(sdir, name)}: {why}", flush=True)
+        for stem, (e, name) in fits.items():
+            tarp = SH.paths(sdir, name)[0]
             t = e.get("packed_utc") or ""
-            if key in when and when[key] >= t:
-                continue
-            when[key] = t
             mt = calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ")) if t else 0.0
             pair = [None, None]
             for suf, k in (("_post.h5", 0), (".json", 1)):
                 if suf in e["m"]:
                     pair[k] = ("shard", tarp, e["m"][suf], f"{name}.tar:{e['prior']}/{stem}{suf}", mt)
-            out[key] = pair
+            out[os.path.join(os.path.dirname(sdir), e["prior"], stem)] = pair
     return out
 
 
@@ -298,10 +295,22 @@ def read_one(path):
         return {"path": src_name(path), "error": f"{type(e).__name__}: {e}"}
 
 
+def percentile_columns(percents, want=(15.9, 50.0, 84.1)):
+    """Where the 15.9th, 50th and 84.1th percentiles are in a file's percentile axis (the FITS
+    catalogue's _16/_50/_84 columns); SystemExit if one is missing."""
+    pc = [round(float(p), 6) for p in percents]
+    missing = [w for w in want if w not in pc]
+    if missing:
+        raise SystemExit(f"the fits' percentiles {pc} lack {missing}: the catalogue's _16/_50/_84 "
+                         "columns cannot be filled")
+    return tuple(pc.index(w) for w in want)
+
+
 def layout_key(r):
-    """What every collected fit must share: bands, draw count and columns (and the fixed values,
-    checked separately: fits made before prior files do not record them)."""
-    return (tuple(r["bands"]), r["chains"].shape, tuple(r["chain_cols"]))
+    """What every collected fit must share: bands, draw count, columns and percentiles (and the
+    fixed values, checked separately: fits made before prior files do not record them)."""
+    return (tuple(r["bands"]), r["chains"].shape, tuple(r["chain_cols"]),
+            tuple(np.round(np.asarray(r["percents"], float), 6)))
 
 
 def main():
@@ -579,7 +588,7 @@ def main():
 
     col("z_spec", zred_spec)                                   # as save_final_catalog: -99 = none
     col("z_ml", zml)
-    i16, i50, i84 = 2, 3, 4                                    # 15.9, 50, 84.1 in PERCENTS
+    i16, i50, i84 = percentile_columns(ref["percents"])
     names = [("zred", "z", None), ("total_mass", "mtot", "log Msol"),
              ("stellar_mass", "mstar", "log Msol"), ("met", "met", "log Zsol"),
              ("mwa", "mwa", u.Gyr), ("dust2", "dust2", None), ("dust_index", "dust_index", None),

@@ -135,8 +135,8 @@ def main():
     us = np.linspace(0.002, 0.998, 499)
     worst_z, worst_t, worst_nz, worst_nt = 0.0, 0.0, 0.0, 0.0
     for mval in (8.0, 9.3, 10.5, 11.7):
-        loc = float(jnp.interp(mval, pt._mm_x, pt._mm_p50))
-        sig = float(jnp.interp(mval, pt._mm_x, pt._mm_p84) - jnp.interp(mval, pt._mm_x, pt._mm_p16))
+        loc = float(jnp.interp(mval, pt.mm_x, pt.mm_p50))
+        sig = float(jnp.interp(mval, pt.mm_x, pt.mm_p84) - jnp.interp(mval, pt.mm_x, pt.mm_p16))
         lo, hi = mm.zsol_lo, mm.zsol_hi
         h = 1e-6
         zz = np.asarray(truncnorm_ppf(jnp.asarray(us), loc, sig, lo, hi))

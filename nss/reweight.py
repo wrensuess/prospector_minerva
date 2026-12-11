@@ -72,7 +72,6 @@ import glob
 import json
 import math
 import os
-import re
 import sys
 
 import numpy as np
@@ -83,6 +82,7 @@ if HERE not in sys.path:
 import fit_config as FC                                                     # noqa: E402
 import posterior_store as PS                                                # noqa: E402
 from priors_nss import lnw_np                                               # noqa: E402
+from utils import kish_ess, parse_stem                                     # noqa: E402
 
 #: refit if ESS after / ESS before re-weighting is below this (why 0.5: module docstring)
 MIN_ESS_FRAC = 0.5
@@ -93,7 +93,6 @@ MIN_ESS = 0.0
 MAX_KHAT = math.inf
 Z_HIGH = 9.0              # the table reports P(z >= Z_HIGH)
 SIMPLE_KINDS = ("uniform", "log_uniform", "truncnormal", "log_truncnormal", "log_flat_gauss_tail")
-STEM_RE = re.compile(r"^(.+?)_(.+)_seed(-?\d+)$")       # <id>_<prior tag>_seed<S>
 
 
 class Refused(Exception):
@@ -413,7 +412,7 @@ def reweight_with_log_ratio(draws, lr=None):
     else:
         w = np.zeros(len(draws))
     info = {"n_points": len(draws), "ess_store": draws.ess(),
-            "ess": PS.kish_ess(w) if w.sum() > 0 else 0.0, "khat": psis_khat(lw),
+            "ess": kish_ess(w), "khat": psis_khat(lw),
             "dlogZ": dlogz, "n_zero": 0 if lr is None else int(np.sum(~np.isfinite(lr)))}
     return w, info
 
@@ -437,25 +436,28 @@ def summarise(draws, weights=None):
 # ------------------------------------------------------------------ fits on disk / in shards
 def iter_fits(src, from_prior=None):
     """(stem, summary dict, _draws.npz source or None) for every fit in a folder of fits or a
-    shard folder (shards.py, read in place). from_prior: only stems <id>_<from_prior>_seed<S>."""
+    shard folder (shards.read_fits, read in place). Fits with bad input are left out in both:
+    a refit would end the same way. from_prior: only stems <id>_<from_prior>_seed<S>."""
     import shards
-    names = shards.list_shards(src) if os.path.isdir(src) else []
-    if names:
-        for name in names:
-            tar, idx = shards.paths(src, name)
-            I = shards.read_index(idx)
-            if I is None:
+    # verify: a damaged copy is left out, or replaced by its intact previous entry
+    fits, problems, _ = shards.read_fits(src, verify=True) if os.path.isdir(src) else ({}, [], 0)
+    for name, why in problems:
+        print(f"WARNING shard {name}: {why}", flush=True)
+    if fits or problems:
+        for stem, (e, name) in sorted(fits.items()):
+            if e.get("state") != "DONE" or not _want(stem, from_prior):
                 continue
-            with open(tar, "rb") as fh:
-                for stem, e in sorted(I["fits"].items()):
-                    if e.get("state") != "DONE" or not _want(stem, from_prior):
-                        continue
-                    mm = e.get("m", {})
-                    if ".json" not in mm:
-                        continue
-                    js = json.loads(shards.read_member(tar, mm[".json"], fh=fh))
-                    dr = shards.read_member(tar, mm["_draws.npz"], fh=fh) if "_draws.npz" in mm else None
-                    yield stem, js, dr
+            mm = e.get("m", {})
+            if ".json" not in mm:
+                continue
+            tar = shards.paths(src, name)[0]
+            try:
+                js = json.loads(shards.read_member(tar, mm[".json"]))
+                dr = shards.read_member(tar, mm["_draws.npz"]) if "_draws.npz" in mm else None
+            except shards.ShardError as err:
+                print(f"WARNING {stem}: {err}; left out", flush=True)
+                continue
+            yield stem, js, dr
         return
     for f in sorted(glob.glob(os.path.join(src, "*.json"))):
         stem = os.path.basename(f)[:-5]
@@ -466,15 +468,15 @@ def iter_fits(src, from_prior=None):
                 js = json.load(fh)
             except json.JSONDecodeError:
                 continue
-        if not isinstance(js, dict) or "status" not in js:
-            continue
+        if not isinstance(js, dict) or "status" not in js or js["status"] == "bad_input":
+            continue                     # bad input: nothing to re-weight or refit (as in shards)
         dn = f[:-5] + "_draws.npz"
         yield stem, js, dn if os.path.exists(dn) else None
 
 
 def _want(stem, from_prior):
-    m = STEM_RE.match(stem)
-    return m is not None and (from_prior is None or m.group(2) == from_prior)
+    p = parse_stem(stem)
+    return p is not None and (from_prior is None or p[1] == from_prior)
 
 
 def check_fit(summary, old_cfg):
@@ -499,11 +501,11 @@ COLUMNS = ("stem", "id", "seed", "status", "prior_old", "prior_new", "refit", "r
 def reweight_fit(stem, summary, draws_src, new_cfg, min_ess_frac=MIN_ESS_FRAC, min_ess=MIN_ESS,
                  max_khat=MAX_KHAT):
     """One fit -> (table row dict, new weights or None)."""
-    m = STEM_RE.match(stem)
+    p = parse_stem(stem)
     row = {k: "" for k in COLUMNS}
-    row.update(stem=stem, id=str(summary.get("id", m.group(1) if m else "")),
-               seed=(summary.get("settings") or {}).get("seed", m.group(3) if m else ""),
-               status=summary.get("status"), prior_old=m.group(2) if m else "",
+    row.update(stem=stem, id=str(summary.get("id", p[0] if p else "")),
+               seed=(summary.get("settings") or {}).get("seed", p[2] if p else ""),
+               status=summary.get("status"), prior_old=p[1] if p else "",
                prior_new=prior_name(new_cfg), logZ_old=summary.get("logZ"))
     w = None
     try:

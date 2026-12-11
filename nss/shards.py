@@ -47,6 +47,8 @@ import tarfile
 import time
 import zlib
 
+from utils import retry, write_atomic
+
 FORMAT = "nss-shard 1"
 BLOCK = 512
 END_MARKER = b"\0" * (2 * BLOCK)
@@ -75,16 +77,14 @@ READ_WAITS = (0.5, 2.0, 5.0)
 
 
 def _retry(fn, what):
-    for w in (0.0,) + tuple(READ_WAITS):
-        if w:
-            time.sleep(w)
-        try:
-            return fn()
-        except FileNotFoundError:
-            raise
-        except OSError as e:
-            err = e
-    raise ShardIOError(f"{what}: {err!r} (after {len(READ_WAITS) + 1} tries)")
+    """fn() with utils.retry; an error that persists becomes a ShardIOError (FileNotFoundError
+    passes through)."""
+    try:
+        return retry(fn, READ_WAITS)
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise ShardIOError(f"{what}: {e!r} (after {len(READ_WAITS) + 1} tries)")
 
 
 def shard_name(first, last):
@@ -161,20 +161,6 @@ def read_index(idx_path):
         raise ShardError(f"{idx_path}: not a shard index of format {FORMAT!r}")
     idx.setdefault("extra", {})
     return idx
-
-
-def write_atomic(path, data):
-    """bytes -> path: temporary file, fsync, rename (readers see the old or the new file)."""
-    tmp = f"{path}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
 
 def index_bytes(idx):
@@ -383,6 +369,63 @@ def _check(tar_path, e, size, fh):
         except ShardError as err:
             return str(err)
     return None
+
+
+def read_fits(sdir, keep=None, verify=False):
+    """Every fit packed in the shards of folder sdir, for readers (pipeline_status.py's status,
+    make_catalog.py, reweight.py); nothing is changed on disk. A damaged shard or fit is reported
+    and left out, never fatal. Returns (fits, problems, n_read):
+      fits      {stem: (entry, shard name)}: the newest copy of each fit (the latest packed_utc;
+                a tie goes to the later shard name). An entry is used only if all its members end
+                within the tar (and, with verify, read back with their crc32); if not, its "prev"
+                entry is used when that one passes, else the fit is left out.
+      problems  [(shard name, why)] for each shard or fit left out or partly used.
+      n_read    how many shard indexes were read.
+    keep(name) -> bool: read only those shards (default all)."""
+    fits, problems, n_read = {}, [], 0
+    for name in list_shards(sdir):
+        if keep is not None and not keep(name):
+            continue
+        tarp, idxp = paths(sdir, name)
+        try:
+            idx = read_index(idxp)
+        except (ShardError, ShardIOError) as e:
+            problems.append((name, str(e)))
+            continue
+        if idx is None:
+            problems.append((name, "a tar without its index (the element repairs it when it runs again)"))
+            continue
+        n_read += 1
+        try:
+            size = os.path.getsize(tarp)
+        except OSError as e:
+            problems.append((name, f"its tar cannot be read ({e!r})"))
+            continue
+        if size < int(idx["length"]):
+            problems.append((name, f"tar shorter than its index ({size} of {idx['length']} B); "
+                                   "fits beyond its end not counted"))
+        with (open(tarp, "rb") if verify else io.BytesIO()) as fh:
+            for s, e in sorted(idx["fits"].items()):
+                for cand in (e, e.get("prev")):    # a damaged newest entry: the intact older one
+                    if cand is None:
+                        continue
+                    if _ends(cand) > size:
+                        why = "beyond the end of the tar"
+                    elif not verify:
+                        why = None
+                    else:
+                        try:
+                            why = _check(tarp, cand, size, fh)
+                        except ShardIOError as err:
+                            why = f"unreadable ({err})"
+                    if why is None:
+                        old = fits.get(s)
+                        if old is None or str(cand.get("packed_utc")) >= str(old[0].get("packed_utc")):
+                            fits[s] = (cand, name)
+                        break
+                    problems.append((name, f"{s}: {why}; " + (
+                        "its previous entry is checked" if cand is e and e.get("prev") else "not counted")))
+    return fits, problems, n_read
 
 
 def repair(tar_path, idx_path, verify=True, validate=None, out=print):

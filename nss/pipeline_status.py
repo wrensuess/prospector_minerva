@@ -87,7 +87,6 @@ Imports only h5py and shards.py (no numpy, jax or efsps), so it starts fast.
 """
 import argparse
 import ast
-import io
 import json
 import os
 import re
@@ -98,6 +97,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import shards as SH                                    # noqa: E402
+from utils import fit_stem, retry, unfinished_stems, write_atomic   # noqa: E402
 
 EXIT_DONE, EXIT_WORK_LEFT, EXIT_GAVE_UP, EXIT_BREAKER, EXIT_BAD_TASKLIST = 0, 10, 11, 12, 13
 EXIT_PACK_FAILED, EXIT_PACK_BUSY = 14, 15
@@ -129,18 +129,13 @@ class TaskListError(Exception):
 def _read_raw(path, waits=READ_WAITS):
     """The file's bytes; None if it does not exist; raises OSError if it exists but stays
     unreadable after len(waits) retries (a transient error on a network filesystem gets time)."""
-    err = None
-    for w in (0.0,) + tuple(waits):
-        if w:
-            time.sleep(w)
-        try:
-            with open(path, "rb") as fh:
-                return fh.read()
-        except FileNotFoundError:
-            return None
-        except OSError as e:
-            err = e
-    raise err
+    def rd():
+        with open(path, "rb") as fh:
+            return fh.read()
+    try:
+        return retry(rd, waits)
+    except FileNotFoundError:
+        return None
 
 
 def json_info(path, waits=READ_WAITS):
@@ -405,7 +400,7 @@ class Run:
 
     def stem(self, line):
         cat, i, prior, seed = line
-        return os.path.join(self.files_res, prior, f"{i}_{prior}_seed{seed}")
+        return os.path.join(self.files_res, prior, fit_stem(i, prior, seed))
 
     # shards --------------------------------------------------------------------------------
     def load_local(self):
@@ -423,76 +418,26 @@ class Run:
     def load_shards(self, verify=False):
         """By hand: every shard index of the run (one listing, one read and one stat each);
         verify: also read every member and check its crc32 (reads all the data: slow)."""
-        sdir = SH.shard_dir(self.res)
-        for name in SH.list_shards(sdir):
+        def in_range(name):
             rng = SH.name_range(name)
-            if self.first and self.last and (rng[1] < self.first or rng[0] > self.last):
-                continue
-            tarp, idxp = SH.paths(sdir, name)
-            try:
-                idx = SH.read_index(idxp)
-            except (SH.ShardError, SH.ShardIOError) as e:
-                self.shard_problems.append((name, str(e)))
-                continue
-            if idx is None:
-                self.shard_problems.append((name, "a tar without its index (the element repairs it "
-                                                  "when it runs again)"))
-                continue
-            self.n_shards += 1
-            fits = idx["fits"]
-            try:
-                size = os.path.getsize(tarp)
-            except OSError as e:
-                self.shard_problems.append((name, f"its tar cannot be read ({e!r})"))
-                continue
-            if size < int(idx["length"]):
-                self.shard_problems.append((name, f"tar shorter than its index ({size} of "
-                                                  f"{idx['length']} B); fits beyond its end not counted"))
-            good = {}
-            with (open(tarp, "rb") if verify else io.BytesIO()) as fh:
-                for s, e in fits.items():
-                    for cand in (e, e.get("prev")):   # a damaged newest entry: the intact older one
-                        if cand is None:
-                            continue
-                        if max(o + n for o, n, c in cand["m"].values()) > size:
-                            why = "beyond the end of the tar"
-                        elif not verify:
-                            why = None
-                        else:
-                            try:
-                                why = SH._check(tarp, cand, size, fh)
-                            except SH.ShardIOError as err:
-                                why = f"unreadable ({err})"
-                        if why is None:
-                            good[s] = cand
-                            break
-                        self.shard_problems.append((name, f"{s}: {why}; " + (
-                            "its previous entry is checked" if cand is e and e.get("prev") else "not counted")))
-            fits = good
-            for s, e in fits.items():
-                old = self.packed.get(s)
-                if old is None or str(e.get("packed_utc")) >= str(old[0].get("packed_utc")):
-                    self.packed[s] = (e, name)
+            return not (self.first and self.last and (rng[1] < self.first or rng[0] > self.last))
+        fits, problems, n_read = SH.read_fits(SH.shard_dir(self.res), keep=in_range, verify=verify)
+        self.shard_problems += problems
+        self.n_shards += n_read
+        self.packed.update(fits)
 
     # one listing per directory ---------------------------------------------------------------
     # listing(d) -> (names, stale temporary files by fit base name, highest .log.prev<k> by base
     # name) of directory d, listed once and cached (retried on OSError; a missing d is empty)
     def listing(self, d):
         if d not in self._dirs:
-            names = set()
-            for w in (0.0,) + tuple(self.waits):
-                if w:
-                    time.sleep(w)
-                try:
-                    with os.scandir(d) as it:
-                        names = {e.name for e in it}
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError:
-                    continue
-            else:
-                raise OSError(f"cannot list {d}")
+            def scan():
+                with os.scandir(d) as it:
+                    return {e.name for e in it}
+            try:
+                names = retry(scan, self.waits)
+            except FileNotFoundError:
+                names = set()
             tmps = {}
             prev = {}
             for n in names:
@@ -550,13 +495,7 @@ class Run:
             s["last_error_lines"] = _error_lines(log)
         targets = [self._state_file(stem)] + ([self._state_file(stem, local=True)] if self.local else [])
         for path in targets:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + f".tmp.{os.getpid()}"
-            with open(tmp, "w") as fh:
-                json.dump(s, fh, indent=1)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            write_atomic(path, json.dumps(s, indent=1), makedirs=True)
         if self._fails is not None:
             self._fails.add(os.path.basename(self._state_file(stem)))
 
@@ -845,18 +784,10 @@ def validate_members(members, tmpdir):
     return {"state": "DONE", "spectra": st == "spectra", "logZ": js.get("logZ")}
 
 
-def _write_local(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, path)
-
-
 def _extract(tarp, entry, stem, dest):
     """A packed fit's files back onto (node-local) disk, to continue it (e.g. add spectra)."""
     for suf, rec in entry["m"].items():
-        _write_local(os.path.join(dest, stem + suf), SH.read_member(tarp, rec))
+        write_atomic(os.path.join(dest, stem + suf), SH.read_member(tarp, rec), makedirs=True, fsync=False)
 
 
 def prepare(r, spectra, job_ref="", verify=True, out=print):
@@ -891,7 +822,7 @@ def _prepare(r, spectra, job_ref, verify, out):
     tarp, idxp = SH.paths(sdir, r.shard)
     idx, notes = SH.repair(tarp, idxp, verify=verify, out=out,
                            validate=lambda st, pr, mem: validate_members(mem, os.path.join(r.local, "work")))
-    _write_local(os.path.join(r.local, "index.json"), SH.index_bytes(idx))
+    write_atomic(os.path.join(r.local, "index.json"), SH.index_bytes(idx), makedirs=True, fsync=False)
     r.packed = {s: (e, r.shard) for s, e in idx["fits"].items()}
     own = {os.path.basename(r.stem(line)): line for line in r.lines}
     elsewhere, continued = {}, 0
@@ -926,7 +857,7 @@ def _prepare(r, spectra, job_ref, verify, out):
                 for suf in (".json", "_post.h5", ".npz", "_draws.npz", ".log"):
                     if old.has(f.stem + suf):
                         with open(f.stem + suf, "rb") as fh:
-                            _write_local(os.path.join(dest, s + suf), fh.read())
+                            write_atomic(os.path.join(dest, s + suf), fh.read(), makedirs=True, fsync=False)
                 continued += 1
     try:
         names = set(os.listdir(r.state_dir))
@@ -936,9 +867,9 @@ def _prepare(r, spectra, job_ref, verify, out):
     for n in [s + ".json" for s in own] + [f"job_{job_ref}.self_requeues", f"job_{job_ref}.breaker_trips"]:
         if n in names:
             with open(os.path.join(r.state_dir, n), "rb") as fh:
-                _write_local(os.path.join(r.local, "state", n), fh.read())
+                write_atomic(os.path.join(r.local, "state", n), fh.read(), makedirs=True, fsync=False)
             mirrored += n.endswith(".json")
-    _write_local(os.path.join(r.local, "elsewhere.json"), json.dumps(elsewhere).encode())
+    write_atomic(os.path.join(r.local, "elsewhere.json"), json.dumps(elsewhere).encode(), makedirs=True, fsync=False)
     n_spec = sum(1 for e, _ in r.packed.values() if e.get("spectra"))
     out(f"prepare: shard {r.shard}: {len(r.packed)} fit(s) of this element packed ({n_spec} with "
         f"spectra){'; ' + '; '.join(notes) if notes else ''}; {len(elsewhere)} finished elsewhere; "
@@ -956,18 +887,7 @@ def _busy_stems(local):
         pd = open(os.path.join(local, "current_pass")).read().strip()
     except FileNotFoundError:
         return set()
-    busy = set()
-    for k in ("w.fit", "w.post"):
-        try:
-            lines = [l.split() for l in open(os.path.join(pd, k))]
-        except FileNotFoundError:
-            continue
-        for f in lines:
-            if len(f) == 4:
-                b = f"{f[1]}_{f[2]}_seed{f[3]}"
-                if not (os.path.exists(os.path.join(pd, b + ".rc")) or os.path.exists(os.path.join(pd, b + ".skip"))):
-                    busy.add(b)
-    return busy
+    return unfinished_stems(pd)
 
 
 def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
@@ -1067,7 +987,7 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
     except (OSError, SH.ShardError, SH.ShardIOError) as e:
         out(f"pack: FAILED appending to {tarp}: {e!r} (nothing committed; retried at the next pack)")
         return EXIT_PACK_FAILED
-    _write_local(os.path.join(r.local, "index.json"), SH.index_bytes(idx))
+    write_atomic(os.path.join(r.local, "index.json"), SH.index_bytes(idx), makedirs=True, fsync=False)
     out(f"pack: {st['fits']} fit(s) and {st['extras']} log(s), {st['bytes'] / 1e6:.1f} MB -> "
         f"{r.shard}.tar: read {st['read_s']:.2f} s, write {st['write_s']:.2f} s, fsync "
         f"{st['fsync_s']:.2f} s, index {st['index_s']:.2f} s, total {time.time() - t0:.2f} s; "

@@ -28,15 +28,34 @@ Not copied from prospector: its error floor max(unc, 0.05 flux). The efsps likel
 
 CSV: efsps_photfit.catalog.read_csv, unchanged (the format of uncover_test.csv).
 
+Both: an object whose id is on more than one row is refused (REPEATED_ID); a catalogue must
+list each object once.
+
     phot = read_photometry(path, ["1212906"])[0]       # efsps_photfit.catalog.Photometry
 """
+import csv
 import os
+from collections import Counter
 from typing import List, Sequence
 
 import numpy as np
 
 from efsps_photfit.catalog import (DR3_BAND_MAP, DR3_FITS_UNIT, FLUX_UNITS, IGNORED_BANDS,
                                    CatalogRefusal, Photometry, _norm_id, read_csv)
+
+#: the end of the refusal of an id on several rows (run_fits records it as bad input)
+REPEATED_ID = "a catalogue must list each object once."
+
+
+def refuse_repeated(path, all_ids, want):
+    """CatalogRefusal if an id of `want` (normalised) is on more than one row of `all_ids`."""
+    n = Counter(all_ids)
+    rep = [i for i in want if n[i] > 1]
+    if rep:
+        rows = {i: [r for r, v in enumerate(all_ids) if v == i] for i in rep[:5]}
+        raise CatalogRefusal(f"{path}: id(s) on more than one row (rows from 0): {rows}; "
+                             + REPEATED_ID)
+
 
 #: JWST/MIRI imaging bands (efsps_photfit.catalog lists them among its JWST bands).
 MIRI_BANDS = frozenset(("f560w", "f770w", "f1000w", "f1130w", "f1280w", "f1500w", "f1800w",
@@ -84,11 +103,13 @@ def read_fits(path: str, ids: Sequence[str], verbose: bool = True,
                   "excluded (fit them only if explicitly asked: include_miri=True / "
                   "--include-miri).", flush=True)
         data = hdu.data
-        index = {_norm_id(v): i for i, v in enumerate(data["id"])}
+        all_ids = [_norm_id(v) for v in data["id"]]
+        index = {v: i for i, v in enumerate(all_ids)}
         want = [_norm_id(i) for i in ids]
         missing = [i for i in want if i not in index]
         if missing:
             raise CatalogRefusal(f"{path}: id(s) {missing[:20]} not found.")
+        refuse_repeated(path, all_ids, want)
         has_mu = "mu" in names
         out = []
         for i in want:
@@ -149,5 +170,14 @@ def read_photometry(path: str, ids: Sequence[str], include_miri: bool = False) -
         return read_fits(path, ids, include_miri=include_miri)
     if low.endswith(".csv"):
         out = read_csv(path, ids)
-        return out if include_miri else [_drop_miri(p) for p in out]
+        with open(path, newline="") as fh:
+            refuse_repeated(path, [_norm_id(r["id"]) for r in csv.DictReader(fh)],
+                            [_norm_id(i) for i in ids])
+        if not include_miri:
+            return [_drop_miri(p) for p in out]
+        if any(b.startswith("jwst_") and b[5:] in MIRI_BANDS for p in out for b in p.bands):
+            raise CatalogRefusal(f"{path}: MIRI bands are fitted only from a MINERVA FITS catalogue, "
+                                 "whose mophongo flag and aperture error the MIRI rule needs; a CSV "
+                                 "has neither.")
+        return out
     raise CatalogRefusal(f"{path}: unrecognised catalogue type (need .fits or .csv).")

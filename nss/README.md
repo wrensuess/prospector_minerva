@@ -331,9 +331,12 @@ use the private MINERVA catalogue subsets read them from `$NSS_PRIVATE/catalogs`
 | the likelihood or emulator | `tests/test_jax_loglike.py`, `tests/test_mass_integrated_likelihood.py` |
 | the sampler (`run_fits.py`, `async_update.py`) | `tests/test_run_fits.py`, `tests/test_async_update.py`, `tests/test_lockstep_wiring.py`, `tests/test_fit_guards.py` |
 | the dust cap | `tests/test_dust_prior.py` |
-| postprocessing, spectra, catalogue | `tests/test_postprocess.py`, `tests/test_generate_spectra.py` |
+| postprocessing, spectra, catalogue | `tests/test_postprocess.py`, `tests/test_generate_spectra.py`, `tests/test_refusals_and_records.py` |
+| the stored posterior or a new prior on finished fits (`posterior_store.py`, `reweight.py`) | `tests/test_posterior_store.py`, `tests/test_reweight.py` |
+| the shared helpers (`utils.py`) | `tests/test_utils.py` (seconds) |
+| catalogue reading or refusals (`read_photometry.py`, `fit_config.py`) | `tests/test_fit_config.py`, `tests/test_refusals_and_records.py` |
 | worker processes (`--worker`, `fit_engine.py`) | `tests/test_compile_once.py` (~10 min) |
-| job scripts, status or shards | `tests/test_pipeline_status.py` (~1 min), `tests/test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
+| job scripts, status or shards | `tests/test_pipeline_status.py` (~1 min), `tests/test_shard_readers.py` (seconds), `tests/test_fit_guards.py`; on the Mac, `blanca/rehearsal/rehearse.py` (~3–4 min), `blanca/rehearsal/lock_race.sh` (~20 s), `blanca/rehearsal/helpers_test.sh` (~2 s); commands in `blanca/README.md` |
 | a new environment | `check_setup.py` (§2) |
 
 ## 8. Known limits

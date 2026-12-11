@@ -19,13 +19,11 @@ Sections:
 
 Every number of a fit's prior lives in its prior file; this module holds no presets.
 """
-import os
-import sys
-
 import numpy as np
 from scipy.special import erf, ndtr, ndtri
 
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
+from utils import add_efsps_to_path                                           # noqa: E402
+add_efsps_to_path()
 from efsps_photfit import priors as P                                          # noqa: E402
 
 
@@ -219,7 +217,8 @@ class TabulatedMassPrior:
                 # row n_nodes: Leja+20 at z = 3 (the low end of the 3-4 blend), unnormalised as
                 # priors.mass_function uses it; rows n_nodes+1 ..: Tacchella+18 at z = 4 .. 12
                 l3 = P.low_z_mass_func(3.0, self.grid)
-                t18 = np.stack([P._t18_at_integer(k, m) for k in range(4, 13)])
+                t18 = np.stack([P.schechter_t18(m, P.PHI_T18[k], P.M_T18[k], P.ALPHA_T18[k])
+                                for k in range(9)])        # T18 at z = 4 ... 12
                 rows += [np.where(inside, l3, 0.0)[None, :], np.where(inside, t18, 0.0)]
         self.pdf_table = np.concatenate(rows)                       # (n_rows, n_grid)
         self.cum_table = self._cum(self.pdf_table)                  # (n_rows, n_grid)
@@ -239,9 +238,7 @@ class TabulatedMassPrior:
         """(N,) z -> row_a, row_b (int), w_a, w_b: the prior at z is w_a*row_a + w_b*row_b."""
         z = np.atleast_1d(np.asarray(z, dtype=float))
         # 0.2 < z <= 3 (and the clamped ends): linear between nodes
-        zc = np.clip(z, Z_LOW_CLAMP, Z_LEJA_MAX)
-        j = np.clip(np.searchsorted(self.z_nodes, zc, side="right") - 1, 0, self.n_nodes - 2)
-        t = (zc - self.z_nodes[j]) / (self.z_nodes[j + 1] - self.z_nodes[j])
+        j, t = _zweights(self.z_nodes, np.clip(z, Z_LOW_CLAMP, Z_LEJA_MAX))
         ra, rb, wa, wb = j, j + 1, 1.0 - t, t
         if self.const_phi:
             return ra, rb, wa, wb
@@ -366,9 +363,7 @@ class ShapedMassPrior(TabulatedMassPrior):
     def rows_and_weights(self, z):
         """(N,) z -> row_a, row_b, w_a, w_b: linear between the two nodes around the clamped z."""
         z = np.atleast_1d(np.asarray(z, dtype=float))
-        zc = np.clip(z, self.z_nodes[0], self.z_nodes[-1])
-        j = np.clip(np.searchsorted(self.z_nodes, zc, side="right") - 1, 0, self.n_nodes - 2)
-        t = (zc - self.z_nodes[j]) / (self.z_nodes[j + 1] - self.z_nodes[j])
+        j, t = _zweights(self.z_nodes, z)
         return j, j + 1, 1.0 - t, t
 
 

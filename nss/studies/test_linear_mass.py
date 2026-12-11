@@ -39,7 +39,7 @@ def check(name, ok, detail):
 
 def test_density(lm, results):
     pt = lm.pt
-    grid = np.asarray(pt._m_grid)
+    grid = np.asarray(pt.m_grid)
     fine = np.unique(np.concatenate([grid, np.linspace(grid[0], grid[-1], 200001)]))
     lp = jax.jit(jax.vmap(lm.log_mass_prior, in_axes=(0, None)))
     ppf = jax.jit(jax.vmap(pt.mass_ppf, in_axes=(0, None)))

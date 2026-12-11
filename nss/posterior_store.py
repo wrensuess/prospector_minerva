@@ -43,6 +43,8 @@ import os
 
 import numpy as np
 
+from utils import kish_ess, weighted_quantiles
+
 FORMAT = "weighted_store_v1"
 OLD_FORMAT = "equal_weight_v0"          # files of 4,000 equal-weight draws, without weights
 #: 16-bit quantisation: q in 0..QMAX
@@ -55,29 +57,6 @@ SOL_BIN, SOL_SEP, SOL_DIP, SOL_WMIN = 0.02, math.log10(1 + 0.15), 0.5, 0.02
 
 
 # ------------------------------------------------------------------ helpers
-def weighted_quantiles(x, w, qs=(0.16, 0.5, 0.84)):
-    """Weighted quantiles (qs as fractions), the interpolation efsps_photfit.fit.weighted_quantiles
-    uses for the fit summary's percentiles (the same operations; test_posterior_store.py checks
-    they agree). NaN values are left out."""
-    x = np.asarray(x, float)
-    ok = np.isfinite(x)
-    if not ok.any():
-        return [np.nan] * len(qs)
-    x, w = x[ok], np.asarray(w, float)[ok]
-    o = np.argsort(x)
-    x, w = x[o], w[o]
-    c = np.cumsum(w)
-    c = (c - 0.5 * w) / c[-1]
-    return [float(np.interp(q, c, x)) for q in qs]
-
-
-def kish_ess(w):
-    """Kish's effective sample size (sum w)^2 / sum w^2."""
-    w = np.asarray(w, float)
-    s = w.sum()
-    return float(s * s / np.sum(w * w)) if s > 0 else 0.0
-
-
 def inclusion_probabilities(w, n, beta=1.0):
     """pi_i = min(1, c w_i^beta) with sum(pi) = n (c found by capping the largest at 1 until
     nothing more is capped). Zero weights get pi = 0. Needs n <= the number of positive weights."""

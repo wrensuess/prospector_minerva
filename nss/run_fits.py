@@ -66,13 +66,13 @@ jax.config.update("jax_enable_x64", True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_model import build
-from efsps_photfit.fit import weighted_quantiles
 from efsps_photfit import config as C
 from efsps_photfit.catalog import CatalogRefusal, _norm_id
-from read_photometry import read_photometry
+from read_photometry import REPEATED_ID, read_photometry
 from likelihood import phot_args
 from priors_nss import use_tabulated_mass_prior
 from provenance import provenance, write_json_atomic
+from utils import WEIGHT_KEEP, kish_ess, weighted_quantiles, write_atomic
 import posterior_store
 import fit_engine
 from async_update import STRATEGIES, nss_algorithm
@@ -275,11 +275,7 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
     c1 = COMPILES.snapshot()
     res["engine"] = {
         "reused": how == "reused", "how": how,
-        "key": {"bands": len(eng.key[0]), "prior_sha256": eng.key[1], "emulator_md5": eng.key[2],
-                "mass_coord": eng.key[3], "mass_prior": eng.key[4], "n_live": eng.key[5],
-                "num_delete": eng.key[6], "num_inner_steps": eng.key[7],
-                "strategy": eng.key[10],
-                "prior_batch": eng.key[8], "emu_dtype": eng.key[9]},
+        "key": {**eng.key._asdict(), "bands": len(eng.key.bands)},
         "prior_fingerprint": eng.fingerprint,
         "build_s": eng.build_s if how != "reused" else 0.0,
         "compile_once_s": eng.compile_s,
@@ -673,7 +669,7 @@ def _summary_head(model, res, phot, args, tag):
     """The summary entries that need no usable posterior weights."""
     w = res["w"]
     with np.errstate(invalid="ignore", divide="ignore"):    # NaN only for "nonfinite" runs
-        ess = 1.0 / np.sum(w ** 2)
+        ess = kish_ess(w)
         logz, logz_err = float(np.mean(res["logz_draws"])), float(np.std(res["logz_draws"]))
     return {
         "id": phot.id, "tag": tag, "n_dim": model.n_dim, "n_bands_used": int(model.valid.sum()),
@@ -701,7 +697,7 @@ def summarise(model, res, phot, args, tag):
     # come with their own 26-d theta, including a posterior draw of logmass per sample
     theta = res["theta"] if "theta" in res else model.prior_transform(res["u"])
     w = res["w"]
-    keep = w > 1e-8 * w.max()
+    keep = w > WEIGHT_KEEP * w.max()
     names = model.free
     out = _summary_head(model, res, phot, args, tag)
     out["percentiles"] = {n: weighted_quantiles(theta[keep, i], w[keep]) for i, n in enumerate(names)}
@@ -742,6 +738,8 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     _refuse_exact_mass_prior(cfg, args.mass_prior)
     if args.resample_dropped < 0:
         raise SystemExit(f"REFUSED: --resample-dropped {args.resample_dropped}: must be >= 0")
+    if args.mass_coord == "marginal" and args.mass_prior != "tabulated":
+        raise SystemExit("REFUSED: --mass-coord marginal needs --mass-prior tabulated")
 
     # deterministic input failures: recorded once as status bad_input (exit code 0, so job
     # scripts judge by the file, and pipeline_status.py never retries it); anything else
@@ -777,8 +775,6 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
           f"emulator {C.net_for_md5(model.emu.md5)} ({model.emu.md5})",
           flush=True)
     print(f"[{phot.id}] {cfg.summary_line()}", flush=True)
-    if args.mass_coord == "marginal" and args.mass_prior != "tabulated":
-        raise SystemExit("--mass-coord marginal needs --mass-prior tabulated")
     res = run_nss_jax(model, args.n_live, args.num_delete, args.num_inner_steps, args.seed,
                       args.termination, args.max_seconds, n_prior_start=args.n_prior_start,
                       strategy=args.strategy,
@@ -1001,13 +997,6 @@ def _rename_claim(q, n, taken):
         raise OSError(f"cannot claim {src}: {e!r} (after recreating {taken})") from e
 
 
-def _write_atomic(path, text):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
-
-
 class _FdRedirect:
     """fd-level redirect of stdout and stderr (C-level output included) to a file."""
 
@@ -1081,7 +1070,7 @@ def worker_main(args):
             _queue_spectra(args.spec_queue, stem, fields[4], info)
         if rc != 0:
             time.sleep(2)
-        _write_atomic(os.path.join(pd, f"{stem}.rc"), f"{rc}\n")
+        write_atomic(os.path.join(pd, f"{stem}.rc"), f"{rc}\n", fsync=False)
         pk = info.get("peak_mb")
         print(f"[worker {name}] {stem} rc {rc} status {info.get('status', '-')} "
               f"{info.get('seconds', 0.0):.0f} s, engine {info.get('engine', '-')}, prior-draw cache "
@@ -1139,7 +1128,7 @@ def _run_item(args, stem, fields):
         try:
             fa = argparse.Namespace(**vars(args))
             fa.catalog, fa.id, fa.priors, fa.out = catalog, gid, f"priors/{prior}.toml", outdir
-            fa.tag, fa.seed = f"{prior}_seed{seed}", int(seed)
+            fa.tag, fa.seed = f"{prior}_seed{seed}", int(seed)   # files <id>_<tag>: utils.fit_stem
             fit_engine.default_allocations()     # memory only: undo the last fit's mmap rule
             pm.start()
             summary = fit_one(fa, t_fit0=t0, elapsed_from="this fit's start (worker mode)",
@@ -1178,11 +1167,12 @@ NO_VALID_PHOTOMETRY = "no valid photometry for this object."
 
 
 def _per_object_refusal(e):
-    """True for the CatalogRefusals about this one object (id absent, no valid
-    magnification), which no retry can fix; False for refusals of the whole catalogue (missing
-    error column, wrong unit, unknown file type), which must fail loudly instead."""
+    """True for the CatalogRefusals about this one object (id absent or on several rows, no
+    valid magnification), which no retry can fix; False for refusals of the whole catalogue
+    (missing error column, wrong unit, unknown file type), which must fail loudly instead."""
     m = str(e)
-    return m.endswith("not found.") or "has no valid magnification" in m or "has invalid mu=" in m
+    return (m.endswith("not found.") or m.endswith(REPEATED_ID)
+            or "has no valid magnification" in m or "has invalid mu=" in m)
 
 
 def write_bad_input(args, reason, t_fit0=None, elapsed_from="process start (imports included)"):

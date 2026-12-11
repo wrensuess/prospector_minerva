@@ -29,9 +29,11 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from utils import EFSPS_PARENT, git, write_atomic
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUNDLE_INFO = os.path.join(HERE, "BUNDLE_INFO.txt")
-EFSPS_DIR = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
+EFSPS_DIR = EFSPS_PARENT
 LIBRARIES = ("jax", "jaxlib", "blackjax", "numpy", "scipy", "h5py", "astropy")
 SLURM_VARS = ("SLURM_JOB_ID", "SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID", "SLURM_RESTART_COUNT")
 CODE_SUFFIXES = (".py", ".sh", ".sbatch")
@@ -40,19 +42,10 @@ _CACHE = {}
 
 
 # ------------------------------------------------------------------ code version
-def _git(path, *cmd):
-    """stdout of `git -C path cmd`, or None if git fails (not a checkout, no git)."""
-    try:
-        r = subprocess.run(["git", "-C", path, *cmd], capture_output=True, text=True, timeout=20)
-    except Exception:
-        return None
-    return r.stdout if r.returncode == 0 else None
-
-
 def _modified(path, rel="."):
     """Files that make the checkout 'dirty' (see the module doc), as git prints them
     (relative to the repo root)."""
-    out = _git(path, "status", "--porcelain", "--untracked-files=all", "--", rel)
+    out = git(path, "status", "--porcelain", "--untracked-files=all", "--", rel)
     if out is None:
         return None
     files = []
@@ -68,12 +61,12 @@ def _git_version(path, tracked_file):
     """Commit, branch, dirty flag and modified files of the checkout holding `path`; None
     unless `tracked_file` (relative to path) is tracked there, so code unpacked inside
     some unrelated repository is not credited to that repository's commit."""
-    if _git(path, "ls-files", "--error-unmatch", tracked_file) is None:
+    if git(path, "ls-files", "--error-unmatch", tracked_file) is None:
         return None
-    head = _git(path, "rev-parse", "HEAD")
+    head = git(path, "rev-parse", "HEAD")
     if head is None:
         return None
-    branch = (_git(path, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    branch = (git(path, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
     mod = _modified(path)
     return {"commit": head.strip(), "branch": branch, "dirty": bool(mod), "modified": mod or []}
 
@@ -240,13 +233,4 @@ def fsync_path(path):
 def write_json_atomic(path, obj, indent=1):
     """Write obj as JSON to path atomically: tmp file, fsync, os.replace. Non-finite floats
     become null and allow_nan=False makes sure no NaN/Infinity token gets through."""
-    tmp = f"{path}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "w") as fh:
-            json.dump(finite_or_none(obj), fh, indent=indent, allow_nan=False)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    write_atomic(path, json.dumps(finite_or_none(obj), indent=indent, allow_nan=False))

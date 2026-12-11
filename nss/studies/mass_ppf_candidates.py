@@ -15,7 +15,7 @@ from efsps_photfit import priors as P
 
 def mass_ppf_twopoint(pt):
     """(1) p0, p1 = the mass function evaluated at grid[i], grid[i+1] (not gathered)."""
-    grid, h = pt._m_grid, pt._m_h
+    grid, h = pt.m_grid, pt._m_h
     def f(u, z):
         pdf = J.mass_function(z, grid, pt._m_const_phi, pt._m_bounds)
         cum = J._cum_trapz(pdf, h)
@@ -37,17 +37,17 @@ def _tail(target, c0, p0, p1, x_i, h_i, grid):
 
 def make_tables(pt):
     """numpy's own values: T18 at z = 4..12 and Leja+20 at z = 3, on the mass grid."""
-    g = np.asarray(pt._m_grid)
+    g = np.asarray(pt.m_grid)
     m = 10 ** g
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        t18 = np.stack([P._t18_at_integer(k, m) for k in range(4, 13)])     # (9, M)
+        t18 = np.stack([P.schechter_t18(m, P.PHI_T18[k], P.M_T18[k], P.ALPHA_T18[k]) for k in range(9)])  # (9, M): z = 4 ... 12
         l3 = P.low_z_mass_func(3.0, g)
     return jnp.asarray(t18), jnp.asarray(l3)
 
 
 def mass_function_tables(pt, t18, l3):
     """(2) priors.mass_function (const_phi=False) with every z>3 piece from tables."""
-    grid, lo, hi = pt._m_grid, *pt._m_bounds
+    grid, lo, hi = pt.m_grid, *pt._m_bounds
     def f(z, logm, idx=None):
         T = t18 if idx is None else t18[:, idx]
         L3 = l3 if idx is None else l3[idx]
@@ -66,7 +66,7 @@ def mass_function_tables(pt, t18, l3):
 
 def mass_ppf_tables_twopoint(pt):
     """(1) + (2)."""
-    grid, h = pt._m_grid, pt._m_h
+    grid, h = pt.m_grid, pt._m_h
     t18, l3 = make_tables(pt)
     mf = mass_function_tables(pt, t18, l3)
     def f(u, z):

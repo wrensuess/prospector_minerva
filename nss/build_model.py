@@ -5,7 +5,9 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
+from utils import add_efsps_to_path
+
+add_efsps_to_path()
 from efsps_photfit import config as C
 from efsps_photfit.emulator import PhotEmulator
 from efsps_photfit.model import FitModel

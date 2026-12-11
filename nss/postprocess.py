@@ -6,9 +6,9 @@ the collected HDF5 files and the FITS catalogue.
 
 What is computed, and from what
   - Percentiles (0.1, 2.3, 15.9, 50, 84.1, 97.7, 99.9; postprocess_parrot.percents) from
-    the FULL weighted NSS posterior, not a resample. Weighted quantiles use efsps-photfit's
-    convention (fit.weighted_quantiles: midpoint CDF, linear interpolation), so the 50th
-    matches the fit summary's median exactly.
+    the FULL weighted NSS posterior, not a resample, with utils.weighted_percentiles (efsps-
+    photfit's convention: midpoint CDF, linear interpolation). The fit summary uses the same
+    function, so the 50th matches its median exactly.
   - Every sample has all 26 parameters, logmass included: with mass integrated out of the
     likelihood, run_fits draws one logmass per sample from its posterior given the other 25
     (MassMarginal.sample_logmass).
@@ -39,8 +39,8 @@ What is computed, and from what
     parameter, the derived quantities, the 10 per-bin SFRs and loglike.
   - NOT HERE: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
     library and are added afterwards by generate_spectra.py, a separate restartable pass.
-    Until then the file says so in attrs["spectra"], and the catalogue leaves those columns
-    out.
+    Until then the file says so in attrs["spectra"], and in the catalogue those columns are
+    NaN for the galaxy (make_catalog.py lists it in missing_spectra.txt).
 
 Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
   attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples, percents,
@@ -86,10 +86,12 @@ from datetime import datetime, timezone
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
+from utils import add_efsps_to_path                            # noqa: E402
+add_efsps_to_path()
 from efsps_photfit.sfh import agebins_batch, mass_fractions   # noqa: E402
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 import provenance as prov                                      # noqa: E402
+from utils import WEIGHT_KEEP, weighted_percentiles            # noqa: E402
 
 FORMAT_VERSION = 3              # raise on a layout/definition change: pipeline_status redoes others
 #: Surviving-mass table: Chabrier (make_inputs/build_survival_table.py), because the stellar library
@@ -101,10 +103,8 @@ N_DRAWS = 1000                                                 # postprocess_par
 SFR_TIMES_YR = np.array([1e7, 3e7, 1e8])                        # 10, 30, 100 Myr
 SFH_TBINS = 100                                                # postprocess_parrot tbins
 CHUNK = 5000              # rows per block: bounds memory, changes no number (~1-2 s per fit either way)
-WEIGHT_KEEP = 1e-8           # samples with w <= this x max(w) are dropped, as run_fits.summarise
 LOG_OF = {"log_fagn": "fagn", "log_agn_tau": "agn_tau", "log_duste_gamma": "duste_gamma"}
-SPECTRA_STATUS = ("not computed: needs E-FSPS SpecModel with the stellar library the w256 "
-                  "emulator was trained on (c3k_a-mist-chabrier does not reproduce it)")
+SPECTRA_STATUS = "not computed yet: generate_spectra.py adds the spectra and rest-frame colours"
 
 _SURV = None
 
@@ -117,31 +117,6 @@ def surviving_fraction():
 
 
 # ------------------------------------------------------------------ statistics
-def weighted_percentiles(x, w, percents=PERCENTS):
-    """Weighted percentiles along axis 0, efsps-photfit's convention (fit.weighted_quantiles:
-    cumulative weight at each sorted point's midpoint, linear interpolation, clamped at the
-    ends). x (N,) -> (P,); x (N, M) -> (M, P). Non-finite values are ignored per column."""
-    x = np.asarray(x, float)
-    one = x.ndim == 1
-    x2 = x[:, None] if one else x.reshape(x.shape[0], -1)
-    q = np.asarray(percents, float) / 100.0
-    out = np.full((x2.shape[1], q.size), np.nan)
-    w = np.asarray(w, float)
-    for j in range(x2.shape[1]):
-        col = x2[:, j]
-        ok = np.isfinite(col)
-        if not ok.any():
-            continue
-        o = np.argsort(col[ok], kind="stable")
-        xs, ws = col[ok][o], w[ok][o]
-        c = np.cumsum(ws)
-        c = (c - 0.5 * ws) / c[-1]
-        out[j] = np.interp(q, c, xs)
-    if one:
-        return out[0]
-    return out.reshape(x.shape[1:] + (q.size,))
-
-
 # ------------------------------------------------------------------ derived quantities
 def sfh_quantities(values, n):
     """Per sample: SFH bin edges, per-bin SFR, SFRs over SFR_TIMES_YR, mwa, surviving mass.
@@ -265,15 +240,15 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
     # percentiles
     perc = {}
     for i, name in enumerate(names):
-        perc[name] = weighted_percentiles(theta[:, i], w)
+        perc[name] = weighted_percentiles(theta[:, i], w, PERCENTS)
     for lname, lin in LOG_OF.items():
         if lin in model.col:
-            perc[lname] = weighted_percentiles(np.log10(theta[:, model.col[lin]]), w)
+            perc[lname] = weighted_percentiles(np.log10(theta[:, model.col[lin]]), w, PERCENTS)
     perc["total_mass"] = perc["logmass"]
-    perc["stellar_mass"] = weighted_percentiles(q["stellar_mass"], w)
-    perc["mwa"] = weighted_percentiles(q["mwa"], w)
-    perc["sfr"] = weighted_percentiles(q["sfr"], w)            # (3, 7)
-    perc["ssfr"] = weighted_percentiles(q["ssfr"], w)
+    perc["stellar_mass"] = weighted_percentiles(q["stellar_mass"], w, PERCENTS)
+    perc["mwa"] = weighted_percentiles(q["mwa"], w, PERCENTS)
+    perc["sfr"] = weighted_percentiles(q["sfr"], w, PERCENTS)            # (3, 7)
+    perc["ssfr"] = weighted_percentiles(q["ssfr"], w, PERCENTS)
     if "zred" not in model.col:                                # fixed-redshift fit
         perc["zred"] = np.full(PERCENTS.size, float(model.fixed["zred"]))
 
@@ -288,15 +263,15 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
     for a in range(0, SFH_TBINS, 25):                          # columns in blocks: memory
         b = min(a + 25, SFH_TBINS)
         sfh_perc[a:b] = weighted_percentiles(
-            sfh_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b]), w)
+            sfh_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b]), w, PERCENTS)
         mf = mass_formed_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b])
-        mf_perc[a:b] = weighted_percentiles(mf, w)
-        mfrac_perc[a:b] = weighted_percentiles(mf / m_tot[:, None], w)
+        mf_perc[a:b] = weighted_percentiles(mf, w, PERCENTS)
+        mfrac_perc[a:b] = weighted_percentiles(mf / m_tot[:, None], w, PERCENTS)
     perc["sfh"] = sfh_perc
     perc["mformed_cum"] = mf_perc
     perc["mformed_cum_frac"] = mfrac_perc
 
-    flux_perc = weighted_percentiles(f_mod, w)                  # (nb, 7)
+    flux_perc = weighted_percentiles(f_mod, w, PERCENTS)                  # (nb, 7)
 
     # best fit: the sample with the largest likelihood at its own mass
     ib = int(np.argmax(loglike))

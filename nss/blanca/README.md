@@ -296,7 +296,7 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
   recorded, the `.out` shows `!! CIRCUIT BREAKER` with the first error lines of the logs, and the
   element requeues itself once (it may land on another node). A second trip in a row stops it
   (exit 6): fix the setup (missing catalogue, broken env, full disk) and resubmit.
-- `"status": "bad_input"` (the id is not in its catalogue, no usable band): `BAD_INPUT`, final,
+- `"status": "bad_input"` (the id is not in its catalogue or is on more than one row, no usable band): `BAD_INPUT`, final,
   never retried or counted, listed with its reason; it does not make the element fail. Delete
   that json to retry it (e.g. after fixing the catalogue).
 - Preempted: Slurm requeues it (`--requeue`); on its SIGTERM the element packs what is finished

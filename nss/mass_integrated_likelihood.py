@@ -97,10 +97,10 @@ class MassMarginal:
     def __init__(self, model, n_coarse=None, n_fine=N_FINE, dust_cap=None):
         self.ll = JaxLogLike(model)
         pt = self.pt = self.ll.pt
-        if not pt._m_tab:
+        if not pt.m_tab:
             raise ValueError("needs the tabulated mass prior (use_tabulated_mass_prior).")
         col = model.col
-        if "logzsol" not in col or pt._ratio_cols.size == 0:
+        if "logzsol" not in col or pt.ratio_cols.size == 0:
             raise ValueError("expects free logzsol and SFH ratios.")
         self.n_full = model.n_dim
         self.im = col["logmass"]
@@ -112,15 +112,15 @@ class MassMarginal:
         self.c_zsol = col["logzsol"]
         self.x_zsol = xi[self.c_zsol]
         self.zsol_lo, self.zsol_hi = (float(v) for v in model.bounds["logzsol"])
-        self.c_r = pt._ratio_cols                              # theta columns of the ratios
+        self.c_r = pt.ratio_cols                              # theta columns of the ratios
         self.x_r = np.array([xi[c] for c in self.c_r])
-        self.r_j = pt._ratio_j
-        self.r_lo, self.r_hi = pt._ratio_lo, pt._ratio_hi
-        self.hw, self.ts = pt._hw, pt._ts
-        tab = np.asarray(pt._ratio_table)[:, self.r_j]          # expected ratios on z_eff nodes
+        self.r_j = pt.ratio_j
+        self.r_lo, self.r_hi = pt.ratio_lo, pt.ratio_hi
+        self.hw, self.ts = pt.hw, pt.ts
+        tab = np.asarray(pt.ratio_table)[:, self.r_j]          # expected ratios on z_eff nodes
         self.y_lo = jnp.asarray(tab.min(axis=0) - self.hw)
         self.y_hi = jnp.asarray(tab.max(axis=0) + self.hw)
-        self.simple = [(xi[c], c, kind, lo, hi, args) for c, kind, lo, hi, args in pt._simple]
+        self.simple = [(xi[c], c, kind, lo, hi, args) for c, kind, lo, hi, args in pt.simple]
         self.m_lo, self.m_hi = float(model.mprior.lo), float(model.mprior.hi)
         mg = np.asarray(model.mprior.grid)
         self.m_dx = float(mg[1] - mg[0])                       # the mass prior's node spacing
@@ -172,17 +172,17 @@ class MassMarginal:
         pt = self.pt
         from efsps_photfit import sfh as S
         zlo, zhi = S.Z_SHIFT_CLAMP
-        s0, s1 = np.log10(pt._age_zmax), np.log10(pt._age_zmin)
+        s0, s1 = np.log10(pt.age_zmax), np.log10(pt.age_zmin)
         s = jnp.linspace(s0, s1, n_s)
 
         def exact(si):
-            shifted = jnp.clip(10.0 ** si, 0.1, pt._age0 - 0.1)
+            shifted = jnp.clip(10.0 ** si, 0.1, pt.age0 - 0.1)
             ze = pt.z_of_age(shifted)
-            ze = jnp.where(shifted <= pt._age_zmax, zhi,
-                           jnp.where(shifted >= pt._age_zmin, zlo, ze))
+            ze = jnp.where(shifted <= pt.age_zmax, zhi,
+                           jnp.where(shifted >= pt.age_zmin, zlo, ze))
             lz = jnp.log(jnp.clip(ze, zlo, zhi))
-            return jax.vmap(lambda col: jnp.interp(lz, pt._log_zeff, col),
-                            in_axes=1)(pt._ratio_table)[self.r_j]
+            return jax.vmap(lambda col: jnp.interp(lz, pt.log_zeff, col),
+                            in_axes=1)(pt.ratio_table)[self.r_j]
 
         self._s0, self._ds = float(s0), float((s1 - s0) / (n_s - 1))
         self._n_s = int(n_s)
@@ -208,7 +208,7 @@ class MassMarginal:
     # ------------------------------------------------------------------ coordinates
     def _z(self, x):
         if self.x_z is None:
-            return jnp.asarray(self.pt._z_fixed, dtype=x.dtype)
+            return jnp.asarray(self.pt.z_fixed, dtype=x.dtype)
         return self.pt.z_ppf(x[self.x_z])
 
     def zsol(self, x):
@@ -234,7 +234,7 @@ class MassMarginal:
         if u.shape[-1] != self.n_full:          # JAX would clamp out-of-range indices silently
             raise ValueError(f"x_from_u needs {self.n_full}-d standard cube draws, got {u.shape[-1]}")
         pt = self.pt
-        z = pt._z_fixed if self.c_z is None else pt.z_ppf(u[self.c_z])
+        z = pt.z_fixed if self.c_z is None else pt.z_ppf(u[self.c_z])
         m = pt.mass_ppf(u[self.im], z)
         th = pt(u)                                              # standard transform
         off = truncated_t2_ppf(u[self.c_r], self.hw, self.ts)
@@ -255,13 +255,13 @@ class MassMarginal:
         pt = self.pt
         z = self._z(x)
         ra, rb, wa, wb = pt.tab_rows_and_weights(z)
-        pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
-        norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
-        lp_m = jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
+        pdf = wa * pt.tab_pdf[ra] + wb * pt.tab_pdf[rb]
+        norm = wa * pt.tab_cum[ra, -1] + wb * pt.tab_cum[rb, -1]
+        lp_m = jnp.log(jnp.interp(m, pt.m_grid, pdf)) - jnp.log(norm)
         # p(Z | m): truncated normal (jax_prior_transform.JaxPriorTransform.__call__)
         zs = self.zsol(x)
-        loc = jnp.interp(m, pt._mm_x, pt._mm_p50)
-        sig = jnp.interp(m, pt._mm_x, pt._mm_p84) - jnp.interp(m, pt._mm_x, pt._mm_p16)
+        loc = jnp.interp(m, pt.mm_x, pt.mm_p50)
+        sig = jnp.interp(m, pt.mm_x, pt.mm_p84) - jnp.interp(m, pt.mm_x, pt.mm_p16)
         a = ndtr((self.zsol_lo - loc) / sig)
         b = ndtr((self.zsol_hi - loc) / sig)
         t = (zs - loc) / sig
@@ -335,12 +335,12 @@ class MassMarginal:
         """log q(m; x) on a vector of m, with the expected ratios exp_r (M, n_r) given."""
         pt = self.pt
         ra, rb, wa, wb = pt.tab_rows_and_weights(z)
-        pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
-        norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
-        lp_m = jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
+        pdf = wa * pt.tab_pdf[ra] + wb * pt.tab_pdf[rb]
+        norm = wa * pt.tab_cum[ra, -1] + wb * pt.tab_cum[rb, -1]
+        lp_m = jnp.log(jnp.interp(m, pt.m_grid, pdf)) - jnp.log(norm)
         zs = self.zsol(x)
-        loc = jnp.interp(m, pt._mm_x, pt._mm_p50)
-        sig = jnp.interp(m, pt._mm_x, pt._mm_p84) - jnp.interp(m, pt._mm_x, pt._mm_p16)
+        loc = jnp.interp(m, pt.mm_x, pt.mm_p50)
+        sig = jnp.interp(m, pt.mm_x, pt.mm_p84) - jnp.interp(m, pt.mm_x, pt.mm_p16)
         a = ndtr((self.zsol_lo - loc) / sig)
         b = ndtr((self.zsol_hi - loc) / sig)
         t = (zs - loc) / sig
