@@ -1,75 +1,62 @@
-"""Where each fit of a task list stands, and what still has to run: the restart logic of the
-Blanca task-list jobs (blanca/tasklist_layout.sbatch), also usable by hand to check a run.
+"""Where each fit of a task list stands and what still has to run (task-list job restarts).
 
-Each task-list line (CATALOG ID PRIOR SEED; PRIOR names priors/<PRIOR>.toml) is one fit, stem
-<PRIOR>/<ID>_<PRIOR>_seed<SEED> (RESULTS_ROOT: --results-root, default <root>/results).
+Run by blanca/tasklist_layout.sbatch before and after each stage, and by hand to check a run.
+Each task-list line CATALOG ID PRIOR SEED (PRIOR names priors/<PRIOR>.toml) is one fit, with stem
+<PRIOR>/<ID>_<PRIOR>_seed<SEED>, under RES = <RESULTS_ROOT>/<RUN> (default <root>/results/<RUN>).
 
-Where finished fits are (shards.py): each array element packs its finished fits into ONE shard,
-<RESULTS_ROOT>/<RUN>/shards/<first>-<last>.tar with its index <first>-<last>.idx.json. By hand,
-every shard index of the run is read (one listing, one read and one stat per shard: seconds for
-a 230,000-fit run; --verify also reads every packed member and checks its crc32), then the
-per-file layout <RESULTS_ROOT>/<RUN>/<PRIOR>/ of runs made before shards, for fits in no shard.
-A packed fit is DONE (or BAD_INPUT, or SPEC if packed before its spectra) from its index entry;
-fits not packed yet show as FIT. In a job (--local DIR, the element's node-local folder), the
-per-fit files are under DIR/res/<PRIOR>/ and nothing on the shared filesystem is read except by
---prepare (job start: repair the shard, copy its index, note fits finished elsewhere) and --pack
-(append finished fits to the shard); a fit finished on local disk but not packed is PACK.
-Failure counts stay in <RESULTS_ROOT>/<RUN>/.state/ (mirrored on local disk in a job).
+Where results are. Each array element packs its finished fits into one shard (shards.py),
+RES/shards/<first>-<last>.tar plus its index <first>-<last>.idx.json; a packed fit is DONE,
+BAD_INPUT, or SPEC (packed before its spectra) from its index entry alone. A fit in no shard is
+judged from its files in RES/<PRIOR>/ (the layout of runs written without shards). By hand, every
+shard index is read (--verify also reads every member and checks its crc32); a fit finished on a
+node's local disk but not packed yet shows as FIT. In a job (--local DIR, the element's node-local
+folder) the per-fit files are under DIR/res/<PRIOR>/, and only --prepare (job start: repair the
+shard, copy its index, note fits finished elsewhere) and --pack (append finished fits to the shard)
+touch the shared filesystem. Failure counts are in RES/.state/<stem>.json, so they survive
+requeues (mirrored in DIR/state/ in a job).
 
-A fit's state from its files (nothing is trusted that a killed process could have left half
-written):
-
-  FIT       no fitted json: missing, truncated, unreadable, or a json whose "status" says the fit
-            did not succeed ("timed_out", "capped", "nonfinite"); or a fitted json but no valid
-            _post.h5 and no full .npz to postprocess from: (re)run the fit (nss_jax.py, which
-            postprocesses at its end and writes the json LAST).
-  POST      fitted json, no valid _post.h5, but a readable full .npz (nss_jax.py keeps it when its
-            own postprocessing fails): rerun postprocess_nss.py on it.
-  SPEC      fitted json and valid _post.h5, no spectra yet (spectra_nss.py), when spectra are wanted.
+States, from the files alone (nothing a killed process could leave half written is trusted):
+  FIT       no fitted json (missing, truncated, unreadable, or "status" timed_out / capped /
+            nonfinite), or a fitted json with neither a valid _post.h5 nor a readable full .npz:
+            (re)run the fit (run_fits.py postprocesses at its end and writes the json LAST).
+  POST      fitted json, no valid _post.h5, a readable full .npz (run_fits.py keeps it when its
+            own postprocessing fails): rerun postprocess.py on it.
+  SPEC      fitted json and valid _post.h5, spectra wanted but missing (generate_spectra.py).
   DONE      everything there.
-  BAD_INPUT the fit's json has "status": "bad_input" (nss_jax.py found nothing to fit: the id is
-            not in the catalogue, no usable band). Final: never retried, never a failure; listed
-            with its reason. Delete the json to retry it.
-  GAVE_UP   a stage that already failed --max-fails times (see "Failures" below).
+  BAD_INPUT json "status": "bad_input" (nothing to fit: id not in the catalogue, no usable band).
+            Final: never retried, never a failure. Delete the json to retry it.
+  GAVE_UP   the stage already failed --max-fails times.
+  PACK      job mode only: finished on local disk, not in the shard yet.
+A json is fitted if it has "status": "ok" and a "logZ", or no "status", a "logZ" and no
+"timed_out": true.
 
-A json counts as fitted if it is valid and has "status": "ok", or (files written before the
-status key existed) no "status" but a "logZ" and no "timed_out": true.
+A _post.h5 is valid if it has postprocess.py's FORMAT_VERSION (an older one is redone), every
+object can be visited and every dataset's last element read, datasets that cannot end in zero do
+not (a truncated or zero-filled file can still open), shapes agree with each other and with the
+fit summary stored in it, and its logZ is the json's (else json and _post.h5 come from different
+fits). Spectra are done when its "spectra" attribute starts with generate_spectra.DONE and the
+spectra datasets pass the same checks. An unreadable file is read again a few times, then counted
+as damaged. Each look inside runs in a forked child killed after H5_TIMEOUT s, because a damaged
+file can make the HDF5 library hang or crash.
 
-A valid _post.h5: opens; has the current FORMAT_VERSION of postprocess_nss.py (an older one is
-redone); every object in it can be visited and the last element of every dataset read (catches a
-truncated or zero-filled file that still opens); dataset shapes agree with each other and with
-the fit summary stored in it; its logZ is the one in the fit's json (an old json next to a new
-_post.h5, or the reverse, is not a valid pair). Spectra are done when the file's "spectra"
-attribute starts with spectra_nss.DONE and the spectra datasets pass the same checks.
-A file that exists but cannot be read (an I/O error, e.g. a network filesystem hiccup) is read
-again a few times; if it stays unreadable it is treated as damaged and reported as such. The
-look inside a _post.h5 runs in a forked child that is killed after H5_TIMEOUT (60 s): a damaged
-file can make the HDF5 library hang or crash, which then counts as damaged instead of stalling.
-Each results directory is listed once per invocation (the scan is linear in the number of files).
+Failures (--record-failures, after each pass). A fit or postprocessing rerun is charged only on
+evidence that it ended without its output: its exit-code file <rc-dir>/<stem>.rc exists and it is
+still undone, or its json says timed_out / capped / nonfinite. The .rc is written when the fit
+ends by its worker (run_fits.py --worker), or by the worker's job line if the worker died; for a
+postprocessing rerun, by its task line. No .rc means killed with the job (preemption, requeue,
+mpirun's death) or never taken from the fit queue <rc-dir>/fitq: never a failure. A spectra galaxy
+is charged only if its process ended (list.rc) after starting it (list.started, written by
+generate_spectra.py --progress) and it has no spectra. Circuit breaker, exit 12 with nothing
+recorded and the logs' first error lines printed: among the fits (galaxies) that ended in this
+pass and had not failed before, at least --breaker-min and at least --breaker-frac failed; or
+every fit worker (<rc-dir>/workers, <name>.rc, <name>.claimed) or spectra process that ended
+failed before starting any fit (galaxy). Then the node or the setup is at fault, not the galaxies.
 
-Failures (--record-failures, run by the job script after each pass): a fit or postprocessing
-rerun counts as failed only on evidence that it ended without its output: its exit code file
-(<rc-dir>/<stem>.rc) is there and the fit is still undone, or its json reports "timed_out" /
-"capped" / "nonfinite". A fit's exit code is written after the fit ends by the fit worker that ran
-it (nss_jax.py --worker), or by the worker's job line if the worker died during that fit; a
-postprocessing rerun's by its task line after the process ends. A fit without an exit code file
-was killed with the whole job (preemption, requeue, mpirun's death) or never taken from the
-pass's fit queue (<rc-dir>/fitq), which is never a failure. A spectra galaxy is charged only if
-its process ended (list.rc) after STARTING it (list.started, written by spectra_nss.py
---progress) and it has no spectra; galaxies the process never reached are not charged. Circuit
-breaker: if, among fits (galaxies) that had not failed before, at least --breaker-min that ended
-in this pass failed, and they are at least --breaker-frac of those that ended, or every spectra
-process (or every fit worker, <rc-dir>/workers: <name>.rc and <name>.claimed) that ended failed
-before starting any galaxy (fit), the node or the setup is at fault, not the galaxies: nothing is
-recorded, a diagnosis with the first error lines of the logs is printed, and the exit status is
-12. Failure counts live in <RESULTS_ROOT>/<RUN>/.state/<stem>.json, so they survive requeues.
-
-READ-ONLY by default: a status run by hand changes nothing. --clean (the job script, between
-passes, while it holds the element's lock) also removes stale temporary files of killed
-processes, keeps the log of a fit about to be redone as .log.prev<k>, and removes the stale json,
-_post.h5, .npz and _draws.npz of every fit scheduled for a refit (and the invalid _post.h5 of a
-postprocessing rerun), so that a fit killed later can never leave an old json next to a new
-_post.h5.
+Read-only by default. --clean (job script only, between passes, holding the element's lock) also
+removes temporary files of killed processes, keeps the log of a fit about to be redone as
+.log.prev<k>, and removes the json, _post.h5, .npz and _draws.npz of every fit to be refitted (and
+the invalid _post.h5 of a postprocessing rerun), so a fit killed later cannot leave an old json
+next to a new _post.h5.
 
     # what the job script runs before each stage; writes PREFIX.fit / PREFIX.post (task-list
     # lines) or PREFIX.spec.<k> (lists of _post.h5 paths, NSPEC chunks)
@@ -84,9 +71,9 @@ _post.h5.
     python pipeline_status.py ... --first F --last G --local L --job-ref J --prepare
     python pipeline_status.py ... --first F --last G --local L --job-ref J --pack [--lock-wait S]
 
-Exit status (chosen not to collide with Python's own 1 = uncaught exception, 2 = usage error):
+Exit status (chosen not to collide with Python's 1 = uncaught exception and 2 = usage error):
    0  every fit DONE or BAD_INPUT (--record-failures: failures recorded normally)
-  10  work left that will be retried (FIT / POST / SPEC)
+  10  work left that will be retried (FIT / POST / SPEC, or PACK in a job)
   11  nothing left to retry, but some fits GAVE_UP (listed)
   12  --record-failures only: circuit breaker tripped, nothing recorded
   13  the task list has a malformed line (line number printed)
@@ -96,11 +83,10 @@ Exit status (chosen not to collide with Python's own 1 = uncaught exception, 2 =
       written; the job script requeues the element, whose next start repairs and re-reads it)
   17  --prepare: the shared filesystem keeps failing reads (nothing changed; requeue)
   18  --prepare: another shard of the run overlaps this element's lines (CHUNK changed in a run)
-Imports only h5py (no numpy/jax/efsps), so it is fast.
+Imports only h5py and shards.py (no numpy, jax or efsps), so it starts fast.
 """
 import argparse
 import ast
-import io
 import json
 import os
 import re
@@ -111,6 +97,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import shards as SH                                    # noqa: E402
+from utils import fit_stem, retry, unfinished_stems, write_atomic   # noqa: E402
 
 EXIT_DONE, EXIT_WORK_LEFT, EXIT_GAVE_UP, EXIT_BREAKER, EXIT_BAD_TASKLIST = 0, 10, 11, 12, 13
 EXIT_PACK_FAILED, EXIT_PACK_BUSY = 14, 15
@@ -129,9 +116,9 @@ def _const(path, name):
     return ast.literal_eval(m.group(1))                         # a literal: int or str
 
 
-FORMAT_VERSION = _const(os.path.join(HERE, "postprocess_nss.py"), "FORMAT_VERSION")
-N_DRAWS = _const(os.path.join(HERE, "postprocess_nss.py"), "N_DRAWS")
-SPECTRA_DONE = _const(os.path.join(HERE, "spectra_nss.py"), "DONE")
+FORMAT_VERSION = _const(os.path.join(HERE, "postprocess.py"), "FORMAT_VERSION")
+N_DRAWS = _const(os.path.join(HERE, "postprocess.py"), "N_DRAWS")
+SPECTRA_DONE = _const(os.path.join(HERE, "generate_spectra.py"), "DONE")
 
 
 class TaskListError(Exception):
@@ -142,18 +129,13 @@ class TaskListError(Exception):
 def _read_raw(path, waits=READ_WAITS):
     """The file's bytes; None if it does not exist; raises OSError if it exists but stays
     unreadable after len(waits) retries (a transient error on a network filesystem gets time)."""
-    err = None
-    for w in (0.0,) + tuple(waits):
-        if w:
-            time.sleep(w)
-        try:
-            with open(path, "rb") as fh:
-                return fh.read()
-        except FileNotFoundError:
-            return None
-        except OSError as e:
-            err = e
-    raise err
+    def rd():
+        with open(path, "rb") as fh:
+            return fh.read()
+    try:
+        return retry(rd, waits)
+    except FileNotFoundError:
+        return None
 
 
 def json_info(path, waits=READ_WAITS):
@@ -177,7 +159,7 @@ def json_kind(raw):
     if not isinstance(s, dict):
         return "invalid", "json is not an object", None
     st = s.get("status")
-    if st is None:                                     # files from before the status key
+    if st is None:                                     # no status key: judged by logZ / timed_out
         if "logZ" not in s:
             return "invalid", "json has neither status nor logZ", s
         if s.get("timed_out") is True:
@@ -188,10 +170,6 @@ def json_kind(raw):
     if st == "bad_input":
         return "bad_input", str(s.get("reason", "no reason given")), s
     return "failed", str(st), s
-
-
-def json_ok(path):
-    return json_info(path)[0] == "ok"
 
 
 def _h5_checks(f, js):
@@ -210,10 +188,9 @@ def _h5_checks(f, js):
             dsets[name] = obj.shape
             obj[tuple(s - 1 for s in obj.shape)] if obj.size else None   # last element: data there
     f.visititems(visit)
-    # data that cannot be exactly zero: a zero-filled region (a file cut short and padded, or
-    # blocks that never reached the disk) reads as 0 there without any HDF5 error. These
-    # datasets lie throughout the file (draws/loglike, draws/index and obs/err are written last).
-    # In 1052 production files none of them ever ended in 0 (2026-11-16).
+    # datasets whose last value is never 0 in a valid file: a zero-filled region (a file cut
+    # short and padded, or blocks that never reached the disk) reads as 0 without any HDF5
+    # error. They lie throughout the file (draws/loglike, draws/index and obs/err are written last).
     for k, ok in (("draws/loglike", lambda v: v == v and v != 0), ("draws/total_mass", lambda v: v > 0),
                   ("draws/index", lambda v: v > 0), ("obs/err", lambda v: v != v or v > 0),
                   ("bestfit/model_flux", lambda v: v != 0), ("model_flux_percentiles", lambda v: v != 0),
@@ -236,7 +213,7 @@ def _h5_checks(f, js):
             raise ValueError(f"{k} shape {dsets.get(k)} does not match {nb} bands")
     npc = len(f.attrs["percents"])
     bad = [n for n, s in dsets.items() if n.startswith("percentiles/") and not n.endswith("_map")
-           and (not s or s[-1] != npc)]                  # *_map: the best fit's values (spectra_nss)
+           and (not s or s[-1] != npc)]                  # *_map: the best fit's values (generate_spectra)
     if bad:
         raise ValueError(f"percentiles without {npc} columns: {bad[:3]}")
     s = json.loads(f["fit"].attrs["summary_json"])
@@ -271,7 +248,8 @@ def _same(a, b):
 def _h5_check_once(path, js):
     """(state, detail) from one look inside the file: run in a child process (os.fork) that is
     killed after H5_TIMEOUT s, because the HDF5 library can loop forever (or crash) on a damaged
-    file: a _post.h5 whose last 1% was zero-filled hung h5py reading an attribute (2026-11-17)."""
+    file (e.g. h5py hangs reading an attribute of a _post.h5 whose last 1% is zero-filled).
+    The child sends [state, detail] back as JSON through a pipe; no data means it crashed."""
     import select
     import signal
     import h5py                                        # imported once here, inherited by each child
@@ -318,7 +296,7 @@ def post_info(path, js=None, waits=READ_WAITS):
     that stays unreadable, or that hangs or crashes the HDF5 library), 'post' (valid, no spectra)
     or 'spectra'. js: the fit's json data."""
     err = None
-    for attempt, w in enumerate((0.0,) + tuple(waits[-1:])):   # the content: two attempts
+    for attempt, w in enumerate((0.0,) + tuple(waits[-1:])):   # the content check: two attempts
         if w:
             time.sleep(w)
         try:
@@ -337,13 +315,13 @@ def post_info(path, js=None, waits=READ_WAITS):
 
 
 def post_state(path, js=None):
-    """Backwards-compatible: None (not usable), 'post' or 'spectra'."""
+    """post_info reduced to None (absent or not usable), 'post' or 'spectra'."""
     st, _ = post_info(path, js)
     return st if st in ("post", "spectra") else None
 
 
 def npz_ok(path):
-    """A readable full sample file (zip intact, the arrays postprocess_nss.py needs)."""
+    """A readable full sample file (zip intact, the arrays postprocess.py needs)."""
     try:
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
@@ -391,12 +369,12 @@ class Run:
 
     By hand (local=None): every shard index of the run is read (RES/shards; only the shards
     whose line range overlaps --first/--last if given), then, for fits in no shard, the per-file
-    layout RES/<PRIOR>/ of runs made before shards (one listing per folder).
+    layout RES/<PRIOR>/ (one listing per folder).
     In a job (local=DIR, the element's node-local folder): the per-fit files are under
     DIR/res/<PRIOR>/, the element's shard index is the copy DIR/index.json (kept by --prepare and
-    --pack), fits finished elsewhere (old layout, other shards) are in DIR/elsewhere.json, and
-    failure counts are read from the mirror DIR/state/. Nothing on the shared filesystem is read
-    then, except by --prepare and --pack."""
+    --pack), fits finished in the per-file layout are in DIR/elsewhere.json, and failure counts
+    are read from the mirror DIR/state/. Nothing on the shared filesystem is read then, except by
+    --prepare and --pack."""
 
     def __init__(self, root, run, tasklist, first=None, last=None, results_root=None, waits=READ_WAITS,
                  local=None, shard=None, load_shards=True, verify=False):
@@ -422,7 +400,7 @@ class Run:
 
     def stem(self, line):
         cat, i, prior, seed = line
-        return os.path.join(self.files_res, prior, f"{i}_{prior}_seed{seed}")
+        return os.path.join(self.files_res, prior, fit_stem(i, prior, seed))
 
     # shards --------------------------------------------------------------------------------
     def load_local(self):
@@ -440,74 +418,26 @@ class Run:
     def load_shards(self, verify=False):
         """By hand: every shard index of the run (one listing, one read and one stat each);
         verify: also read every member and check its crc32 (reads all the data: slow)."""
-        sdir = SH.shard_dir(self.res)
-        for name in SH.list_shards(sdir):
+        def in_range(name):
             rng = SH.name_range(name)
-            if self.first and self.last and (rng[1] < self.first or rng[0] > self.last):
-                continue
-            tarp, idxp = SH.paths(sdir, name)
-            try:
-                idx = SH.read_index(idxp)
-            except (SH.ShardError, SH.ShardIOError) as e:
-                self.shard_problems.append((name, str(e)))
-                continue
-            if idx is None:
-                self.shard_problems.append((name, "a tar without its index (the element repairs it "
-                                                  "when it runs again)"))
-                continue
-            self.n_shards += 1
-            fits = idx["fits"]
-            try:
-                size = os.path.getsize(tarp)
-            except OSError as e:
-                self.shard_problems.append((name, f"its tar cannot be read ({e!r})"))
-                continue
-            if size < int(idx["length"]):
-                self.shard_problems.append((name, f"tar shorter than its index ({size} of "
-                                                  f"{idx['length']} B); fits beyond its end not counted"))
-            good = {}
-            with (open(tarp, "rb") if verify else io.BytesIO()) as fh:
-                for s, e in fits.items():
-                    for cand in (e, e.get("prev")):   # a damaged newest entry: the intact older one
-                        if cand is None:
-                            continue
-                        if max(o + n for o, n, c in cand["m"].values()) > size:
-                            why = "beyond the end of the tar"
-                        elif not verify:
-                            why = None
-                        else:
-                            try:
-                                why = SH._check(tarp, cand, size, fh)
-                            except SH.ShardIOError as err:
-                                why = f"unreadable ({err})"
-                        if why is None:
-                            good[s] = cand
-                            break
-                        self.shard_problems.append((name, f"{s}: {why}; " + (
-                            "its previous entry is checked" if cand is e and e.get("prev") else "not counted")))
-            fits = good
-            for s, e in fits.items():
-                old = self.packed.get(s)
-                if old is None or str(e.get("packed_utc")) >= str(old[0].get("packed_utc")):
-                    self.packed[s] = (e, name)
+            return not (self.first and self.last and (rng[1] < self.first or rng[0] > self.last))
+        fits, problems, n_read = SH.read_fits(SH.shard_dir(self.res), keep=in_range, verify=verify)
+        self.shard_problems += problems
+        self.n_shards += n_read
+        self.packed.update(fits)
 
     # one listing per directory ---------------------------------------------------------------
+    # listing(d) -> (names, stale temporary files by fit base name, highest .log.prev<k> by base
+    # name) of directory d, listed once and cached (retried on OSError; a missing d is empty)
     def listing(self, d):
         if d not in self._dirs:
-            names = set()
-            for w in (0.0,) + tuple(self.waits):
-                if w:
-                    time.sleep(w)
-                try:
-                    with os.scandir(d) as it:
-                        names = {e.name for e in it}
-                    break
-                except FileNotFoundError:
-                    break
-                except OSError:
-                    continue
-            else:
-                raise OSError(f"cannot list {d}")
+            def scan():
+                with os.scandir(d) as it:
+                    return {e.name for e in it}
+            try:
+                names = retry(scan, self.waits)
+            except FileNotFoundError:
+                names = set()
             tmps = {}
             prev = {}
             for n in names:
@@ -565,13 +495,7 @@ class Run:
             s["last_error_lines"] = _error_lines(log)
         targets = [self._state_file(stem)] + ([self._state_file(stem, local=True)] if self.local else [])
         for path in targets:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + f".tmp.{os.getpid()}"
-            with open(tmp, "w") as fh:
-                json.dump(s, fh, indent=1)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
+            write_atomic(path, json.dumps(s, indent=1), makedirs=True)
         if self._fails is not None:
             self._fails.add(os.path.basename(self._state_file(stem)))
 
@@ -725,11 +649,122 @@ def _workers(d):
     return ran
 
 
+class _PassTally:
+    """What one pass's lists show: the charged failures [(stem, note, log, fresh)], the counts of
+    ended / killed / never taken / BAD_INPUT, and the processes that ended and those that failed
+    before starting any fit or galaxy (setup_fail [(name, exit code, log)])."""
+
+    def __init__(self):
+        self.charged = []
+        self.killed = self.never = self.ended = self.ended_fresh = self.bad_input = 0
+        self.setup_fail, self.proc_ended = [], 0
+
+    def end(self, fresh):
+        """One fit or galaxy ended; fresh: it had not failed before."""
+        self.ended += 1
+        self.ended_fresh += fresh
+
+
+def _judge_fit_list(r, lf, entries, d, t):
+    """A fits pass's task lines (lf: PREFIX.fit, or PREFIX.post for postprocessing reruns), with
+    exit codes in d."""
+    postrun = lf.endswith(".post")
+    for l in entries:
+        line = l.split()
+        fit = r.classify(line, spectra=False, max_fails=10 ** 9)
+        base = os.path.basename(fit.stem)
+        rc = _rc(os.path.join(d, base + ".rc"))
+        fresh = r.fails(fit.stem).get("fits", 0) == 0
+        kind, detail, _ = json_info(fit.stem + ".json", r.waits)
+        log = fit.stem + ("_postprocess.log" if postrun else ".log")
+        if fit.state == "BAD_INPUT" or fit.pack_as == "BAD_INPUT":
+            t.bad_input += 1
+            t.end(fresh)
+        elif kind == "failed":                         # the fit ended and said why
+            t.end(fresh)
+            t.charged.append((fit.stem, f"status {detail}", log, fresh))
+        elif fit.state in ("FIT", "POST"):
+            if rc is None and not postrun and os.path.exists(os.path.join(d, "fitq", base)):
+                t.never += 1                           # still in the fit queue: no worker took it
+            elif rc is None:
+                t.killed += 1
+            else:
+                t.end(fresh)
+                what = "postprocessing rerun" if postrun else "fit"
+                t.charged.append((fit.stem, f"{what} exit {rc} without its output "
+                                  f"(still {fit.state})", log, fresh))
+        else:
+            t.end(fresh)
+
+
+def _judge_spectra_list(r, lf, entries, t):
+    """A spectra process's list of _post.h5 paths (lf), its exit code lf.rc and the galaxies it
+    started (lf.started). A galaxy it never started is not charged."""
+    rc = _rc(lf + ".rc")
+    try:
+        started = [l.strip() for l in open(lf + ".started") if l.strip()]
+    except FileNotFoundError:
+        started = []
+    log = os.path.join(r.local or r.res, "spectra_logs",
+                       f"{os.path.basename(os.path.dirname(os.path.abspath(lf)))}."
+                       f"{os.path.basename(lf)}.log")
+    if rc is not None and entries:                     # a drain that had nothing to do is no evidence
+        t.proc_ended += 1
+        if rc != 0 and not started:
+            t.setup_fail.append((lf, rc, log))
+    for path in entries:
+        stem = path[:-len("_post.h5")]
+        if post_state(path) == "spectra":
+            if rc is not None and path in started:
+                t.end(r.fails(stem).get("spectra", 0) == 0)
+            continue
+        if rc is None:
+            t.killed += 1
+        elif path in started:
+            fresh = r.fails(stem).get("spectra", 0) == 0
+            t.end(fresh)
+            last = path == started[-1]
+            t.charged.append((stem, f"spectra process exit {rc}; "
+                              f"{'was working on it' if last else 'finished it'} without spectra",
+                              log, fresh))
+
+
+def _judge_workers(wdir, t):
+    """Fit workers that ended before taking a fit."""
+    for n, rc, took in _workers(wdir):
+        t.proc_ended += 1
+        if rc != 0 and not took:
+            t.setup_fail.append((n, rc, os.path.join(wdir, n + ".log")))
+
+
+def _breaker(t, stage, breaker_min, breaker_frac, out):
+    """The circuit breaker: True (and its report printed) if at least breaker_min and breaker_frac
+    of the fresh fits (galaxies) that ended failed, or every process that ended failed before
+    starting any."""
+    n_fresh = sum(1 for c in t.charged if c[3])
+    trip = n_fresh >= breaker_min and n_fresh >= breaker_frac * max(t.ended_fresh, 1)
+    trip_setup = t.proc_ended >= 1 and len(t.setup_fail) == t.proc_ended
+    if not (trip or trip_setup):
+        return False
+    procs = ("spectra process", "galaxy") if stage == "spectra" else ("fit worker", "fit")
+    out("!! CIRCUIT BREAKER: " + (
+        f"{n_fresh} of the {t.ended_fresh} {stage} that ended in this pass (and had not failed "
+        f"before) failed (threshold: >= {breaker_min} and >= {breaker_frac:.0%})" if trip else
+        f"every {procs[0]} that ended ({t.proc_ended}) failed before starting any {procs[1]}")
+        + ". The node or the setup is at fault, not the galaxies: NO failures recorded.")
+    shown = [(os.path.basename(c[0]), c[1], c[2]) for c in t.charged[:3]] if trip else \
+            [(os.path.basename(lf), f"exit {rc}", log) for lf, rc, log in t.setup_fail[:3]]
+    for name, note, log in shown:
+        out(f"   {name}: {note}; {log}:")
+        for l in _error_lines(log):
+            out(f"      | {l}")
+    return True
+
+
 def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.5, out=print):
     """Judge one pass; returns EXIT_DONE or EXIT_BREAKER (then nothing is recorded)."""
-    charged = []                                       # (stem, note, log, fresh)
-    killed = never = ended = ended_fresh = bad_input = 0
-    setup_fail, proc_ended, wdir = [], 0, None
+    t = _PassTally()
+    wdir = None
     for lf in lists:
         if not os.path.exists(lf):
             continue
@@ -737,101 +772,25 @@ def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.
         if stage == "fits":
             d = rc_dir or os.path.dirname(os.path.abspath(lf))
             wdir = wdir or d
-            postrun = lf.endswith(".post")
-            for l in entries:
-                line = l.split()
-                fit = r.classify(line, spectra=False, max_fails=10 ** 9)
-                base = os.path.basename(fit.stem)
-                rc = _rc(os.path.join(d, base + ".rc"))
-                fresh = r.fails(fit.stem).get("fits", 0) == 0
-                kind, detail, _ = json_info(fit.stem + ".json", r.waits)
-                log = fit.stem + ("_postprocess.log" if postrun else ".log")
-                if fit.state == "BAD_INPUT" or fit.pack_as == "BAD_INPUT":
-                    bad_input += 1
-                    ended += 1
-                    ended_fresh += fresh
-                elif kind == "failed":                 # the fit ended and said why
-                    ended += 1
-                    ended_fresh += fresh
-                    charged.append((fit.stem, f"status {detail}", log, fresh))
-                elif fit.state in ("FIT", "POST"):
-                    if rc is None and not postrun and os.path.exists(os.path.join(d, "fitq", base)):
-                        never += 1                     # still in the fit queue: no worker took it
-                    elif rc is None:
-                        killed += 1
-                    else:
-                        ended += 1
-                        ended_fresh += fresh
-                        what = "postprocessing rerun" if postrun else "fit"
-                        charged.append((fit.stem, f"{what} exit {rc} without its output "
-                                        f"(still {fit.state})", log, fresh))
-                else:
-                    ended += 1
-                    ended_fresh += fresh
+            _judge_fit_list(r, lf, entries, d, t)
         else:
-            rc = _rc(lf + ".rc")
-            try:
-                started = [l.strip() for l in open(lf + ".started") if l.strip()]
-            except FileNotFoundError:
-                started = []
-            log = os.path.join(r.local or r.res, "spectra_logs",
-                               f"{os.path.basename(os.path.dirname(os.path.abspath(lf)))}."
-                               f"{os.path.basename(lf)}.log")
-            if rc is not None and entries:             # a drain that had nothing to do is no evidence
-                proc_ended += 1
-                if rc != 0 and not started:
-                    setup_fail.append((lf, rc, log))
-            for i, path in enumerate(entries):
-                stem = path[:-len("_post.h5")]
-                if post_state(path) == "spectra":
-                    if rc is not None and path in started:
-                        ended += 1
-                        ended_fresh += r.fails(stem).get("spectra", 0) == 0
-                    continue
-                if rc is None:
-                    killed += 1
-                elif path in started:
-                    fresh = r.fails(stem).get("spectra", 0) == 0
-                    ended += 1
-                    ended_fresh += fresh
-                    last = path == started[-1]
-                    charged.append((stem, f"spectra process exit {rc}; "
-                                    f"{'was working on it' if last else 'finished it'} without spectra",
-                                    log, fresh))
-                # never started: not charged
-    if stage == "fits" and wdir:                       # fit workers that ended before taking a fit
-        for n, rc, took in _workers(wdir):
-            proc_ended += 1
-            if rc != 0 and not took:
-                setup_fail.append((n, rc, os.path.join(wdir, n + ".log")))
-    n_fresh = sum(1 for c in charged if c[3])
-    trip = n_fresh >= breaker_min and n_fresh >= breaker_frac * max(ended_fresh, 1)
-    trip_setup = proc_ended >= 1 and len(setup_fail) == proc_ended
-    procs = ("spectra process", "galaxy") if stage == "spectra" else ("fit worker", "fit")
-    out(f"pipeline_status: {stage} pass: {ended} ended, {killed} killed before ending"
-        + (f", {never} never taken from the queue" if never else "") + " (not counted),"
-        f" {len(charged)} failed" + (f", {bad_input} BAD_INPUT" if bad_input else ""))
-    if trip or trip_setup:
-        out("!! CIRCUIT BREAKER: " + (
-            f"{n_fresh} of the {ended_fresh} {stage} that ended in this pass (and had not failed "
-            f"before) failed (threshold: >= {breaker_min} and >= {breaker_frac:.0%})" if trip else
-            f"every {procs[0]} that ended ({proc_ended}) failed before starting any {procs[1]}")
-            + ". The node or the setup is at fault, not the galaxies: NO failures recorded.")
-        shown = [(os.path.basename(c[0]), c[1], c[2]) for c in charged[:3]] if trip else \
-                [(os.path.basename(lf), f"exit {rc}", log) for lf, rc, log in setup_fail[:3]]
-        for name, note, log in shown:
-            out(f"   {name}: {note}; {log}:")
-            for l in _error_lines(log):
-                out(f"      | {l}")
+            _judge_spectra_list(r, lf, entries, t)
+    if stage == "fits" and wdir:
+        _judge_workers(wdir, t)
+    out(f"pipeline_status: {stage} pass: {t.ended} ended, {t.killed} killed before ending"
+        + (f", {t.never} never taken from the queue" if t.never else "") + " (not counted),"
+        f" {len(t.charged)} failed" + (f", {t.bad_input} BAD_INPUT" if t.bad_input else ""))
+    if _breaker(t, stage, breaker_min, breaker_frac, out):
         return EXIT_BREAKER
-    for stem, note, log, _ in charged:
+    for stem, note, log, _ in t.charged:
         r.add_fail(stem, stage, note, log)
         out(f"  failed: {os.path.basename(stem)} ({note})")
-    if bad_input and ended and bad_input >= max(breaker_min, breaker_frac * ended):
-        out(f"!! {bad_input} of {ended} fits are BAD_INPUT: check that the task list names the right "
+    if t.bad_input and t.ended and t.bad_input >= max(breaker_min, breaker_frac * t.ended):
+        out(f"!! {t.bad_input} of {t.ended} fits are BAD_INPUT: check that the task list names the right "
             f"catalogue (BAD_INPUT is final; delete those jsons to retry them)")
-    out(f"pipeline_status: {len(charged)} {stage} failure(s) recorded")
+    out(f"pipeline_status: {len(t.charged)} {stage} failure(s) recorded")
     return EXIT_DONE
+
 
 
 # ------------------------------------------------------------------------- shards (job mode)
@@ -860,25 +819,17 @@ def validate_members(members, tmpdir):
     return {"state": "DONE", "spectra": st == "spectra", "logZ": js.get("logZ")}
 
 
-def _write_local(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, path)
-
-
 def _extract(tarp, entry, stem, dest):
     """A packed fit's files back onto (node-local) disk, to continue it (e.g. add spectra)."""
     for suf, rec in entry["m"].items():
-        _write_local(os.path.join(dest, stem + suf), SH.read_member(tarp, rec))
+        write_atomic(os.path.join(dest, stem + suf), SH.read_member(tarp, rec), makedirs=True, fsync=False)
 
 
 def prepare(r, spectra, job_ref="", verify=True, out=print):
     """Job start, on the element's node-local folder (r.local): repair (and check the crc32 of)
     the element's shard and copy its index; note the element's fits finished in the per-file
-    layout of an older run (elsewhere.json); bring unfinished ones (packed without spectra while
-    spectra are wanted; old-layout SPEC/POST) onto local disk so they continue instead of being
+    layout (elsewhere.json); bring unfinished ones (packed without spectra while spectra are
+    wanted; SPEC/POST in the per-file layout) onto local disk so they continue instead of being
     refitted; mirror the failure counts and job counters. Refuses (EXIT_OVERLAP) if another shard
     of the run overlaps this element's lines (CHUNK or the array changed within a run); stops
     (EXIT_SHARED_IO) without changing anything if the shared filesystem keeps failing reads."""
@@ -890,59 +841,65 @@ def prepare(r, spectra, job_ref="", verify=True, out=print):
         return EXIT_SHARED_IO
 
 
-def _prepare(r, spectra, job_ref, verify, out):
-    t0 = time.time()
-    for d in ("res", "state", "work", "spectra_logs"):
-        os.makedirs(os.path.join(r.local, d), exist_ok=True)
-    sdir = SH.shard_dir(r.res)
-    os.makedirs(sdir, exist_ok=True)
-    others = [n for n in SH.list_shards(sdir) if n != r.shard
-              and not (SH.name_range(n)[1] < r.first or SH.name_range(n)[0] > r.last)]
-    if others:
-        out(f"prepare: REFUSED: shard(s) {', '.join(others)} of this run overlap lines {r.first}-"
-            f"{r.last} with other bounds: CHUNK (or the array's line ranges) changed within the run. "
-            "Never change CHUNK within a run; use a new RUN name, or resubmit with the old CHUNK")
-        return EXIT_OVERLAP
-    tarp, idxp = SH.paths(sdir, r.shard)
+def _overlapping_shards(r, sdir):
+    """Other shards of the run whose line ranges overlap this element's."""
+    return [n for n in SH.list_shards(sdir) if n != r.shard
+            and not (SH.name_range(n)[1] < r.first or SH.name_range(n)[0] > r.last)]
+
+
+def _repair_shard(r, tarp, idxp, verify, out):
+    """Repair (and check) the element's shard, copy its index to local disk and load it into
+    r.packed; the repair's notes."""
     idx, notes = SH.repair(tarp, idxp, verify=verify, out=out,
                            validate=lambda st, pr, mem: validate_members(mem, os.path.join(r.local, "work")))
-    _write_local(os.path.join(r.local, "index.json"), SH.index_bytes(idx))
+    write_atomic(os.path.join(r.local, "index.json"), SH.index_bytes(idx), makedirs=True, fsync=False)
     r.packed = {s: (e, r.shard) for s, e in idx["fits"].items()}
-    own = {os.path.basename(r.stem(line)): line for line in r.lines}
-    elsewhere, continued = {}, 0
+    return notes
 
-    def take(s, e, name, tar):
-        nonlocal continued
-        if e.get("state") == "BAD_INPUT" or not spectra or e.get("spectra"):
-            elsewhere[s] = {"state": e["state"], "reason": e.get("reason", ""), "from": name}
-            return
-        try:
-            _extract(tar, e, s, os.path.dirname(r.stem(own[s])))
-            continued += 1
-        except SH.ShardError as err:
-            out(f"prepare: {s} in shard {name} unreadable ({err}): it will be redone")
 
+def _continue_packed(r, spectra, own, tarp, out):
+    """Fits of this element packed without spectra while spectra are wanted: taken out of
+    r.packed and extracted onto local disk, so their spectra are added. How many."""
+    continued = 0
     for s, (e, name) in list(r.packed.items()):
         if s in own and e.get("state") == "DONE" and spectra and not e.get("spectra"):
             del r.packed[s]
-            take(s, e, name, tarp)
-    # fits of a run made before shards: RES/<PRIOR>/<stem>.* (read only)
-    if any(os.path.isdir(os.path.join(r.res, line[2])) for line in r.lines):
-        old = Run(r.root, r.run, r.tasklist, r.first, r.last, r.results_root, waits=r.waits,
-                  load_shards=False)
-        for s, line in own.items():
-            if s in r.packed or s in elsewhere:
-                continue
-            f = old.classify(line, spectra=spectra, max_fails=10 ** 9)
-            if f.state in ("DONE", "BAD_INPUT"):
-                elsewhere[s] = {"state": f.state, "reason": f.reason, "from": "files"}
-            elif f.state in ("SPEC", "POST"):
-                dest = os.path.dirname(r.stem(line))
-                for suf in (".json", "_post.h5", ".npz", "_draws.npz", ".log"):
-                    if old.has(f.stem + suf):
-                        with open(f.stem + suf, "rb") as fh:
-                            _write_local(os.path.join(dest, s + suf), fh.read())
+            try:
+                _extract(tarp, e, s, os.path.dirname(r.stem(own[s])))
                 continued += 1
+            except SH.ShardError as err:
+                out(f"prepare: {s} in shard {name} unreadable ({err}): it will be redone")
+    return continued
+
+
+def _from_file_layout(r, spectra, own, elsewhere):
+    """Fits in the per-file layout RES/<PRIOR>/<stem>.* (runs written without shards; read
+    only): finished ones go into elsewhere, SPEC/POST ones are copied to local disk to continue.
+    How many were copied."""
+    continued = 0
+    if not any(os.path.isdir(os.path.join(r.res, line[2])) for line in r.lines):
+        return continued
+    old = Run(r.root, r.run, r.tasklist, r.first, r.last, r.results_root, waits=r.waits,
+              load_shards=False)
+    for s, line in own.items():
+        if s in r.packed or s in elsewhere:
+            continue
+        f = old.classify(line, spectra=spectra, max_fails=10 ** 9)
+        if f.state in ("DONE", "BAD_INPUT"):
+            elsewhere[s] = {"state": f.state, "reason": f.reason, "from": "files"}
+        elif f.state in ("SPEC", "POST"):
+            dest = os.path.dirname(r.stem(line))
+            for suf in (".json", "_post.h5", ".npz", "_draws.npz", ".log"):
+                if old.has(f.stem + suf):
+                    with open(f.stem + suf, "rb") as fh:
+                        write_atomic(os.path.join(dest, s + suf), fh.read(), makedirs=True, fsync=False)
+            continued += 1
+    return continued
+
+
+def _mirror_state(r, own, job_ref):
+    """Copy the failure counts of this element's fits and the job's counters to DIR/state/; how
+    many fits had failure counts."""
     try:
         names = set(os.listdir(r.state_dir))
     except FileNotFoundError:
@@ -951,9 +908,31 @@ def _prepare(r, spectra, job_ref, verify, out):
     for n in [s + ".json" for s in own] + [f"job_{job_ref}.self_requeues", f"job_{job_ref}.breaker_trips"]:
         if n in names:
             with open(os.path.join(r.state_dir, n), "rb") as fh:
-                _write_local(os.path.join(r.local, "state", n), fh.read())
+                write_atomic(os.path.join(r.local, "state", n), fh.read(), makedirs=True, fsync=False)
             mirrored += n.endswith(".json")
-    _write_local(os.path.join(r.local, "elsewhere.json"), json.dumps(elsewhere).encode())
+    return mirrored
+
+
+def _prepare(r, spectra, job_ref, verify, out):
+    t0 = time.time()
+    for d in ("res", "state", "work", "spectra_logs"):
+        os.makedirs(os.path.join(r.local, d), exist_ok=True)
+    sdir = SH.shard_dir(r.res)
+    os.makedirs(sdir, exist_ok=True)
+    others = _overlapping_shards(r, sdir)
+    if others:
+        out(f"prepare: REFUSED: shard(s) {', '.join(others)} of this run overlap lines {r.first}-"
+            f"{r.last} with other bounds: CHUNK (or the array's line ranges) changed within the run. "
+            "Never change CHUNK within a run; use a new RUN name, or resubmit with the old CHUNK")
+        return EXIT_OVERLAP
+    tarp, idxp = SH.paths(sdir, r.shard)
+    notes = _repair_shard(r, tarp, idxp, verify, out)
+    own = {os.path.basename(r.stem(line)): line for line in r.lines}
+    elsewhere = {}
+    continued = _continue_packed(r, spectra, own, tarp, out)
+    continued += _from_file_layout(r, spectra, own, elsewhere)
+    mirrored = _mirror_state(r, own, job_ref)
+    write_atomic(os.path.join(r.local, "elsewhere.json"), json.dumps(elsewhere).encode(), makedirs=True, fsync=False)
     n_spec = sum(1 for e, _ in r.packed.values() if e.get("spectra"))
     out(f"prepare: shard {r.shard}: {len(r.packed)} fit(s) of this element packed ({n_spec} with "
         f"spectra){'; ' + '; '.join(notes) if notes else ''}; {len(elsewhere)} finished elsewhere; "
@@ -962,47 +941,126 @@ def _prepare(r, spectra, job_ref, verify, out):
     return EXIT_DONE
 
 
+
 def _busy_stems(local):
-    """Fits of the pass now running that have not ended (no exit code, no skip mark; a fit still
+    """Fits of the running pass that have not ended (no exit code, no skip mark; a fit still
     waiting in the pass's fit queue counts too): their files may still be written, so they are not
-    packed yet."""
+    packed yet. The job script names the pass folder in DIR/current_pass and its task lines in
+    w.fit / w.post there."""
     try:
         pd = open(os.path.join(local, "current_pass")).read().strip()
     except FileNotFoundError:
         return set()
-    busy = set()
-    for k in ("w.fit", "w.post"):
-        try:
-            lines = [l.split() for l in open(os.path.join(pd, k))]
-        except FileNotFoundError:
-            continue
-        for f in lines:
-            if len(f) == 4:
-                b = f"{f[1]}_{f[2]}_seed{f[3]}"
-                if not (os.path.exists(os.path.join(pd, b + ".rc")) or os.path.exists(os.path.join(pd, b + ".skip"))):
-                    busy.add(b)
-    return busy
+    return unfinished_stems(pd)
 
 
-def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
-    """Append the element's finished, validated, not yet packed fits (and the logs of finished
-    spectra drains and fit workers) to its shard: one append, one fsync (shards.append). A fitted fit still waiting for its
-    spectra (or whose spectra were given up) is packed too, without them, so that a requeue never
-    loses a fit; it is packed again once it has them (the index keeps the newer entry). One
-    packer at a time (a lock on node-local disk). Fits whose task is still running are left for
-    the next pack."""
+def _pack_lock(r, lock_wait, t0):
+    """The element's packer lock (node-local pack.lock), held while the returned file stays
+    open; None if another packer still holds it after lock_wait s."""
     import fcntl
-    t0 = time.time()
     lockf = open(os.path.join(r.local, "pack.lock"), "w")
     while True:
         try:
             fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
+            return lockf
         except BlockingIOError:
             if time.time() - t0 > lock_wait:
-                out(f"pack: another packer of this element is still running after {lock_wait:g} s; skipped")
-                return EXIT_PACK_BUSY
+                lockf.close()
+                return None
             time.sleep(1.0)
+
+
+def _gave_up_logs(r, fit, base, job_ref, idx):
+    """The logs of a fit that GAVE_UP, as extras under failed_logs/<job_ref>/ (for the diagnosis)."""
+    d = os.path.dirname(fit.stem)
+    names, _, prev = r.listing(d)
+    extras = []
+    for suf in [".log", "_postprocess.log"] + [f".log.prev{k}" for k in range(1, prev.get(base, 0) + 1)]:
+        member = f"failed_logs/{job_ref}/{base}{suf}"
+        if base + suf in names and member not in idx["extra"]:
+            extras.append((member, os.path.join(d, base + suf)))
+    return extras
+
+
+def _fit_files(r, fit, base, line):
+    """(base, index info, [(suffix, path)]) of a finished fit to pack."""
+    d = os.path.dirname(fit.stem)
+    names, _, prev = r.listing(d)
+    sufs = [".json", ".log", "_postprocess.log", "_draws.npz"] + \
+        (["_post.h5"] if fit.pack_as == "DONE" else []) + \
+        [f".log.prev{k}" for k in range(1, prev.get(base, 0) + 1)]
+    files = [(suf, os.path.join(d, base + suf)) for suf in sufs if base + suf in names]
+    info = {"state": fit.pack_as, "spectra": fit.spectra, "prior": line[2], "logZ": fit.logz}
+    if fit.reason:
+        info["reason"] = fit.reason
+    return base, info, files
+
+
+def _fits_to_pack(r, spectra, max_fails, busy, idx, job_ref):
+    """The element's fits to pack (finished, or fitted and waiting for spectra and not packed
+    yet; fits whose task still runs are left), and the logs of fits that GAVE_UP."""
+    fits, extras = [], []
+    for line in r.lines:
+        fit = r.classify(line, spectra=spectra, max_fails=max_fails)
+        base = os.path.basename(fit.stem)
+        if base in busy:
+            continue
+        if fit.state == "GAVE_UP" and fit.reason in ("FIT", "POST"):
+            extras += _gave_up_logs(r, fit, base, job_ref, idx)
+            continue
+        if fit.state == "PACK":
+            pass
+        elif (fit.state == "SPEC" or (fit.state == "GAVE_UP" and fit.reason == "SPEC")) and base not in r.packed:
+            fit.pack_as = "DONE"                   # fitted, spectra still to come: packed now so a
+        else:                                      # requeue cannot lose the fit; packed again with them
+            continue
+        fits.append(_fit_files(r, fit, base, line))
+    return fits, extras
+
+
+def _spectra_log_extras(r, idx, job_ref):
+    """Logs of spectra drains that ended (their .rc exists), as spectra_logs/<job_ref>/."""
+    extras = []
+    ld = os.path.join(r.local, "spectra_logs")
+    for n in sorted(os.listdir(ld)) if os.path.isdir(ld) else []:
+        pd, _, drain = n[:-len(".log")].partition(".")
+        member = f"spectra_logs/{job_ref}/{n}"
+        if n.endswith(".log") and member not in idx["extra"] and \
+                os.path.exists(os.path.join(r.local, "work", pd, drain + ".rc")):
+            extras.append((member, os.path.join(ld, n)))
+    return extras
+
+
+def _worker_log_extras(r, idx, job_ref):
+    """Fit workers' own logs, once their line ended, as worker_logs/<job_ref>/."""
+    extras = []
+    wd = os.path.join(r.local, "work")
+    for pd in sorted(os.listdir(wd)) if os.path.isdir(wd) else []:
+        try:
+            names = set(os.listdir(os.path.join(wd, pd)))
+        except (NotADirectoryError, FileNotFoundError):
+            continue
+        for n in sorted(names):
+            member = f"worker_logs/{job_ref}/{pd}.{n}"
+            if re.fullmatch(r"worker\d+\.log", n) and n[:-len(".log")] + ".rc" in names and \
+                    member not in idx["extra"]:
+                extras.append((member, os.path.join(wd, pd, n)))
+    return extras
+
+
+def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
+    """Append the element's finished, validated, not yet packed fits (and the logs of finished
+    spectra drains and fit workers) to its shard: one append, one fsync (shards.append). A
+    fitted fit still waiting for its spectra (or whose spectra were given up) is packed too,
+    without them, so that a requeue never loses a fit; it is packed again once it has them (the
+    index keeps the newer entry). One packer at a time (a lock on node-local disk). Fits whose
+    task is still running are left for the next pack. The logs of fits that GAVE_UP go in as
+    extras under failed_logs/<job_ref>/."""
+    t0 = time.time()
+    lockf = _pack_lock(r, lock_wait, t0)               # held until pack returns
+    if lockf is None:
+        out(f"pack: another packer of this element is still running after {lock_wait:g} s; skipped")
+        return EXIT_PACK_BUSY
     busy = _busy_stems(r.local)
     sdir = SH.shard_dir(r.res)
     tarp, idxp = SH.paths(sdir, r.shard)
@@ -1020,54 +1078,9 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
             f"on disk, {mine} last committed here): nothing written; the element requeues")
         return EXIT_PACK_CONFLICT
     r.packed = {s: (e, r.shard) for s, e in idx["fits"].items()}
-    fits, extras = [], []
-    for line in r.lines:
-        fit = r.classify(line, spectra=spectra, max_fails=max_fails)
-        base = os.path.basename(fit.stem)
-        if base in busy:
-            continue
-        if fit.state == "GAVE_UP" and fit.reason in ("FIT", "POST"):   # its logs, for the diagnosis
-            d = os.path.dirname(fit.stem)
-            names, _, prev = r.listing(d)
-            for suf in [".log", "_postprocess.log"] + [f".log.prev{k}" for k in range(1, prev.get(base, 0) + 1)]:
-                member = f"failed_logs/{job_ref}/{base}{suf}"
-                if base + suf in names and member not in idx["extra"]:
-                    extras.append((member, os.path.join(d, base + suf)))
-            continue
-        if fit.state == "PACK":
-            pass
-        elif (fit.state == "SPEC" or (fit.state == "GAVE_UP" and fit.reason == "SPEC")) and base not in r.packed:
-            fit.pack_as = "DONE"                   # fitted, spectra still to come: packed now so a
-        else:                                      # requeue cannot lose the fit; packed again with them
-            continue
-        d = os.path.dirname(fit.stem)
-        names, _, prev = r.listing(d)
-        sufs = [".json", ".log", "_postprocess.log", "_draws.npz"] + \
-            (["_post.h5"] if fit.pack_as == "DONE" else []) + \
-            [f".log.prev{k}" for k in range(1, prev.get(base, 0) + 1)]
-        files = [(suf, os.path.join(d, base + suf)) for suf in sufs if base + suf in names]
-        info = {"state": fit.pack_as, "spectra": fit.spectra, "prior": line[2], "logZ": fit.logz}
-        if fit.reason:
-            info["reason"] = fit.reason
-        fits.append((base, info, files))
-    ld = os.path.join(r.local, "spectra_logs")
-    for n in sorted(os.listdir(ld)) if os.path.isdir(ld) else []:
-        pd, _, drain = n[:-len(".log")].partition(".")
-        member = f"spectra_logs/{job_ref}/{n}"
-        if n.endswith(".log") and member not in idx["extra"] and \
-                os.path.exists(os.path.join(r.local, "work", pd, drain + ".rc")):
-            extras.append((member, os.path.join(ld, n)))
-    wd = os.path.join(r.local, "work")                 # fit workers' own logs, once their line ended
-    for pd in sorted(os.listdir(wd)) if os.path.isdir(wd) else []:
-        try:
-            names = set(os.listdir(os.path.join(wd, pd)))
-        except (NotADirectoryError, FileNotFoundError):
-            continue
-        for n in sorted(names):
-            member = f"worker_logs/{job_ref}/{pd}.{n}"
-            if re.fullmatch(r"worker\d+\.log", n) and n[:-len(".log")] + ".rc" in names and \
-                    member not in idx["extra"]:
-                extras.append((member, os.path.join(wd, pd, n)))
+    fits, extras = _fits_to_pack(r, spectra, max_fails, busy, idx, job_ref)
+    extras += _spectra_log_extras(r, idx, job_ref)
+    extras += _worker_log_extras(r, idx, job_ref)
     if not fits and not extras:
         out(f"pack: nothing new to pack ({len(busy)} fit(s) still running; {len(idx['fits'])} in the "
             f"shard; {time.time() - t0:.1f} s)")
@@ -1080,7 +1093,7 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
     except (OSError, SH.ShardError, SH.ShardIOError) as e:
         out(f"pack: FAILED appending to {tarp}: {e!r} (nothing committed; retried at the next pack)")
         return EXIT_PACK_FAILED
-    _write_local(os.path.join(r.local, "index.json"), SH.index_bytes(idx))
+    write_atomic(os.path.join(r.local, "index.json"), SH.index_bytes(idx), makedirs=True, fsync=False)
     out(f"pack: {st['fits']} fit(s) and {st['extras']} log(s), {st['bytes'] / 1e6:.1f} MB -> "
         f"{r.shard}.tar: read {st['read_s']:.2f} s, write {st['write_s']:.2f} s, fsync "
         f"{st['fsync_s']:.2f} s, index {st['index_s']:.2f} s, total {time.time() - t0:.2f} s; "
@@ -1090,8 +1103,9 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
     return EXIT_DONE
 
 
+
 # ------------------------------------------------------------------------- main
-def main(argv=None):
+def _parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--root", required=True, help="nss_test/ (task list and code are under it)")
     p.add_argument("--run", required=True)
@@ -1118,31 +1132,16 @@ def main(argv=None):
                         "all the data)")
     p.add_argument("--local", default=None,
                    help="job script only: the element's node-local folder (job mode; see Run)")
-    p.add_argument("--shard", default=None, help="the element's shard (default <first>-<last>)")
     p.add_argument("--job-ref", default="", help="the element's <arrayjob>_<index>")
     p.add_argument("--prepare", action="store_true", help="job start (with --local): see prepare()")
     p.add_argument("--pack", action="store_true", help="job (with --local): see pack()")
     p.add_argument("--lock-wait", type=float, default=600.0, help="--pack: s to wait for another packer")
-    a = p.parse_args(argv)
-    if (a.prepare or a.pack) and not (a.local and a.first and a.last):
-        p.error("--prepare and --pack need --local, --first and --last")
-    try:
-        r = Run(a.root, a.run, a.tasklist, a.first, a.last, a.results_root, local=a.local,
-                shard=a.shard, verify=a.verify)
-    except TaskListError as e:
-        print(f"pipeline_status: MALFORMED TASK LIST: {e}")
-        return EXIT_BAD_TASKLIST
-    if a.prepare:
-        return prepare(r, bool(a.spectra), a.job_ref)
-    if a.pack:
-        return pack(r, bool(a.spectra), a.job_ref, a.lock_wait, a.max_fails)
+    return p
 
-    if a.record_failures:
-        stage, lists = a.record_failures[0], a.record_failures[1:]
-        if stage not in ("fits", "spectra"):
-            p.error("--record-failures STAGE must be fits or spectra")
-        return record_failures(r, stage, lists, a.rc_dir, a.breaker_min, a.breaker_frac)
 
+def _classify_all(r, a):
+    """Every fit's state: {state: [Fit]}, and the notes split into stale files removed and the
+    rest [(Fit, note)]; with --list, one line per fit."""
     keys = ("DONE", "FIT", "POST", "SPEC", "BAD_INPUT", "GAVE_UP") + (("PACK",) if r.local else ())
     counts = {k: [] for k in keys}
     cleaned, damaged = [], []
@@ -1155,6 +1154,11 @@ def main(argv=None):
             extra = f"  [{fit.reason}]" if fit.reason else ""
             print(f"  {fit.state:9s} {os.path.basename(fit.stem)}{extra}"
                   + (f"  ({'; '.join(fit.notes)})" if fit.notes else ""))
+    return counts, cleaned, damaged
+
+
+def _report(r, counts, cleaned, damaged):
+    """The counts per state, damaged shards and files, BAD_INPUT and GAVE_UP fits."""
     if cleaned:
         print(f"pipeline_status: removed stale temporary files of {len(cleaned)} fit(s): "
               + ", ".join(n[len('removed stale '):] for _, n in cleaned[:3]) + (" ..." if len(cleaned) > 3 else ""))
@@ -1178,27 +1182,64 @@ def main(argv=None):
               f"(see {os.path.basename(f.stem)}.log*" + (", packed in the shard under failed_logs/)"
                                                          if r.n_shards or r.local else ")"))
 
+
+def _write_fit_lists(r, a, counts):
+    """PREFIX.fit / PREFIX.post (task lines) and PREFIX.spec (_post.h5 paths waiting for
+    spectra); with --clean, the stale outputs of the fits to be redone go."""
+    for k, key in (("fit", "FIT"), ("post", "POST")):
+        with open(f"{a.write}.{k}", "w") as fh:
+            fh.writelines(" ".join(f.line) + "\n" for f in counts[key])
+    with open(f"{a.write}.spec", "w") as fh:
+        fh.writelines(f.stem + "_post.h5\n" for f in counts["SPEC"])
+    if a.clean:
+        n = sum(bool(r.prepare_refit(f)) for f in counts["FIT"] + counts["POST"])
+        if n:
+            print(f"pipeline_status: removed the stale outputs of {n} fit(s) about to be redone")
+
+
+def _write_spectra_lists(a, counts):
+    """PREFIX.spec.<k>: the _post.h5 paths waiting for spectra in at most --nspec lists (old
+    lists removed first)."""
+    d, b = os.path.split(os.path.abspath(a.write))
+    for f in os.listdir(d):
+        if f.startswith(b + ".spec."):
+            os.remove(os.path.join(d, f))
+    todo = [f.stem + "_post.h5" for f in counts["SPEC"]]
+    k = min(a.nspec, len(todo))
+    for j in range(k):
+        with open(f"{a.write}.spec.{j}", "w") as fh:
+            fh.writelines(t + "\n" for t in todo[j::k])
+
+
+def main(argv=None):
+    p = _parser()
+    a = p.parse_args(argv)
+    if (a.prepare or a.pack) and not (a.local and a.first and a.last):
+        p.error("--prepare and --pack need --local, --first and --last")
+    try:
+        r = Run(a.root, a.run, a.tasklist, a.first, a.last, a.results_root, local=a.local,
+                verify=a.verify)
+    except TaskListError as e:
+        print(f"pipeline_status: MALFORMED TASK LIST: {e}")
+        return EXIT_BAD_TASKLIST
+    if a.prepare:
+        return prepare(r, bool(a.spectra), a.job_ref)
+    if a.pack:
+        return pack(r, bool(a.spectra), a.job_ref, a.lock_wait, a.max_fails)
+
+    if a.record_failures:
+        stage, lists = a.record_failures[0], a.record_failures[1:]
+        if stage not in ("fits", "spectra"):
+            p.error("--record-failures STAGE must be fits or spectra")
+        return record_failures(r, stage, lists, a.rc_dir, a.breaker_min, a.breaker_frac)
+
+    counts, cleaned, damaged = _classify_all(r, a)
+    _report(r, counts, cleaned, damaged)
     if a.write:
         if a.stage == "fits":
-            for k, key in (("fit", "FIT"), ("post", "POST")):
-                with open(f"{a.write}.{k}", "w") as fh:
-                    fh.writelines(" ".join(f.line) + "\n" for f in counts[key])
-            with open(f"{a.write}.spec", "w") as fh:          # galaxies waiting for spectra
-                fh.writelines(f.stem + "_post.h5\n" for f in counts["SPEC"])
-            if a.clean:
-                n = sum(bool(r.prepare_refit(f)) for f in counts["FIT"] + counts["POST"])
-                if n:
-                    print(f"pipeline_status: removed the stale outputs of {n} fit(s) about to be redone")
+            _write_fit_lists(r, a, counts)
         else:
-            d, b = os.path.split(os.path.abspath(a.write))
-            for f in os.listdir(d):
-                if f.startswith(b + ".spec."):
-                    os.remove(os.path.join(d, f))
-            todo = [f.stem + "_post.h5" for f in counts["SPEC"]]
-            k = min(a.nspec, len(todo))
-            for j in range(k):
-                with open(f"{a.write}.spec.{j}", "w") as fh:
-                    fh.writelines(t + "\n" for t in todo[j::k])
+            _write_spectra_lists(a, counts)
     if counts["FIT"] or counts["POST"] or counts["SPEC"] or counts.get("PACK"):
         return EXIT_WORK_LEFT
     return EXIT_GAVE_UP if counts["GAVE_UP"] else EXIT_DONE

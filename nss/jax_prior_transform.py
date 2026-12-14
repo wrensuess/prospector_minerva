@@ -1,6 +1,6 @@
 """JAX port of the efsps-photfit prior transform (FitModel.prior_transform).
 
-Built FROM a numpy FitModel: every table (p(z) nodes, the mass grid, Gallazzi+05, the
+Built from a numpy FitModel: every table (p(z) nodes, the mass grid, Gallazzi+05, the
 expected-ratio table on z_eff, the age-of-universe splines) is taken from the model's own
 objects, so the two cannot drift apart in their inputs. Only the arithmetic is re-written.
 
@@ -9,7 +9,7 @@ objects, so the two cannot drift apart in their inputs. Only the arithmetic is r
     theta = pt.batch(u)      # (N, n_dim) -> (N, n_dim), jitted vmap
 
 Line references are to efsps_photfit/{model,priors,sfh}.py. The numpy code is the
-reference; tests are in test_jax_prior.py. Requires jax_enable_x64.
+reference; tests are in test_jax_prior_transform.py. Requires jax_enable_x64.
 """
 import jax
 import jax.numpy as jnp
@@ -74,17 +74,31 @@ def loguniform_ppf(u, lo, hi):
 
 
 def simple_ppf(kind, x, lo, hi, args):
-    """The 1-D prior transforms, shared by JaxPriorTransform and mass_marginal."""
+    """The 1-D prior transforms, shared by JaxPriorTransform and mass_integrated_likelihood."""
     if kind == "uniform":
         return uniform_ppf(x, lo, hi)
     if kind == "loguniform":
         return loguniform_ppf(x, lo, hi)
     if kind == "truncnormal":
         return truncnorm_ppf(x, args[0], args[1], lo, hi)
-    if kind in ("logflat_gausstail", "logtruncnormal"):
-        from nss_priors import ppf_value_jax
-        return ppf_value_jax(kind, args, x, lo, hi)
+    if kind == "logflat_gausstail":
+        return 10.0 ** logflat_gausstail_ppf(x, float(np.log10(lo)), float(np.log10(hi)), *args)
+    if kind == "logtruncnormal":
+        return jnp.clip(10.0 ** truncnorm_ppf(x, args[0], args[1], float(np.log10(lo)),
+                                              float(np.log10(hi))), lo, hi)
     raise ValueError(f"no transform for prior kind {kind!r}")
+
+
+def logflat_gausstail_ppf(u, a, b, x0, sig):
+    """JAX version of priors_nss.logflat_gausstail_ppf_np (a, b, x0, sig are Python floats)."""
+    from scipy.special import ndtr as ndtr_np
+    from priors_nss import _masses
+    m_flat, m_tail, norm = _masses(a, b, x0, sig)
+    p_top = float(ndtr_np(-(b - x0) / sig))
+    x_flat = a + u * norm
+    above = jnp.clip((1.0 - u) * norm, 0.0, m_tail)
+    x_tail = x0 - sig * ndtri(p_top + above / (sig * np.sqrt(2.0 * np.pi)))
+    return jnp.clip(jnp.where(u <= m_flat / norm, x_flat, x_tail), a, b)
 
 
 def _invert_cell(target, cum, pdf, x, h):
@@ -182,6 +196,15 @@ def delta_t_dex(m):
 
 # ---------------------------------------------------------------- the transform (model.py)
 class JaxPriorTransform:
+    """efsps's prior transform (unit cube -> parameters) in JAX, built from a FitModel.
+
+    Attributes without a leading underscore are read by mass_integrated_likelihood.MassMarginal,
+    which needs the same tables: z_fixed; the tabulated mass prior (m_tab, m_grid, tab_pdf,
+    tab_cum); the age of the universe (age0, age_zmin, age_zmax); the SFH ratios (their columns
+    ratio_cols and bin numbers ratio_j, bounds ratio_lo / ratio_hi, the expected-ratio table
+    ratio_table on log_zeff, and the offset prior's hw and ts); the mass-metallicity relation
+    (mm_x, mm_p16, mm_p50, mm_p84); and the 1-D priors of the other parameters (simple)."""
+
     def __init__(self, model):
         _need_x64()
         self.n_dim = model.n_dim
@@ -198,21 +221,21 @@ class JaxPriorTransform:
             # static: built once in numpy exactly as priors.py:173-174 builds it
             area = 0.5 * (zp.pdf_nodes[1:] + zp.pdf_nodes[:-1]) * h
             self._z_cum = jnp.asarray(np.concatenate([[0.0], np.cumsum(area)]))
-            self._z_fixed = None
+            self.z_fixed = None
         else:
-            self._z_fixed = float(model.fixed["zred"])
+            self.z_fixed = float(model.fixed["zred"])
 
         # logmass | z
         mp = model.mprior
-        self._m_grid = jnp.asarray(mp.grid)
+        self.m_grid = jnp.asarray(mp.grid)
         self._m_h = jnp.asarray(np.diff(mp.grid))
         self._m_const_phi = mp.const_phi
         self._m_bounds = (mp.lo, mp.hi)
-        # tabulated mass prior (tabulated_mass_prior.TabulatedMassPrior): same tables
-        self._m_tab = hasattr(mp, "cum_table")
-        if self._m_tab:
-            self._tab_pdf = jnp.asarray(mp.pdf_table)
-            self._tab_cum = jnp.asarray(mp.cum_table)
+        # tabulated mass prior (priors_nss.TabulatedMassPrior): the model's own tables
+        self.m_tab = hasattr(mp, "cum_table")
+        if self.m_tab:
+            self.tab_pdf = jnp.asarray(mp.pdf_table)
+            self.tab_cum = jnp.asarray(mp.cum_table)
             self._tab_z = jnp.asarray(mp.z_nodes)
             self._tab_n_nodes = int(mp.n_nodes)
             self._tab_n_rows = int(mp.pdf_table.shape[0])
@@ -224,39 +247,39 @@ class JaxPriorTransform:
         # logzsol | mass
         self._met = (model.bounds["logzsol"] if "logzsol" in col else None)
         mm = P.massmet
-        self._mm_x = jnp.asarray(mm[:, 0])
-        self._mm_p50 = jnp.asarray(mm[:, 1])
-        self._mm_p16 = jnp.asarray(mm[:, 2])
-        self._mm_p84 = jnp.asarray(mm[:, 3])
+        self.mm_x = jnp.asarray(mm[:, 0])
+        self.mm_p50 = jnp.asarray(mm[:, 1])
+        self.mm_p16 = jnp.asarray(mm[:, 2])
+        self.mm_p84 = jnp.asarray(mm[:, 3])
 
         # SFH ratios | z, mass
-        self._ratio_cols, self._ratio_j, self._ratio_lo, self._ratio_hi = [], [], [], []
+        self.ratio_cols, self.ratio_j, self.ratio_lo, self.ratio_hi = [], [], [], []
         for name in model.ratio_names:
             if name in col:
-                self._ratio_cols.append(col[name])
-                self._ratio_j.append(int(name.rsplit("_", 1)[1]) - 1)
+                self.ratio_cols.append(col[name])
+                self.ratio_j.append(int(name.rsplit("_", 1)[1]) - 1)
                 lo, hi = model.bounds[name]
-                self._ratio_lo.append(lo)
-                self._ratio_hi.append(hi)
-        self._ratio_cols = np.asarray(self._ratio_cols, int)
-        self._ratio_j = np.asarray(self._ratio_j, int)
-        self._ratio_lo = jnp.asarray(self._ratio_lo)
-        self._ratio_hi = jnp.asarray(self._ratio_hi)
-        self._hw = float(model.nzsfh["logsfr_ratio_halfwidth"])
-        self._ts = float(model.nzsfh["logsfr_ratio_tscale"])
+                self.ratio_lo.append(lo)
+                self.ratio_hi.append(hi)
+        self.ratio_cols = np.asarray(self.ratio_cols, int)
+        self.ratio_j = np.asarray(self.ratio_j, int)
+        self.ratio_lo = jnp.asarray(self.ratio_lo)
+        self.ratio_hi = jnp.asarray(self.ratio_hi)
+        self.hw = float(model.nzsfh["logsfr_ratio_halfwidth"])
+        self.ts = float(model.nzsfh["logsfr_ratio_tscale"])
         er = model.ratios
         self._age_fwd = _Spline(er._age._fwd)
         self._age_inv = _Spline(er._age._inv)
-        self._age0 = float(er._age.age0)
-        self._age_zmax = float(er._age_zmax)
-        self._age_zmin = float(er._age_zmin)
-        self._log_zeff = jnp.asarray(er.log_zeff)
-        self._ratio_table = jnp.asarray(er.table)          # (n_zeff, 9)
+        self.age0 = float(er._age.age0)
+        self.age_zmax = float(er._age_zmax)
+        self.age_zmin = float(er._age_zmin)
+        self.log_zeff = jnp.asarray(er.log_zeff)
+        self.ratio_table = jnp.asarray(er.table)          # (n_zeff, 9)
 
-        # the 1-D priors; NSS-side overrides (nss_priors.apply_nss_priors) replace the
+        # the 1-D priors; NSS-side overrides (priors_nss.apply_nss_priors) replace the
         # config row's kind and args
         over = getattr(model, "nss_prior_overrides", {})
-        self._simple = []
+        self.simple = []
         for name in model.free:
             r = model.rows[name]
             if r.kind.startswith("nzsfh"):
@@ -266,7 +289,7 @@ class JaxPriorTransform:
             if kind not in ("uniform", "loguniform", "truncnormal", "logflat_gausstail",
                             "logtruncnormal"):
                 raise ValueError(f"{name}: no transform for prior kind {kind!r}")
-            self._simple.append((col[name], kind, float(lo), float(hi), tuple(args)))
+            self.simple.append((col[name], kind, float(lo), float(hi), tuple(args)))
 
         self.batch = jax.jit(jax.vmap(self.__call__))
 
@@ -302,22 +325,22 @@ class JaxPriorTransform:
         return ra, rb, wa, wb
 
     def mass_ppf(self, u, z):
-        if self._m_tab:
+        if self.m_tab:
             return self._mass_ppf_tab(u, z)
-        pdf = mass_function(z, self._m_grid, self._m_const_phi, self._m_bounds)
+        pdf = mass_function(z, self.m_grid, self._m_const_phi, self._m_bounds)
         cum = _cum_trapz(pdf, self._m_h)
-        return _invert_cell(u * cum[-1], cum, pdf, self._m_grid, self._m_h)
+        return _invert_cell(u * cum[-1], cum, pdf, self.m_grid, self._m_h)
 
     def _mass_ppf_tab(self, u, z):
         """TabulatedMassPrior.ppf for one (u, z): two stored rows, no mass function."""
         ra, rb, wa, wb = self.tab_rows_and_weights(z)
-        cum = wa * self._tab_cum[ra] + wb * self._tab_cum[rb]
+        cum = wa * self.tab_cum[ra] + wb * self.tab_cum[rb]
         target = u * cum[-1]
         h = self._m_h
         i = jnp.clip(jnp.sum(cum[1:] <= target), 0, h.size - 1)
-        p0 = wa * self._tab_pdf[ra, i] + wb * self._tab_pdf[rb, i]
-        p1 = wa * self._tab_pdf[ra, i + 1] + wb * self._tab_pdf[rb, i + 1]
-        return _solve_cell(target, cum[i], p0, p1, i, self._m_grid, h)
+        p0 = wa * self.tab_pdf[ra, i] + wb * self.tab_pdf[rb, i]
+        p1 = wa * self.tab_pdf[ra, i + 1] + wb * self.tab_pdf[rb, i + 1]
+        return _solve_cell(target, cum[i], p0, p1, i, self.m_grid, h)
 
     def age(self, z):
         return jnp.exp(self._age_fwd(jnp.log1p(z)))
@@ -330,43 +353,43 @@ class JaxPriorTransform:
         lo, hi = S.Z_SHIFT_CLAMP
         base = self.age(z)
         shifted = 10 ** (jnp.log10(base) + delta_t_dex(m))
-        shifted = jnp.clip(shifted, 0.1, self._age0 - 0.1)
+        shifted = jnp.clip(shifted, 0.1, self.age0 - 0.1)
         ze = self.z_of_age(shifted)
-        ze = jnp.where(shifted <= self._age_zmax, hi,
-                       jnp.where(shifted >= self._age_zmin, lo, ze))
+        ze = jnp.where(shifted <= self.age_zmax, hi,
+                       jnp.where(shifted >= self.age_zmin, lo, ze))
         return jnp.clip(ze, lo, hi)
 
     def expected_ratios(self, z, m):
         """sfh.py ExpectedRatios.__call__ for one row: -> (9,)."""
         lz = jnp.log(self.z_eff(z, m))
-        return jax.vmap(lambda col: jnp.interp(lz, self._log_zeff, col),
-                        in_axes=1)(self._ratio_table)
+        return jax.vmap(lambda col: jnp.interp(lz, self.log_zeff, col),
+                        in_axes=1)(self.ratio_table)
 
     # the transform -------------------------------------------------------------------
     def __call__(self, u, logmass=None):
-        """u -> theta. With logmass given (linear_mass.py), it replaces the mass inverse CDF
-        and u[logmass] is ignored; with logmass=None (default) nothing changes."""
+        """u -> theta. A logmass given (studies/linear_mass.py) is used instead of the mass
+        inverse CDF, and u[logmass] is then ignored."""
         th = jnp.zeros(self.n_dim, dtype=u.dtype)
         col = self.col
-        if self._z_fixed is None:
+        if self.z_fixed is None:
             z = self.z_ppf(u[col["zred"]])
             th = th.at[col["zred"]].set(z)
         else:
-            z = jnp.asarray(self._z_fixed, dtype=u.dtype)
+            z = jnp.asarray(self.z_fixed, dtype=u.dtype)
         m = self.mass_ppf(u[col["logmass"]], z) if logmass is None else logmass
         th = th.at[col["logmass"]].set(m)
         if self._met is not None:
             lo, hi = self._met
-            loc = jnp.interp(m, self._mm_x, self._mm_p50)
-            scale = jnp.interp(m, self._mm_x, self._mm_p84) - jnp.interp(m, self._mm_x,
-                                                                          self._mm_p16)
+            loc = jnp.interp(m, self.mm_x, self.mm_p50)
+            scale = jnp.interp(m, self.mm_x, self.mm_p84) - jnp.interp(m, self.mm_x,
+                                                                          self.mm_p16)
             th = th.at[col["logzsol"]].set(truncnorm_ppf(u[col["logzsol"]], loc, scale,
                                                          lo, hi))
-        if self._ratio_cols.size:
-            expect = self.expected_ratios(z, m)[self._ratio_j]
-            off = truncated_t2_ppf(u[self._ratio_cols], self._hw, self._ts)
-            th = th.at[self._ratio_cols].set(jnp.clip(expect + off, self._ratio_lo,
-                                                      self._ratio_hi))
-        for c, kind, lo, hi, args in self._simple:
+        if self.ratio_cols.size:
+            expect = self.expected_ratios(z, m)[self.ratio_j]
+            off = truncated_t2_ppf(u[self.ratio_cols], self.hw, self.ts)
+            th = th.at[self.ratio_cols].set(jnp.clip(expect + off, self.ratio_lo,
+                                                      self.ratio_hi))
+        for c, kind, lo, hi, args in self.simple:
             th = th.at[c].set(simple_ppf(kind, u[c], lo, hi, args))
         return th

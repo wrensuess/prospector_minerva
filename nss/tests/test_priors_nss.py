@@ -1,4 +1,4 @@
-"""Tests for nss_priors.py (the flat1_s025 fagn prior), driven by the prior files.
+"""Tests for priors_nss.py (the flat1_s025 fagn prior), driven by the prior files.
 
 1. ppf against a numerical inversion of the CDF of logpdf (dense trapezoid grid).
 2. ppf against an independent closed form (ndtri instead of erfinv).
@@ -10,7 +10,7 @@
 6. production.toml's z / mass / duste priors; efsps_original.toml gives efsps's own transform
    bitwise.
 
-Run from nss/:  python tests/test_nss_priors.py   (ends "RESULT: PASS" or "RESULT: FAIL")
+Run from nss/:  python tests/test_priors_nss.py   (ends "RESULT: PASS" or "RESULT: FAIL")
 """
 import os
 import sys
@@ -25,7 +25,8 @@ import jax.numpy as jnp
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
-import nss_priors as NP
+import priors_nss as NP
+import jax_prior_transform as JPT
 import fit_config
 
 FAILS = []
@@ -76,7 +77,7 @@ print(f"   round trip, tail: max rel |mass above x / ((1-u) norm) - 1| = {rel.ma
       f"[{check(rel.max() < 1e-9, 'tail round trip')}] over {tail.sum()} u, up to 1-u = {1 - u[tail].max():.0e}")
 
 # ---- 3. numpy vs JAX
-xj = np.asarray(jax.jit(lambda q: NP.logflat_gausstail_ppf_jax(q, A, B, X0, SIG))(jnp.asarray(u)))
+xj = np.asarray(jax.jit(lambda q: JPT.logflat_gausstail_ppf(q, A, B, X0, SIG))(jnp.asarray(u)))
 d3 = np.abs(xj - x_ppf)
 print(f"3. max |numpy - JAX| ppf: {d3.max():.2e} dex [{check(d3.max() < 1e-12, 'numpy vs jax')}]")
 
@@ -91,11 +92,11 @@ print(f"4. P(fagn > 0.1) analytic {p01:.4f}, sampled {np.mean(xs > -1):.4f} "
       f"P(fagn > 0.32) analytic {p032:.4f}, sampled {np.mean(xs > np.log10(0.32)):.4f}")
 
 # ---- 5. on a built model
-from photometry import read_photometry
-from nss_efsps import build
-from jax_prior import JaxPriorTransform
-from tabulated_mass_prior import use_tabulated_mass_prior
-from mass_marginal import MassMarginal
+from read_photometry import read_photometry
+from build_model import build
+from jax_prior_transform import JaxPriorTransform
+from priors_nss import use_tabulated_mass_prior
+from mass_integrated_likelihood import MassMarginal
 
 phot = read_photometry(os.path.join(HERE, "uncover_test.csv"), ["58858"])[0]
 # production, and production with fagn back to efsps's log-uniform (an edited copy of the file)

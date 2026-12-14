@@ -1,16 +1,16 @@
-"""Per-galaxy postprocessing of an NSS fit, run at the end of the fit (nss_jax.py) while the
+"""Per-galaxy postprocessing of an NSS fit, run at the end of the fit (run_fits.py) while the
 model is in memory. Writes ONE file, <id>_<tag>_post.h5, with the products the dynesty +
 Parrot pipeline made in three files (postprocess_parrot.py: perc, unw, spec), and with the
-same definitions wherever the model allows. make_catalog_nss.py gathers these files into
+same definitions wherever the model allows. make_catalog.py gathers these files into
 the collected HDF5 files and the FITS catalogue.
 
 What is computed, and from what
   - Percentiles (0.1, 2.3, 15.9, 50, 84.1, 97.7, 99.9; postprocess_parrot.percents) from
-    the FULL weighted NSS posterior, not a resample. Weighted quantiles use efsps-photfit's
-    convention (fit.weighted_quantiles: midpoint CDF, linear interpolation), so the 50th
-    matches the fit summary's median exactly.
+    the FULL weighted NSS posterior, not a resample, with utils.weighted_percentiles (efsps-
+    photfit's convention: midpoint CDF, linear interpolation). The fit summary uses the same
+    function, so the 50th matches its median exactly.
   - Every sample has all 26 parameters, logmass included: with mass integrated out of the
-    likelihood, nss_jax draws one logmass per sample from its posterior given the other 25
+    likelihood, run_fits draws one logmass per sample from its posterior given the other 25
     (MassMarginal.sample_logmass).
   - loglike: the photometric log-likelihood of each sample AT ITS OWN MASS, i.e.
     efsps-photfit's FitModel.loglike(theta) (observed error + 5% floor + emulator error).
@@ -18,7 +18,7 @@ What is computed, and from what
     factor), which is not the likelihood of a draw. No priors are included.
   - Best fit: the sample with the largest loglike (the dynesty pipeline's chain_ml was the
     last, i.e. highest-likelihood, dynesty sample). chi2 at it uses the same variance as
-    the likelihood (agreed 2026-11-13; the dynesty pipeline clipped errors at 5% instead).
+    the likelihood (the dynesty pipeline clipped errors at 5% instead).
   - SFH (efsps-photfit sfh.py; 10 bins, Planck18): formed mass per bin, SFR averaged over
     the last 10, 30 and 100 Myr (exact overlap of the step SFH with [0, T]; the dynesty
     pipeline averaged a 2 Myr grid), formed-mass-weighted age (Gyr, bin midpoints, as
@@ -29,18 +29,18 @@ What is computed, and from what
     the oldest bin edge of any sample (agebins_max = log10 of that, in yr), SFR of the bin
     containing t, 0 at and beyond the sample's oldest edge (postprocess_parrot set the last
     grid point to 0 and NaN -> 0 before taking percentiles; same result).
-  - Cumulative formed-mass history on the same grid (replaces postprocess_parrot's
-    mformed_t, which was the formed mass of the bin containing t; Wren, 2026-11-13): the
-    mass formed before each lookback time t, exact from the step SFH, in Msun and as a
-    fraction of the sample's total formed mass. Not surviving mass.
+  - Cumulative formed-mass history on the same grid (in place of postprocess_parrot's
+    mformed_t, the formed mass of the bin containing t): the mass formed before each
+    lookback time t, exact from the step SFH, in Msun and as a fraction of the sample's
+    total formed mass. Not surviving mass.
   - Model photometry (observed bands, magnified, maggies) for every sample, from the fit's
     own network, and its weighted percentiles.
   - K = 1000 equal-weight draws (multinomial resample, seeded by the fit seed), with every
     parameter, the derived quantities, the 10 per-bin SFRs and loglike.
   - NOT HERE: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
-    library and are added afterwards by spectra_nss.py, a separate restartable pass (STATUS.md
-    §4, "Spectra fainter than the network"). Until then the file says so in attrs["spectra"],
-    and the catalogue leaves those columns out.
+    library and are added afterwards by generate_spectra.py, a separate restartable pass.
+    Until then the file says so in attrs["spectra"], and in the catalogue those columns are
+    NaN for the galaxy (make_catalog.py lists it in missing_spectra.txt).
 
 Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
   attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples, percents,
@@ -68,13 +68,13 @@ Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
        provenance (JSON: the fit's provenance, provenance.py; a fresh one if the summary has
        none), postprocess_provenance (JSON: of the process that wrote this file)
 
-    from postprocess_nss import postprocess
+    from postprocess import postprocess
     postprocess(model, phot, theta, w, summary, out_path, seed)
 
-Standalone, from a fit's full sample file (<id>_<tag>.npz, nss_jax.py without --no-full-npz):
-    python postprocess_nss.py --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
+Standalone, from a fit's full sample file (<id>_<tag>.npz, run_fits.py without --no-full-npz):
+    python postprocess.py --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
 The model is rebuilt with the prior stored in the fit's json (fit_config.config_for_fit); a
-fit made before prior files (2026-11-23) stores none and needs --priors FILE.
+fit made before prior files existed stores none and needs --priors FILE.
 """
 import argparse
 import json
@@ -86,25 +86,25 @@ from datetime import datetime, timezone
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
+from utils import add_efsps_to_path                            # noqa: E402
+add_efsps_to_path()
 from efsps_photfit.sfh import agebins_batch, mass_fractions   # noqa: E402
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 import provenance as prov                                      # noqa: E402
+from utils import WEIGHT_KEEP, weighted_percentiles            # noqa: E402
 
-FORMAT_VERSION = 3              # 2: + draws/agebins, percentiles/mformed_cum(_frac); 3: Chabrier surviving mass
-#: Surviving-mass table: CHABRIER (build_survival_table.py), because the stellar library the w256
-#: emulator was trained on is Chabrier (imf_type 1; Joel, 2026-11-13). efsps-photfit's own table is
-#: Kroupa; Chabrier is -0.003 to -0.017 dex in surviving mass on the 8 test galaxies.
+FORMAT_VERSION = 3              # raise on a layout/definition change: pipeline_status redoes others
+#: Surviving-mass table: Chabrier (make_inputs/build_survival_table.py), because the stellar library
+#: the w256 emulator was trained on is Chabrier (imf_type 1). efsps-photfit's own table is Kroupa,
+#: which gives 0.003-0.017 dex more surviving mass.
 SURV_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "surviving_fraction_mist_chabrier.npz")
 PERCENTS = np.array([0.1, 2.3, 15.9, 50, 84.1, 97.7, 99.9])     # postprocess_parrot.percents
 N_DRAWS = 1000                                                 # postprocess_parrot.nsamp
 SFR_TIMES_YR = np.array([1e7, 3e7, 1e8])                        # 10, 30, 100 Myr
 SFH_TBINS = 100                                                # postprocess_parrot tbins
 CHUNK = 5000              # rows per block: bounds memory, changes no number (~1-2 s per fit either way)
-WEIGHT_KEEP = 1e-8           # samples with w <= this x max(w) are dropped, as nss_efsps.summarise
 LOG_OF = {"log_fagn": "fagn", "log_agn_tau": "agn_tau", "log_duste_gamma": "duste_gamma"}
-SPECTRA_STATUS = ("not computed: needs E-FSPS SpecModel with the stellar library the w256 "
-                  "emulator was trained on (c3k_a-mist-chabrier does not reproduce it)")
+SPECTRA_STATUS = "not computed yet: generate_spectra.py adds the spectra and rest-frame colours"
 
 _SURV = None
 
@@ -114,32 +114,6 @@ def surviving_fraction():
     if _SURV is None:
         _SURV = SurvivingFraction(SURV_TABLE)
     return _SURV
-
-
-# ------------------------------------------------------------------ statistics
-def weighted_percentiles(x, w, percents=PERCENTS):
-    """Weighted percentiles along axis 0, efsps-photfit's convention (fit.weighted_quantiles:
-    cumulative weight at each sorted point's midpoint, linear interpolation, clamped at the
-    ends). x (N,) -> (P,); x (N, M) -> (M, P). Non-finite values are ignored per column."""
-    x = np.asarray(x, float)
-    one = x.ndim == 1
-    x2 = x[:, None] if one else x.reshape(x.shape[0], -1)
-    q = np.asarray(percents, float) / 100.0
-    out = np.full((x2.shape[1], q.size), np.nan)
-    w = np.asarray(w, float)
-    for j in range(x2.shape[1]):
-        col = x2[:, j]
-        ok = np.isfinite(col)
-        if not ok.any():
-            continue
-        o = np.argsort(col[ok], kind="stable")
-        xs, ws = col[ok][o], w[ok][o]
-        c = np.cumsum(ws)
-        c = (c - 0.5 * ws) / c[-1]
-        out[j] = np.interp(q, c, xs)
-    if one:
-        return out[0]
-    return out.reshape(x.shape[1:] + (q.size,))
 
 
 # ------------------------------------------------------------------ derived quantities
@@ -227,13 +201,6 @@ def chi2_at(model, theta_row):
     return float(np.sum((model._fv - f_mod[0, v]) ** 2 / var))
 
 
-# ------------------------------------------------------------------ provenance
-def code_version():
-    """{"git": commit, "dirty", ...}: from git in a checkout, from BUNDLE_INFO.txt in the
-    Blanca bundle (provenance.code_version)."""
-    return prov.code_version()
-
-
 def _meta_float(meta, key):
     try:
         v = float(meta.get(key, np.nan))
@@ -242,13 +209,10 @@ def _meta_float(meta, key):
     return v
 
 
-# ------------------------------------------------------------------ main entry
-def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAWS):
-    """Compute every product from the weighted posterior (theta (N, n_dim) with model.free
-    columns, w (N,) weights) and write out_path atomically. Returns a small dict of timings
-    and headline numbers."""
-    import h5py
-    t_start = time.time()
+# ------------------------------------------------------------------ computing the products
+def kept_samples(model, theta, w):
+    """The samples with weight above WEIGHT_KEEP x the largest, their normalised weights, the
+    keep mask and their rows in the fit's sample list."""
     theta = np.asarray(theta, float)
     w = np.asarray(w, float)
     if theta.shape[0] != w.size or theta.shape[1] != model.n_dim:
@@ -256,35 +220,43 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
                          f"({model.n_dim} free parameters).")
     keep = w > WEIGHT_KEEP * w.max()
     idx_kept = np.flatnonzero(keep)
-    theta, w = theta[keep], w[keep] / w[keep].sum()
-    n = theta.shape[0]
-    names = list(model.free)
+    return theta[keep], w[keep] / w[keep].sum(), keep, idx_kept
 
-    # per-sample quantities (all kept samples)
-    vals = model.values(theta)
+
+def derived_quantities(model, theta):
+    """sfh_quantities of every sample, in blocks: the surviving-mass lookup is
+    (25 Z x rows x 10 bins)."""
+    n = theta.shape[0]
     parts = []
-    for a in range(0, n, CHUNK):           # the surviving-mass lookup is (25 Z x rows x 10 bins)
+    for a in range(0, n, CHUNK):
         b = min(a + CHUNK, n)
         parts.append(sfh_quantities(model.values(theta[a:b]), b - a))
-    q = {k: np.concatenate([p_[k] for p_ in parts]) for k in parts[0]}
-    f_mod, loglike = model_photometry(model, theta)
+    return {k: np.concatenate([p_[k] for p_ in parts]) for k in parts[0]}
 
-    # percentiles
+
+def parameter_percentiles(model, theta, w, q):
+    """Weighted percentiles of every free parameter, the log10 of the linear ones, total_mass,
+    stellar_mass, mwa, sfr and ssfr (3, 7), and zred for a fixed-redshift fit."""
     perc = {}
-    for i, name in enumerate(names):
-        perc[name] = weighted_percentiles(theta[:, i], w)
+    for i, name in enumerate(model.free):
+        perc[name] = weighted_percentiles(theta[:, i], w, PERCENTS)
     for lname, lin in LOG_OF.items():
         if lin in model.col:
-            perc[lname] = weighted_percentiles(np.log10(theta[:, model.col[lin]]), w)
+            perc[lname] = weighted_percentiles(np.log10(theta[:, model.col[lin]]), w, PERCENTS)
     perc["total_mass"] = perc["logmass"]
-    perc["stellar_mass"] = weighted_percentiles(q["stellar_mass"], w)
-    perc["mwa"] = weighted_percentiles(q["mwa"], w)
-    perc["sfr"] = weighted_percentiles(q["sfr"], w)            # (3, 7)
-    perc["ssfr"] = weighted_percentiles(q["ssfr"], w)
-    if "zred" not in model.col:                                # fixed-redshift fit
+    perc["stellar_mass"] = weighted_percentiles(q["stellar_mass"], w, PERCENTS)
+    perc["mwa"] = weighted_percentiles(q["mwa"], w, PERCENTS)
+    perc["sfr"] = weighted_percentiles(q["sfr"], w, PERCENTS)
+    perc["ssfr"] = weighted_percentiles(q["ssfr"], w, PERCENTS)
+    if "zred" not in model.col:
         perc["zred"] = np.full(PERCENTS.size, float(model.fixed["zred"]))
+    return perc
 
-    # SFH(t) on postprocess_parrot's grid
+
+def sfh_grid_percentiles(q, w):
+    """SFH(t) and the formed mass before t on postprocess_parrot's grid (SFH_TBINS points
+    log-spaced from 10 yr to the oldest bin edge of any sample): the grid, agebins_max and
+    the percentiles of sfh, mformed_cum and mformed_cum_frac (SFH_TBINS, 7)."""
     agebins_max = float(np.log10(q["t1"].max()))
     grid = np.logspace(1.0, agebins_max, SFH_TBINS)
     grid[-1] = q["t1"].max()                                   # exactly the oldest edge
@@ -295,115 +267,174 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
     for a in range(0, SFH_TBINS, 25):                          # columns in blocks: memory
         b = min(a + 25, SFH_TBINS)
         sfh_perc[a:b] = weighted_percentiles(
-            sfh_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b]), w)
+            sfh_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b]), w, PERCENTS)
         mf = mass_formed_on_grid(q["t0"], q["t1"], q["sfr_bins"], grid[a:b])
-        mf_perc[a:b] = weighted_percentiles(mf, w)
-        mfrac_perc[a:b] = weighted_percentiles(mf / m_tot[:, None], w)
-    perc["sfh"] = sfh_perc
-    perc["mformed_cum"] = mf_perc
-    perc["mformed_cum_frac"] = mfrac_perc
+        mf_perc[a:b] = weighted_percentiles(mf, w, PERCENTS)
+        mfrac_perc[a:b] = weighted_percentiles(mf / m_tot[:, None], w, PERCENTS)
+    return grid, agebins_max, {"sfh": sfh_perc, "mformed_cum": mf_perc,
+                               "mformed_cum_frac": mfrac_perc}
 
-    flux_perc = weighted_percentiles(f_mod, w)                  # (nb, 7)
 
+def equal_weight_draws(w, seed, n_draws):
+    """Sorted rows of n_draws equal-weight draws (multinomial resample, seeded by the fit seed)."""
+    rng = np.random.default_rng(np.random.SeedSequence([int(seed), 20261113]))
+    return np.sort(rng.choice(w.size, size=int(n_draws), replace=True, p=w))
+
+
+def compute_products(model, theta, w, seed=0, n_draws=N_DRAWS):
+    """Every product of the weighted posterior, as a dict for write_post."""
+    theta, w, keep, idx_kept = kept_samples(model, theta, w)
+    q = derived_quantities(model, theta)
+    f_mod, loglike = model_photometry(model, theta)
+    perc = parameter_percentiles(model, theta, w, q)
+    grid, agebins_max, sfh_perc = sfh_grid_percentiles(q, w)
+    perc.update(sfh_perc)
     # best fit: the sample with the largest likelihood at its own mass
     ib = int(np.argmax(loglike))
     best = theta[ib]
-    chi2 = chi2_at(model, best)
+    return dict(theta=theta, w=w, n=theta.shape[0], n_dropped=int(keep.size - theta.shape[0]),
+                idx_kept=idx_kept, q=q, f_mod=f_mod, loglike=loglike, perc=perc,
+                grid=grid, agebins_max=agebins_max,
+                flux_perc=weighted_percentiles(f_mod, w, PERCENTS),          # (nb, 7)
+                ib=ib, best=best, chi2=chi2_at(model, best),
+                zred_best=float(np.broadcast_to(np.asarray(model.values(best)["zred"], float),
+                                                (1,))[0]),
+                pick=equal_weight_draws(w, seed, n_draws))
 
-    # equal-weight draws
-    rng = np.random.default_rng(np.random.SeedSequence([int(seed), 20261113]))
-    pick = np.sort(rng.choice(n, size=int(n_draws), replace=True, p=w))
 
-    zs = _meta_float(phot.meta or {}, "z_spec")
+# ------------------------------------------------------------------ writing the file
+def fit_records(phot, summary):
+    """The fit's summary (without its percentiles, with this code's version), the fit's
+    provenance (a fresh one if it has none) and this process's provenance."""
     s = {k: v for k, v in summary.items() if k != "percentiles"}
-    s["postprocess_code"] = code_version()
+    s["postprocess_code"] = prov.code_version()
     pp_prov = prov.provenance(catalog=(phot.meta or {}).get("source"),
                               emulator=summary.get("emulator"))
-    fit_prov = summary.get("provenance") or pp_prov
+    return s, summary.get("provenance") or pp_prov, pp_prov
+
+
+def _write_attrs(f, pr, phot, summary):
+    meta = phot.meta or {}
+    zs = _meta_float(meta, "z_spec")
+    f.attrs.update({
+        "id": str(phot.id), "tag": str(summary.get("tag", "")),
+        "ra": _meta_float(meta, "ra"), "dec": _meta_float(meta, "dec"),
+        "z_spec": zs if (np.isfinite(zs) and zs > 0) else np.nan,
+        "z_catalog": np.nan if phot.z_catalog is None else float(phot.z_catalog),
+        "mu": float(phot.mu),
+        "logZ": float(summary.get("logZ", np.nan)),
+        "logZ_err": float(summary.get("logZ_err", np.nan)),
+        "ess": float(1.0 / np.sum(pr["w"] ** 2)), "n_samples": pr["n"],
+        "n_samples_dropped": pr["n_dropped"],
+        "percents": PERCENTS, "spectra": SPECTRA_STATUS,
+        "format_version": FORMAT_VERSION,
+        "surviving_mass_table": json.dumps({"file": os.path.basename(SURV_TABLE),
+                                            **json.loads(str(np.load(SURV_TABLE)["meta"]))}),
+        "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+
+def _write_percentiles(f, pr):
+    g = f.create_group("percentiles")
+    for k, v in pr["perc"].items():
+        g.create_dataset(k, data=np.asarray(v, float))
+    f.create_dataset("sfh_grid", data=pr["grid"])
+    f["sfh_grid"].attrs["agebins_max"] = pr["agebins_max"]
+    f["sfh_grid"].attrs["units"] = "lookback time, yr"
+    f.create_dataset("model_flux_percentiles", data=pr["flux_perc"])
+
+
+def _write_draws(f, pr, model):
+    theta, pick, q = pr["theta"], pr["pick"], pr["q"]
+    d = f.create_group("draws")
+    for i, name in enumerate(model.free):
+        d.create_dataset(name, data=theta[pick, i].astype(np.float32))
+    for lname, lin in LOG_OF.items():
+        if lin in model.col:
+            d.create_dataset(lname, data=np.log10(theta[pick, model.col[lin]]).astype(np.float32))
+    if "zred" not in model.col:
+        d.create_dataset("zred", data=np.full(pick.size, float(model.fixed["zred"]), np.float32))
+    d.create_dataset("total_mass", data=theta[pick, model.col["logmass"]].astype(np.float32))
+    for k in ("stellar_mass", "mwa", "sfr", "ssfr", "sfr_bins", "agebins"):
+        d.create_dataset(k, data=q[k][pick].astype(np.float32),
+                         compression="gzip", shuffle=True)
+    d.create_dataset("loglike", data=pr["loglike"][pick])
+    d.create_dataset("index", data=pr["idx_kept"][pick].astype(np.int64))
+
+
+def _write_bestfit(f, pr, model):
+    ib, q = pr["ib"], pr["q"]
+    b = f.create_group("bestfit")
+    b.create_dataset("theta", data=pr["best"])
+    b.attrs["names"] = json.dumps(list(model.free))
+    b.attrs.update({"loglike": float(pr["loglike"][ib]), "chi2": pr["chi2"],
+                    "nbands": int(model.valid.sum()), "zred": pr["zred_best"],
+                    "index": int(pr["idx_kept"][ib])})
+    b.create_dataset("model_flux", data=pr["f_mod"][ib])
+    for k in ("stellar_mass", "mwa"):
+        b.attrs[k] = float(q[k][ib])
+    b.create_dataset("sfr", data=q["sfr"][ib])
+    b.create_dataset("ssfr", data=q["ssfr"][ib])
+
+
+def _write_obs(f, model, phot):
+    import h5py
+    o = f.create_group("obs")
+    o.create_dataset("bands", data=np.array(phot.bands, dtype=h5py.string_dtype()))
+    o.create_dataset("flux", data=np.where(model.valid, phot.flux, np.nan))
+    o.create_dataset("err", data=np.where(model.valid, phot.err, np.nan))
+    o.create_dataset("valid", data=model.valid.astype(np.int8))
+    o.attrs["mu"] = float(phot.mu)
+    o.attrs["units"] = "maggies (observed, i.e. magnified); model fluxes include mu"
+
+
+def _write_fit_records(f, records):
+    s, fit_prov, pp_prov = records
+    fg = f.create_group("fit")
+    fg.attrs["summary_json"] = json.dumps(s, default=str)
+    fg.attrs["provenance"] = json.dumps(prov.finite_or_none(fit_prov), default=str)
+    fg.attrs["postprocess_provenance"] = json.dumps(prov.finite_or_none(pp_prov), default=str)
+
+
+def write_post(out_path, pr, model, phot, summary, records):
+    """Write the products to out_path atomically: a temporary file, fsync, then rename; never
+    leaves a partial file. Returns the write, fsync and rename times (s)."""
+    import h5py
     tmp = f"{out_path}.tmp.{os.getpid()}"
     written = False
-    t_write = time.time()                      # compute, write, fsync and rename timed apart
-    compute_s = t_write - t_start
+    t_write = time.time()
     try:
         with h5py.File(tmp, "w") as f:
-            f.attrs.update({
-                "id": str(phot.id), "tag": str(summary.get("tag", "")),
-                "ra": _meta_float(phot.meta or {}, "ra"), "dec": _meta_float(phot.meta or {}, "dec"),
-                "z_spec": zs if (np.isfinite(zs) and zs > 0) else np.nan,
-                "z_catalog": np.nan if phot.z_catalog is None else float(phot.z_catalog),
-                "mu": float(phot.mu),
-                "logZ": float(summary.get("logZ", np.nan)),
-                "logZ_err": float(summary.get("logZ_err", np.nan)),
-                "ess": float(1.0 / np.sum(w ** 2)), "n_samples": n,
-                "n_samples_dropped": int(keep.size - n),
-                "percents": PERCENTS, "spectra": SPECTRA_STATUS,
-                "format_version": FORMAT_VERSION,
-                "surviving_mass_table": json.dumps({"file": os.path.basename(SURV_TABLE),
-                                                    **json.loads(str(np.load(SURV_TABLE)["meta"]))}),
-                "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-            g = f.create_group("percentiles")
-            for k, v in perc.items():
-                g.create_dataset(k, data=np.asarray(v, float))
-            f.create_dataset("sfh_grid", data=grid)
-            f["sfh_grid"].attrs["agebins_max"] = agebins_max
-            f["sfh_grid"].attrs["units"] = "lookback time, yr"
-            f.create_dataset("model_flux_percentiles", data=flux_perc)
-
-            d = f.create_group("draws")
-            for i, name in enumerate(names):
-                d.create_dataset(name, data=theta[pick, i].astype(np.float32))
-            for lname, lin in LOG_OF.items():
-                if lin in model.col:
-                    d.create_dataset(lname, data=np.log10(theta[pick, model.col[lin]]).astype(np.float32))
-            if "zred" not in model.col:
-                d.create_dataset("zred", data=np.full(pick.size, float(model.fixed["zred"]), np.float32))
-            d.create_dataset("total_mass", data=theta[pick, model.col["logmass"]].astype(np.float32))
-            for k in ("stellar_mass", "mwa", "sfr", "ssfr", "sfr_bins", "agebins"):
-                d.create_dataset(k, data=q[k][pick].astype(np.float32),
-                                 compression="gzip", shuffle=True)
-            d.create_dataset("loglike", data=loglike[pick])
-            d.create_dataset("index", data=idx_kept[pick].astype(np.int64))
-
-            b = f.create_group("bestfit")
-            b.create_dataset("theta", data=best)
-            b.attrs["names"] = json.dumps(names)
-            b.attrs.update({"loglike": float(loglike[ib]), "chi2": chi2,
-                            "nbands": int(model.valid.sum()),
-                            "zred": float(np.broadcast_to(np.asarray(vals["zred"], float), (n,))[ib]),
-                            "index": int(idx_kept[ib])})
-            b.create_dataset("model_flux", data=f_mod[ib])
-            for k in ("stellar_mass", "mwa"):
-                b.attrs[k] = float(q[k][ib])
-            b.create_dataset("sfr", data=q["sfr"][ib])
-            b.create_dataset("ssfr", data=q["ssfr"][ib])
-
-            o = f.create_group("obs")
-            o.create_dataset("bands", data=np.array(phot.bands, dtype=h5py.string_dtype()))
-            o.create_dataset("flux", data=np.where(model.valid, phot.flux, np.nan))
-            o.create_dataset("err", data=np.where(model.valid, phot.err, np.nan))
-            o.create_dataset("valid", data=model.valid.astype(np.int8))
-            o.attrs["mu"] = float(phot.mu)
-            o.attrs["units"] = "maggies (observed, i.e. magnified); model fluxes include mu"
-
-            fg = f.create_group("fit")
-            fg.attrs["summary_json"] = json.dumps(s, default=str)
-            fg.attrs["provenance"] = json.dumps(prov.finite_or_none(fit_prov), default=str)
-            fg.attrs["postprocess_provenance"] = json.dumps(prov.finite_or_none(pp_prov), default=str)
+            _write_attrs(f, pr, phot, summary)
+            _write_percentiles(f, pr)
+            _write_draws(f, pr, model)
+            _write_bestfit(f, pr, model)
+            _write_obs(f, model, phot)
+            _write_fit_records(f, records)
         t_fsync = time.time()
-        write_s = t_fsync - t_write
         prov.fsync_path(tmp)                                    # on disk before it becomes real
         t_replace = time.time()
-        fsync_s = t_replace - t_fsync
         os.replace(tmp, out_path)
-        replace_s = time.time() - t_replace
         written = True
     finally:
         if not written and os.path.exists(tmp):
-            os.remove(tmp)                                     # never leave a partial file
-    return {"postprocess_s": time.time() - t_start, "compute_s": compute_s, "write_s": write_s,
-            "fsync_s": fsync_s, "replace_s": replace_s, "n_samples": n,
-            "bestfit_loglike": float(loglike[ib]), "chi2_bestfit": chi2,
-            "file": os.path.basename(out_path)}
+            os.remove(tmp)
+    return {"write_s": t_fsync - t_write, "fsync_s": t_replace - t_fsync,
+            "replace_s": time.time() - t_replace}
+
+
+# ------------------------------------------------------------------ main entry
+def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAWS):
+    """Compute every product from the weighted posterior (theta (N, n_dim) with model.free
+    columns, w (N,) weights) and write out_path atomically. Returns a small dict of timings
+    and headline numbers."""
+    t_start = time.time()
+    pr = compute_products(model, theta, w, seed, n_draws)
+    records = fit_records(phot, summary)
+    compute_s = time.time() - t_start
+    times = write_post(out_path, pr, model, phot, summary, records)
+    return {"postprocess_s": time.time() - t_start, "compute_s": compute_s, **times,
+            "n_samples": pr["n"], "bestfit_loglike": float(pr["loglike"][pr["ib"]]),
+            "chi2_bestfit": pr["chi2"], "file": os.path.basename(out_path)}
 
 
 def main():
@@ -417,19 +448,19 @@ def main():
     p.add_argument("--priors", default=None, metavar="FILE",
                    help="prior file to rebuild the model with. Default: the prior stored in the "
                         "fit's json (\"prior\", with the redshift it used); needed only for fits "
-                        "made before prior files (2026-11-23), which store none (their own "
+                        "made before prior files existed, which store none (their own "
                         "settings.fix_z / z_window are applied); given with a stored prior, it must "
                         "match it or the file it came from")
     p.add_argument("--include-miri", action="store_true",
                    help="fit's photometry had MIRI; default: as recorded in the fit's json "
                         "(photometry.include_miri), so reruns use the fit's own band set")
     args = p.parse_args()
-    from photometry import read_photometry
-    from nss_efsps import build
+    from read_photometry import read_photometry
+    from build_model import build
     stem = args.npz[:-4] if args.npz.endswith(".npz") else args.npz
     js = args.json or stem + ".json"
     summary = json.load(open(js)) if os.path.exists(js) else {"tag": os.path.basename(stem)}
-    if summary.get("status", "ok") != "ok":            # nss_jax.py STATUSES; old files have none
+    if summary.get("status", "ok") != "ok":            # run_fits.STATUSES; a json without one is ok
         raise SystemExit(f"{js}: fit status {summary['status']}; only status ok fits are "
                          "postprocessed (the posterior of the others is incomplete)")
     include_miri = args.include_miri or bool((summary.get("photometry") or {}).get("include_miri"))

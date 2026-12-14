@@ -1,7 +1,7 @@
 # CANDIDATE, not adopted (M5 mass/redshift prior test): the production Leja+20 mass prior, and
 # redshift weighted by the number of galaxies at each z (zred "galaxy_counts"). Only zred
 # differs from production.
-#   python fit_config.py show priors/leja20_counts.toml --diff priors/production.toml [--plot p.png]
+#   python show_prior.py priors/leja20_counts.toml --diff priors/production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }  # emulator range is 0.01–15

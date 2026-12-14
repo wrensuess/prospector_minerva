@@ -5,16 +5,16 @@ hold at every NSS iteration, and when did it lose them?
 
 Three subcommands:
 
-  census   reproduces each seed's prior start exactly as nss_jax.py does it (same model build
-           as nss_jax.fit_one, same keys PRNGKey(seed) -> split -> k0, the engine's own prior
-           evaluator and nss_jax.prior_start) and keeps, for EVERY draw, its redshift and log L.
+  census   reproduces each seed's prior start exactly as run_fits.py does it (same model build
+           as run_fits.fit_one, same keys PRNGKey(seed) -> split -> k0, the engine's own prior
+           evaluator and sampler.prior_start) and keeps, for EVERY draw, its redshift and log L.
            Writes OUT/<ID>_seed<S>_census.npz (z, logL, order = draw indices best first,
            threshold, n_live, N) and prints per seed the threshold (= the fit JSON's
            prior_start.threshold_logL) and, per z window, how many of the best n_live and of
            the best n_live + 10000 lie in it, the best log L in it and that draw's rank.
            Several seeds run in one process (one engine, compiled once).
 
-  track    runs exactly the fit nss_jax.py would run with the same options (nss_jax.fit_one,
+  track    runs exactly the fit run_fits.py would run with the same options (run_fits.fit_one,
            its normal outputs written to --out), with the sampler's step wrapped to record after
            every NSS iteration the live points' redshift and log L and the iteration's deletion
            threshold (the highest log L deleted). Also saves every dead point's redshift, log L
@@ -40,8 +40,8 @@ Run (EFSPS_PARENT set, from any folder; outputs for MINERVA galaxies go outside 
       --windows 3.0:3.8
 
 census options: --catalog, --id, --seeds (e.g. 0-9 or 0,3,7), --out, --n-live, --n-prior-start,
---priors, --mass-coord, --include-miri, --windows (defaults: nss_jax.py's). track takes every
-nss_jax.py one-galaxy option (--out required here) plus --track-out.
+--priors, --mass-coord, --include-miri, --windows (defaults: run_fits.py's). track takes every
+run_fits.py one-galaxy option (--out required here) plus --track-out.
 
 Test: test_r11_missed_solutions.py.
 """
@@ -62,15 +62,16 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import fit_config                                    # noqa: E402
 import fit_engine                                    # noqa: E402
-import nss_jax                                       # noqa: E402
-from jax_model import phot_args                      # noqa: E402
-from photometry import read_photometry               # noqa: E402
-from tabulated_mass_prior import use_tabulated_mass_prior   # noqa: E402
+import run_fits                                       # noqa: E402
+from sampler import prior_start, run_nss_jax          # noqa: E402
+from likelihood import phot_args                      # noqa: E402
+from read_photometry import read_photometry               # noqa: E402
+from priors_nss import use_tabulated_mass_prior   # noqa: E402
 
 _T0 = time.time()
 DEFAULT_WINDOWS = "3.0:3.8,9.3:9.9"
-#: the prior start's batch size, as every fit uses it (nss_jax.run_nss_jax's default)
-PRIOR_BATCH = inspect.signature(nss_jax.run_nss_jax).parameters["prior_batch"].default
+#: the prior start's batch size, as every fit uses it (run_nss_jax's default)
+PRIOR_BATCH = inspect.signature(run_nss_jax).parameters["prior_batch"].default
 #: how far past the best n_live the census also counts (the prior start's kept discards)
 EXTRA = 10000
 
@@ -101,7 +102,7 @@ def parse_seeds(text):
 def z_coordinate_column(eng):
     """The column of the sampling coordinate x that holds zred, and the prior transform."""
     pt = eng.ll.pt
-    if pt._z_fixed is not None:
+    if pt.z_fixed is not None:
         raise SystemExit("REFUSED: this prior fixes the redshift; there is nothing to track")
     return (pt.col["zred"] if eng.mm is None else eng.mm.x_z), pt
 
@@ -133,11 +134,11 @@ def check_z(name, z_ours, z_theta):
 
 
 def build_model(catalog, gid, priors, include_miri=False, mass_prior="tabulated"):
-    """The model nss_jax.fit_one builds for this galaxy (its steps, the fitter's functions)."""
+    """The model run_fits.fit_one builds for this galaxy (its steps, the fitter's functions)."""
     cfg = fit_config.as_config(priors)
     phot = read_photometry(catalog, [gid], include_miri=include_miri)[0]
     cfg = cfg.resolve_redshift(catalog, phot.id)
-    model = nss_jax.build(phot, priors=cfg, emu=fit_engine.EMULATORS.get(phot.bands))
+    model = run_fits.build(phot, priors=cfg, emu=fit_engine.EMULATORS.get(phot.bands))
     fit_engine.EMULATORS.put(model.emu)
     if mass_prior == "tabulated":
         use_tabulated_mass_prior(model)
@@ -146,7 +147,7 @@ def build_model(catalog, gid, priors, include_miri=False, mass_prior="tabulated"
 
 # ------------------------------------------------------------------ census
 def census_one(eng, phot, seed, n_live, n_total, keep_discards):
-    """One seed's prior start, as nss_jax._nss_run makes it, recording every draw.
+    """One seed's prior start, as sampler._nss_run makes it, recording every draw.
     -> (z of every draw, log L of every draw, prior_start's result)."""
     sampler = eng.sampler(phot)
     key = jax.random.PRNGKey(seed)
@@ -162,7 +163,7 @@ def census_one(eng, phot, seed, n_live, n_total, keep_discards):
         return lb
 
     # resample_dropped 0: the live set and threshold do not depend on it, and it saves time
-    ps = nss_jax.prior_start(None, sampler.d_u, n_live, n_total, k0, PRIOR_BATCH, keep_discards,
+    ps = prior_start(None, sampler.d_u, n_live, n_total, k0, PRIOR_BATCH, keep_discards,
                              batch_eval=recording_eval, resample_dropped=0)
     # (no sampler.prior_done(): the prior-draw cache is not kept between seeds)
     z = z_from_coordinate(eng.ll.pt, np.concatenate(zc)[:n_total])
@@ -171,7 +172,7 @@ def census_one(eng, phot, seed, n_live, n_total, keep_discards):
 
 
 def cmd_census(a):
-    d = nss_jax.build_parser()
+    d = run_fits.build_parser()
     n_live = a.n_live if a.n_live is not None else d.get_default("n_live")
     n_total = int(a.n_prior_start if a.n_prior_start is not None else d.get_default("n_prior_start"))
     mass_coord = a.mass_coord or d.get_default("mass_coord")
@@ -188,7 +189,7 @@ def cmd_census(a):
     zcol, pt = z_coordinate_column(eng)
     os.makedirs(a.out, exist_ok=True)
     print(f"[{phot.id}] census of the prior start: {n_total} draws, n_live {n_live}, "
-          f"mass coordinate {mass_coord}, prior file {a.priors or 'nss_jax.py default'}",
+          f"mass coordinate {mass_coord}, prior file {a.priors or 'run_fits.py default'}",
           flush=True)
     for seed in parse_seeds(a.seeds):
         t0 = time.time()
@@ -340,18 +341,18 @@ def save_track(rec, summary, path):
 
 
 def cmd_track(a, rest):
-    p = nss_jax.build_parser()
+    p = run_fits.build_parser()
     args = p.parse_args(rest)
     if args.worker:
         p.error("track runs one fit: no --worker")
     if args.catalog is None or args.id is None or args.out is None:
         p.error("track needs --catalog, --id and --out")
-    args.tag = "jax" if args.tag is None else args.tag          # nss_jax.main's defaults
+    args.tag = "jax" if args.tag is None else args.tag          # run_fits.main's defaults
     args.seed = 0 if args.seed is None else args.seed
     pm = fit_engine.PeakMemory()
     pm.start()
     reg = TrackingRegistry()
-    summary = nss_jax.fit_one(args, t_fit0=_T0, elapsed_from="process start (imports included)",
+    summary = run_fits.fit_one(args, t_fit0=_T0, elapsed_from="process start (imports included)",
                               peak=pm, engines=reg)
     if summary is None or reg.rec.eng is None:
         raise SystemExit("no fit was run (see above): no track file")
@@ -419,15 +420,15 @@ def build_parser():
     c.add_argument("--id", required=True)
     c.add_argument("--seeds", required=True, help="e.g. 0-9 or 0,3,7")
     c.add_argument("--out", required=True, help="folder of the census files")
-    c.add_argument("--n-live", type=int, default=None, help="default: nss_jax.py's")
-    c.add_argument("--n-prior-start", type=float, default=None, help="default: nss_jax.py's")
-    c.add_argument("--priors", default=None, help="default: nss_jax.py's (production)")
+    c.add_argument("--n-live", type=int, default=None, help="default: run_fits.py's")
+    c.add_argument("--n-prior-start", type=float, default=None, help="default: run_fits.py's")
+    c.add_argument("--priors", default=None, help="default: run_fits.py's (production)")
     c.add_argument("--mass-coord", choices=["cdf", "marginal"], default=None,
-                   help="default: nss_jax.py's")
+                   help="default: run_fits.py's")
     c.add_argument("--include-miri", action="store_true")
     c.add_argument("--windows", default=DEFAULT_WINDOWS, help="z windows lo:hi,lo:hi")
-    t = sub.add_parser("track", help="a fit as nss_jax.py runs it, recording the live set; takes "
-                                     "every nss_jax.py one-galaxy option")
+    t = sub.add_parser("track", help="a fit as run_fits.py runs it, recording the live set; takes "
+                                     "every run_fits.py one-galaxy option")
     t.add_argument("--track-out", required=True, help="folder of the track file")
     s = sub.add_parser("summary", help="live counts per window of a track file, and a plot")
     s.add_argument("--track", required=True)

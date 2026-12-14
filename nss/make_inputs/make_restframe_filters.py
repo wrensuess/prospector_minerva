@@ -1,6 +1,6 @@
 """Build restframe_filters_<grid>.npz: sedpy's own AB-magnitude integration for the rest-frame
 filters postprocess_parrot.py used, tabulated on an E-FSPS rest wavelength grid, so the NSS
-spectra step (spectra_nss.py) reproduces the dynesty pipeline's rest-frame magnitudes without
+spectra step (generate_spectra.py) reproduces the dynesty pipeline's rest-frame magnitudes without
 sedpy.
 
 sedpy (Filter.obj_counts_hires, ab_mag): counts = trapz(lam T f_lam, lam) over the source

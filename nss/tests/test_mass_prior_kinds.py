@@ -1,6 +1,6 @@
 """Tests of the mass-function shapes and the galaxy-count redshift prior (prior files'
 logmass mass_function = "cosmos2020" / flat_below = ..., zred prior = "galaxy_counts";
-mass_functions.py, tabulated_mass_prior.ShapedMassPrior, nss_priors.GalaxyCountsRedshiftPrior).
+priors_nss.py, priors_nss.ShapedMassPrior, priors_nss.GalaxyCountsRedshiftPrior).
 
  1. production is unchanged: the content hash of priors/production.toml, the classes and
     provenance its model gets, and its numpy and JAX transforms bitwise against the stored
@@ -17,7 +17,7 @@ mass_functions.py, tabulated_mass_prior.ShapedMassPrior, nss_priors.GalaxyCounts
     COSMOS2020 against Weaver+23's formula written out here at the bin centres, and its
     completeness limit at z 0.35 and 3; between z nodes, the table's interpolation error
     against the exact normalised density (KS distance, as test_tabulated_mass_prior.py).
-The mass integral against brute force: test_mass_marginal.py --priors FILE. The refusals:
+The mass integral against brute force: test_mass_integrated_likelihood.py --priors FILE. The refusals:
 test_fit_config.py section 3.
 
     EFSPS_PARENT=... python tests/test_mass_prior_kinds.py
@@ -79,13 +79,13 @@ def mass_row(mp, z):
 def main():
     t_all = time.time()
     from scipy.stats import kstest
-    from photometry import read_photometry
-    from nss_efsps import build
-    from tabulated_mass_prior import use_tabulated_mass_prior, TabulatedMassPrior, ShapedMassPrior
-    from jax_prior import JaxPriorTransform
+    from read_photometry import read_photometry
+    from build_model import build
+    from priors_nss import use_tabulated_mass_prior, TabulatedMassPrior, ShapedMassPrior
+    from jax_prior_transform import JaxPriorTransform
     from linear_mass import LinearMass
-    from nss_priors import UniformRedshiftPrior, GalaxyCountsRedshiftPrior
-    import mass_functions as MF
+    from priors_nss import UniformRedshiftPrior, GalaxyCountsRedshiftPrior
+    import priors_nss as MF
     import prior_candidates as PC
     from efsps_photfit import priors as EP
     phot = read_photometry(UNCOVER, ["58858"])[0]
@@ -146,7 +146,7 @@ def main():
             a = mp.ppf(uu, np.full(uu.size, zz))
             b = np.asarray(ppf_jx(jnp.asarray(uu), zz))
             # ordinary u: the masses; u within 1e-9 of 0 or 1, where the CDF is flat to machine
-            # precision: in probability (as test_jax_prior.py's tail check), |dF| <= 1e-13
+            # precision: in probability (as test_jax_prior_transform.py's tail check), |dF| <= 1e-13
             ordy = (uu > 1e-9) & (uu < 1 - 1e-9)
             row = mass_row(mp, zz)
             dF = np.abs(pl_cdf(a[~ordy], mp.grid, row) - pl_cdf(b[~ordy], mp.grid, row))

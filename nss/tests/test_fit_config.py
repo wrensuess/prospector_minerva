@@ -1,6 +1,7 @@
-"""Tests of fit_config.py (prior files).
+"""Tests of fit_config.py (prior files) and show_prior.py.
 
- 1. the shipped prior files load; their hashes (production's unchanged); show / diff run;
+ 1. the shipped prior files load; their hashes (production's unchanged); show_prior.py's show and
+    diff run;
  2. the hash ignores comments, whitespace, section and key order and 0 vs 0.0, changes when any
     number changes; stored records round-trip (from_record); a tampered record, or one made
     with other code constants, is refused;
@@ -8,7 +9,7 @@
     chained parameters, number_density without the mass function or with cosmos2020,
     galaxy_counts without the mass function, flat_below (unknown word, a number outside the
     logmass bounds, not a word or number, on leja20_tacchella18 or the top-hat), av_cap, the mass grid step,
-    invalid TOML, a fit JSON without a stored prior, nss_jax.py with av_cap and --mass-coord
+    invalid TOML, a fit JSON without a stored prior, run_fits.py with av_cap and --mass-coord
     cdf or the top-hat and --mass-prior exact, a catalogue redshift that is absent, missing or
     invalid -> bad_input, MassMarginal with a malformed cap);
  4. supported edits load and build: afe free (27 free), gas_logn fixed (25 free), av_cap off,
@@ -18,7 +19,7 @@
     refused, missing information a warning; z_window_of gives the final (emulator-clipped) zred
     range, window_prior_mass the window's share of the full z prior (uniform and n(z)), and
     refuses a fixed-z fit; a fit made with another emulator file (md5) is not rebuilt;
- 5. efsps_original.toml through nss_efsps.build gives efsps's own FitModel transform BITWISE
+ 5. efsps_original.toml through build_model.build gives efsps's own FitModel transform BITWISE
     (free z and fixed z);
  6. production.toml reproduces the stored reference made by the code before prior files
     (test_data/prior_ref_production_652a242.npz, commit 652a242 with its default flags;
@@ -54,6 +55,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 import fit_config as FC                                               # noqa: E402
+import show_prior                                                     # noqa: E402
 
 PRIORS = os.path.join(HERE, "priors")
 PROD_FILE = os.path.join(PRIORS, "production.toml")
@@ -127,12 +129,12 @@ def main():
     check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes",
           len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0])
     lines = []
-    FC.show(P, out=lines.append)
+    show_prior.show(P, out=lines.append)
     check("show prints every entry, by section", all(any(l.strip().startswith(n) for l in lines)
                                                     for n in FC.SECTION_OF) and
           all(any(l.strip() == f"[{s}]" for l in lines) for s in FC.SECTIONS) and any("dust2 max" in l for l in lines))
     lines = []
-    nd = FC.diff(cfgs["prod_20261113"], P, out=lines.append)
+    nd = show_prior.diff(cfgs["prod_20261113"], P, out=lines.append)
     check("diff prod_20261113 vs production: only av_cap", nd == 1 and any("av_cap" in l for l in lines))
 
     # ---- 2. hash -------------------------------------------------------------------------
@@ -292,9 +294,9 @@ def main():
                                ("top-hat with --mass-prior exact", ["--priors", os.path.join(PRIORS, "tophat.toml"),
                                                                     "--mass-prior", "exact"], "--mass-prior tabulated")):
         t0 = time.time()
-        r = subprocess.run([sys.executable, os.path.join(HERE, "nss_jax.py"), "--catalog", UNCOVER,
+        r = subprocess.run([sys.executable, os.path.join(HERE, "run_fits.py"), "--catalog", UNCOVER,
                             "--id", "58858", "--out", tmp] + extra, capture_output=True, text=True)
-        check(f"nss_jax.py refuses the {lab}", r.returncode != 0 and needle in r.stderr and "REFUSED" in r.stderr,
+        check(f"run_fits.py refuses the {lab}", r.returncode != 0 and needle in r.stderr and "REFUSED" in r.stderr,
               (r.stderr.strip().splitlines() or ["(no stderr)"])[-1][:140] + f" [{time.time() - t0:.0f} s]")
     # catalogue redshifts: a copy of uncover_test.csv with 25665's z set to -99 (the sentinel)
     cat_text = open(UNCOVER).read().splitlines()
@@ -314,21 +316,21 @@ def main():
             check(f"catalogue redshift, {lab}: refused ({exc.__name__})", needle in str(e), str(e)[-90:])
     zfile = os.path.join(tmp, "zcat.toml")
     open(zfile, "w").write(sub_line(text, "zred", 'zred = { fixed = "catalog", column = "z" }'))
-    r = subprocess.run([sys.executable, os.path.join(HERE, "nss_jax.py"), "--catalog", bad_cat, "--id", "25665",
+    r = subprocess.run([sys.executable, os.path.join(HERE, "run_fits.py"), "--catalog", bad_cat, "--id", "25665",
                         "--priors", zfile, "--tag", "badz", "--out", tmp], capture_output=True, text=True)
     js = os.path.join(tmp, "25665_badz.json")
     st = json.load(open(js)) if os.path.exists(js) else {}
-    check("nss_jax.py: invalid catalogue redshift -> status bad_input, exit 0",
+    check("run_fits.py: invalid catalogue redshift -> status bad_input, exit 0",
           r.returncode == 0 and st.get("status") == "bad_input" and "-99" in st.get("reason", ""),
           st.get("reason", r.stderr[-150:]))
 
     # ---- 4/5/6/7 need models ---------------------------------------------------------------
-    from photometry import read_photometry
-    from nss_efsps import build
-    from tabulated_mass_prior import use_tabulated_mass_prior
-    from jax_prior import JaxPriorTransform
-    from jax_model import JaxLogLike
-    from mass_marginal import MassMarginal
+    from read_photometry import read_photometry
+    from build_model import build
+    from priors_nss import use_tabulated_mass_prior
+    from jax_prior_transform import JaxPriorTransform
+    from likelihood import JaxLogLike
+    from mass_integrated_likelihood import MassMarginal
     from efsps_photfit.model import FitModel, table_for_run
     from efsps_photfit import config as C
     phot = read_photometry(UNCOVER, ["58858"])[0]

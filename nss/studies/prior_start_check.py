@@ -8,7 +8,7 @@ This script only evaluates prior draws, no sampling. For each N it reports how m
 top n_live lie near the galaxy's best known redshift solution (``--z-target``), their best
 log L, and the threshold (the n_live-th best log L) they must beat. With N = n_live and
 ``--blanca-seeds`` it rebuilds exactly the initial live sets of the Blanca runs
-(nss_jax.run_nss_jax: PRNGKey(seed) -> split -> uniform), so they can be matched with the
+(sampler.run_nss_jax: PRNGKey(seed) -> split -> uniform), so they can be matched with the
 recorded outcome of each seed.
 """
 import argparse
@@ -28,10 +28,10 @@ jax.config.update("jax_enable_x64", True)
 
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from nss_efsps import build
-from photometry import read_photometry
-from jax_model import JaxLogLike
-from tabulated_mass_prior import use_tabulated_mass_prior
+from build_model import build
+from read_photometry import read_photometry
+from likelihood import JaxLogLike
+from priors_nss import use_tabulated_mass_prior
 
 
 def main():

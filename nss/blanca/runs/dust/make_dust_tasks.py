@@ -9,7 +9,7 @@ e.g. (run from nss/)
   the 48 dust-test galaxies in production (144 fits):
     python blanca/runs/dust/make_dust_tasks.py --settings production minerva_uds_dust27.fits \
         minerva_cosmos_dust21.fits > blanca/dust48_tasks.txt
-Until 2026-11-23 the third column was the dust2 ceiling kind (nss_jax.py --dust-prior none, mass,
+Until 2026-11-23 the third column was the dust2 ceiling kind (run_fits.py --dust-prior none, mass,
 sfr, mass_sfr); the task lists of that time (dust_tasks.txt, dust48_adopted_tasks.txt,
 specval_tasks.txt, ...) are history. Rerunning such a setting needs a prior file for it.
 """

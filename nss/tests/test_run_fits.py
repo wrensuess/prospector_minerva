@@ -1,5 +1,5 @@
-"""Tests of nss_jax.py (one test file per module, PRODUCTION_PLAN §4.7). So far the
-known-answer test of --resample-dropped (nss_jax.prior_start / _nss_run): the prior start's
+"""Tests of run_fits.py and the sampler it runs (sampler.py). Mainly the known-answer test of
+--resample-dropped (sampler.prior_start / _nss_run): the prior start's
 dropped discards (the draws outside the best n_live + keep_discards) represented in the
 posterior by weighted resampling.
 
@@ -22,17 +22,17 @@ discards, so M = 0 overweights the high peak:
   3. per seed, M = 0 and M = 10000: iterations, logZ draws, and the rows they share identical
      (the resampling uses its own stream);
   4. plateau: over seeds, M = 10000 matches the exact posterior (peak weight, mean and
-     16/50/84th percentiles of u_0) within 3 standard errors of the seed scatter, with nss_jax's
+     16/50/84th percentiles of u_0) within 3 standard errors of the seed scatter, with the sampler's
      weights (each sample: the mean of its Monte Carlo weights, its expected volume element, as
-     the discard phase's). M = 0 is far off; so is the weight averaging used before R8's weight
-     fix (the mean of the log weights, ~0.27 nats lower for the NSS-phase points, which
-     overweighted the discard phase; recomputed here from the same run, see run);
+     the discard phase's). M = 0 is far off; so is averaging the
+     mean of the log weights instead (~0.27 nats lower for the NSS-phase points, which
+     overweights the discard phase; recomputed here from the same run, see run);
   5. twomode: M = 10000 minus keep-everything, per seed, is zero within 3 standard errors;
      M = 10000 matches the exact posterior as in 4;
   6. the --mass-prior exact refusal on stub configs (top hat, cosmos2020, flat_below), and the
      option's default and its pass-through to worker mode.
 
-    python tests/test_nss_jax.py [--seeds 10] [--out JSON] [--plot PNG]
+    python tests/test_run_fits.py [--seeds 10] [--out JSON] [--plot PNG]
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import argparse
@@ -54,8 +54,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from scipy import stats                                                      # noqa: E402
 from scipy.special import ndtr, logsumexp                                    # noqa: E402
 
-import nss_jax                                                               # noqa: E402
-from nss_jax import run_nss_core, prior_start                                # noqa: E402
+import run_fits                                                               # noqa: E402
+import sampler                                                                # noqa: E402
+from sampler import run_nss_core, prior_start                                 # noqa: E402
 
 D = 5
 #: (weight, centre, sigma) per component; sigma None = flat over the cube
@@ -151,24 +152,24 @@ def summary_of(res, is_peak, wkey="w"):
 
 def run(loglike, seed, m, n_total=N_TOTAL, n_live=N_LIVE, keep=KEEP):
     """run_nss_core at the toy settings. Also res["w_geo"]: the same posterior with each NSS-phase
-    point weighted by the mean of the log of its Monte Carlo weights (the averaging before R8's
-    weight fix) instead of the mean of the weights (nss_jax's now). A diagnostic of the
-    weight-combination step only (read through a wrapper of log_weights_fixed that returns its
-    result unchanged); the X_h scaling's own scatter (0.03 in log) is left out of it."""
+    point weighted by the mean of the log of its Monte Carlo weights instead of the mean of the
+    weights (the sampler's). A diagnostic of the weight-combination step only (read through a
+    wrapper of log_weights_fixed that returns its result unchanged); the X_h scaling's own
+    scatter (0.03 in log) is left out of it."""
     cap = {}
-    orig = nss_jax.log_weights_fixed
+    orig = sampler.log_weights_fixed
 
     def hook(*a, **k):
         out = orig(*a, **k)
         cap["lw"] = np.asarray(out)
         return out
-    nss_jax.log_weights_fixed = hook
+    sampler.log_weights_fixed = hook
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             res = run_nss_core(loglike, D, n_live, 100, 3 * D, seed, n_prior_start=n_total,
                                keep_discards=keep, log_every=10 ** 9, resample_dropped=m)
     finally:
-        nss_jax.log_weights_fixed = orig
+        sampler.log_weights_fixed = orig
     lw = cap["lw"]
     gap = logsumexp(lw, axis=1) - np.log(lw.shape[1]) - lw.mean(axis=1)
     nk = res["prior_start"]["n_discards_with_positions"]
@@ -265,8 +266,8 @@ def main():
         print(f"[{toy}] exact posterior: peak weight {ex['peak']:.4f}; u_0 mean {ex['mean']:.4f}, "
               f"16/50/84 {ex['q16']:.4f}, {ex['q50']:.4f}, {ex['q84']:.4f}", flush=True)
         base = (0, M, "keepall") if toy == "twomode" else (0, M)
-        # str keys: "0", "10000", "keepall" = nss_jax's posterior weights; "... geo" = the same
-        # with the old averaging (mean of the log weights) for the NSS-phase points (run's diagnostic)
+        # str keys: "0", "10000", "keepall" = the sampler's posterior weights; "... geo" = the same
+        # with the other averaging (mean of the log weights) for the NSS-phase points (run's diagnostic)
         variants = tuple(str(v) for v in base) + tuple(f"{v} geo" for v in base)
         rows = {v: [] for v in variants}
         gaps = []
@@ -360,7 +361,7 @@ def test_guard():
     def refused(cfg, how="exact"):
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                nss_jax._refuse_exact_mass_prior(cfg, how)
+                run_fits._refuse_exact_mass_prior(cfg, how)
         except SystemExit:
             return True
         return False
@@ -371,8 +372,8 @@ def test_guard():
           not refused(Cfg()) and not refused(Cfg(mass_function="leja20", flat_below=None)))
     check("6e tabulated never refused", not any(refused(c, "tabulated") for c in (
         Cfg(mass_kind="uniform"), Cfg(mass_function="cosmos2020"), Cfg(flat_below=8.0))))
-    a = nss_jax.build_parser().parse_args(["--catalog", "x", "--id", "1"])
-    b = nss_jax.build_parser().parse_args(["--worker", "--queue", "q", "--pass-dir", "p",
+    a = run_fits.build_parser().parse_args(["--catalog", "x", "--id", "1"])
+    b = run_fits.build_parser().parse_args(["--worker", "--queue", "q", "--pass-dir", "p",
                                            "--worker-id", "w", "--resample-dropped", "0"])
     check("6f --resample-dropped: default 10000; given to a worker, kept in its per-fit options",
           a.resample_dropped == 10000 and argparse.Namespace(**vars(b)).resample_dropped == 0)

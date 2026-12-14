@@ -1,6 +1,6 @@
 # Legacy: efsps-photfit's own prior, exactly (its config.PARAMETER_TABLE and NZSFH at 6d5ab6d),
 # the prior of the NSS runs before 2026-11-11. Not for new fits.
-#   python fit_config.py show priors/efsps_original.toml --diff priors/production.toml
+#   python show_prior.py priors/efsps_original.toml --diff priors/production.toml
 
 [redshift]
 zred = { prior = "number_density", bounds = [0.001, 15.0] }  # Prospector-beta n(z) (pdf_of_z_l20t18); emulator range is 0.01–15

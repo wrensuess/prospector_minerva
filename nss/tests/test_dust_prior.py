@@ -1,4 +1,4 @@
-"""Tests for the A_V cap (dust_prior.py, MassMarginal(dust_cap=...), prior file entry av_cap).
+"""Tests for the A_V cap (priors_nss.py, MassMarginal(dust_cap=...), prior file entry av_cap).
 
 1. ln w: JAX vs numpy for the production cap, the 2026-11-11 cap (prod_20261113.toml) and a
    four-node test cap, at random (dust2, M) including every node; the cap's values at the nodes
@@ -17,8 +17,7 @@
 5. The cap travels with the model: MassMarginal(model) applies the cap of the prior the model was
    built from (bitwise the same as passing it), dust_cap="none" turns it off, a model without a
    prior is refused; the paths that cannot apply the cap refuse a prior with av_cap on
-   (nss_jax.run_nss_jax with mass_coord "cdf", nss_efsps.run_nss, diagnose_nss.py --mass-coord
-   cdf) and nss_efsps.py's command line is retired.
+   (sampler.run_nss_jax with mass_coord "cdf", diagnose_nss.py --mass-coord cdf).
 
   EFSPS_PARENT=... python tests/test_dust_prior.py [--catalog minerva_uds_test9.fits --id 1197855]
 Ends "RESULT: PASS" or "RESULT: FAIL ...".
@@ -38,7 +37,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
-import dust_prior as DPR
+import priors_nss as DPR
 import fit_config
 
 FAILS = []
@@ -64,10 +63,10 @@ def main():
     a = ap.parse_args()
     rng = np.random.default_rng(3)
 
-    from photometry import read_photometry
-    from nss_efsps import build
-    from tabulated_mass_prior import use_tabulated_mass_prior
-    from mass_marginal import MassMarginal
+    from read_photometry import read_photometry
+    from build_model import build
+    from priors_nss import use_tabulated_mass_prior
+    from mass_integrated_likelihood import MassMarginal
     model = use_tabulated_mass_prior(build(read_photometry(a.catalog, [a.id])[0]))
 
     # 1. ln w and the cap's shape
@@ -150,7 +149,7 @@ def main():
                     err.append(abs((lf - l0_) - (lb - lb0)))      # error added by the penalty
                     err0.append(abs(l0_ - lb0))                    # existing integral error
                     dpen.append(lf - l0_)
-                    # deep mass-prior tail at the peak (as in test_mass_marginal.py): the existing
+                    # deep mass-prior tail at the peak (as in test_mass_integrated_likelihood.py): the existing
                     # error there is larger, up to ~0.3 nats (STATUS.md §4, "Mass integral wrong")
                     tail.append(float(q[jnp.nanargmax(q + l)] - jnp.max(q)) < -100)
             err, err0, dpen, tail = np.array(err), np.array(err0), np.array(dpen), np.array(tail, bool)
@@ -192,19 +191,15 @@ def main():
         check("a model without a prior config is refused", False, "accepted")
     except ValueError as e:
         check("a model without a prior config is refused", "av_cap" in str(e), str(e)[:90])
-    from nss_jax import run_nss_jax
-    import nss_efsps
-    for lab, f in (("nss_jax.run_nss_jax(mass_coord=\"cdf\")",
-                    lambda: run_nss_jax(model, 10, 1, 1, 0, mass_coord="cdf")),
-                   ("nss_efsps.run_nss", lambda: nss_efsps.run_nss(model, 10, 1, 1, 0))):
-        try:
-            f()
-            check(f"{lab} refuses av_cap", False, "accepted")
-        except ValueError as e:
-            check(f"{lab} refuses av_cap", "av_cap" in str(e), str(e)[:90])
-    for lab, cmd, needle in (("nss_efsps.py (retired)", ["nss_efsps.py", "--catalog", a.catalog, "--id", a.id], "nss_jax.py"),
-                             ("diagnose_nss.py --mass-coord cdf", [os.path.join("studies", "diagnose_nss.py"), "--catalog", a.catalog, "--id", a.id,
-                                                                    "--mass-coord", "cdf"], "av_cap")):
+    from sampler import run_nss_jax
+    lab = "sampler.run_nss_jax(mass_coord=\"cdf\")"
+    try:
+        run_nss_jax(model, 10, 1, 1, 0, mass_coord="cdf")
+        check(f"{lab} refuses av_cap", False, "accepted")
+    except ValueError as e:
+        check(f"{lab} refuses av_cap", "av_cap" in str(e), str(e)[:90])
+    for lab, cmd, needle in (("diagnose_nss.py --mass-coord cdf", [os.path.join("studies", "diagnose_nss.py"), "--catalog", a.catalog, "--id", a.id,
+                                                                    "--mass-coord", "cdf"], "av_cap"),):
         r = subprocess.run([sys.executable, os.path.join(HERE, cmd[0])] + cmd[1:], capture_output=True, text=True)
         check(f"{lab} refuses", r.returncode != 0 and needle in r.stderr,
               (r.stderr.strip().splitlines() or ["(no stderr)"])[-1][:120])

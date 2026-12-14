@@ -32,7 +32,7 @@ stage3 (Wren approved 2026-12-08, same submission as stage 2): a random use_phot
 
 miri: one extra fit, prior tophat at seed 0, for every galaxy of the stage-2 and stage-3 lists that has at least
   one usable MIRI band. These lines are run as their own Blanca array with EXTRA="--no-full-npz --include-miri"
-  (the MIRI switch is per array). Usable means exactly what the fitter's reader (photometry.read_fits with
+  (the MIRI switch is per array). Usable means exactly what the fitter's reader (read_photometry.read_fits with
   include_miri=True) keeps: a MIRI band with an f_<band> column whose flux is finite, whose error
   max(e_<band>, e_<band>_ap) is > 0, whose flag_mophongo_<band> is 0, and that is not strongly negative
   (flux < 0 and flux + 5 x error < 0). A MIRI flux column without its flag_mophongo_ column is refused, as the
@@ -250,7 +250,7 @@ def stage3(a):
 
 
 # ---------------------------------------------------------------- miri
-# the fitter's MIRI bands (photometry.MIRI_BANDS; all of them are emulator bands)
+# the fitter's MIRI bands (read_photometry.MIRI_BANDS; all of them are emulator bands)
 MIRI_BANDS = ('f560w', 'f770w', 'f1000w', 'f1130w', 'f1280w', 'f1500w', 'f1800w', 'f2100w', 'f2550w')
 
 

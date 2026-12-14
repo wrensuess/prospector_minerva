@@ -1,4 +1,4 @@
-"""How far is the tabulated mass prior (tabulated_mass_prior.py) from the exact one
+"""How far is the tabulated mass prior (priors_nss.py) from the exact one
 (efsps_photfit.priors.MassPrior)? By redshift bin, for both mass functions (const_phi False
 and True):
   1. masses at the same u: max |dlogM| over ordinary u in [1e-6, 1 - 1e-6], and over all u
@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the
 sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
 sys.path.insert(0, HERE)
 from efsps_photfit.priors import MassPrior
-from tabulated_mass_prior import TabulatedMassPrior
+from priors_nss import TabulatedMassPrior
 
 TOL_DLOGM, TOL_KS, TOL_JUMP = 1e-4, 1e-6, 1e-4
 Z_BINS = [(0.01, 0.2), (0.2, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0), (4.0, 6.0), (6.0, 8.0),
@@ -40,7 +40,7 @@ def cdf_rows(mp, z):
 
 
 def run(const_phi, rng, n=20000, lo_m=7.0):
-    n_grid = int(round((12.5 - lo_m) / 0.01)) + 1           # 0.01-dex steps (nss_priors)
+    n_grid = int(round((12.5 - lo_m) / 0.01)) + 1           # 0.01-dex steps (priors_nss)
     ex = MassPrior(lo_m, 12.5, const_phi=const_phi, n_grid=n_grid)
     tp = TabulatedMassPrior(lo_m, 12.5, const_phi=const_phi, n_grid=n_grid)
     print(f"\n== const_phi={const_phi}, logM {lo_m}-12.5 ({n_grid} grid points): "

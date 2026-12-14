@@ -1,6 +1,6 @@
 """Why does one redshift solution outweigh another? Split each solution's evidence into a fit
 term and a prior-volume cost per parameter, from NSS runs restricted to redshift windows (each a
-narrowed zred prior: nss_efsps.build(..., z_window=...), or settings.z_window for older runs).
+narrowed zred prior: build_model.build(..., z_window=...), or settings.z_window for older runs).
 
 For a run restricted to a redshift window w (prior renormalized inside it):
     log Z_w = <log L>_post - KL(post || prior)
@@ -17,7 +17,7 @@ Compare two solutions of the same galaxy:
     log(weight_A / weight_B) = log(P_A/P_B) + (<log L>_A - <log L>_B) - sum_p (KL_p,A - KL_p,B) + (I_A - I_B)
 
   python studies/evidence_budget.py <run_A.npz> <run_B.npz> [...] [--priors FILE]   (one galaxy; same parameters)
-Each .npz is nss_jax.py output with its .json next to it; the window is the fit's final zred
+Each .npz is run_fits.py output with its .json next to it; the window is the fit's final zred
 range (fit_config.z_window_of). The full z prior is --priors FILE, else the
 prior file stored with the first run; runs made before prior files need --priors.
 """
@@ -64,8 +64,8 @@ def budget(f, uz, zz):
 
 
 def main():
-    from nss_efsps import build
-    from photometry import read_photometry
+    from build_model import build
+    from read_photometry import read_photometry
     from diagnose_nss import u_to_z_table
     import fit_config
     args = sys.argv[1:]

@@ -3,35 +3,39 @@ and the efsps-photfit CSV format.
 
 FITS, both surveys (same layout, same units):
   - fluxes f_<band>, errors e_<band> in 10 nJy (AB zero point 28.9); the header unit
-    '10**1 nJy' is checked -> maggies;
-  - bands via efsps_photfit.catalog.DR3_BAND_MAP (= prospector_minerva's
+    '10**1 nJy' is checked, then converted to maggies;
+  - bands via efsps_photfit.catalog.DR3_BAND_MAP (the same names as prospector_minerva's
     utils.filter_dictionary: F606W/F814W are ACS/WFC). A band the emulator lacks (MINERVA's
-    F098M) is dropped and listed in meta["dropped_bands"] and printed, never silently;
-  - MIRI (F560W-F2550W) is EXCLUDED by default, although the emulator has those bands: Wren's
-    rule is to fit MIRI only when explicitly asked (include_miri=True; nss_jax.py
+    F098M) is dropped, printed and listed in meta["dropped_bands"], never silently;
+  - MIRI (F560W-F2550W) is EXCLUDED by default, although the emulator has those bands: the
+    project's rule is to fit MIRI only when explicitly asked (include_miri=True; run_fits.py
     --include-miri). Excluded MIRI bands are printed and listed in meta["excluded_miri"].
-    This matters for the wMIRI catalogues (e.g. UDS n3.0_m3.1_v1.2.1), which would
-    otherwise add MIRI to the fit silently;
-  - MIRI when asked (PRODUCTION_PLAN D3, Wren 2026-11-22): only from the mophongo SUPER
-    catalogues (built 2026-11-20), where f_/e_<band> are the mophongo photometry, f_/e_<band>_ap
-    the aperture photometry and flag_mophongo_<band> 0 = fitted. A MIRI band counts only where
-    flag_mophongo_<band> == 0, and its error is max(e_<band>, e_<band>_ap) (the mophongo errors
-    are underestimated; README_SUPER_CATALOG_mophongo.txt). A catalogue without
-    flag_mophongo_<band> for a MIRI band is refused with include_miri (older wMIRI catalogues
-    have aperture photometry in f_<band>);
+    This matters for the catalogues that carry MIRI columns (e.g. UDS n3.0_m3.1_v1.2.1),
+    which would otherwise add MIRI to the fit silently;
+  - MIRI when asked: only from the mophongo SUPER catalogues, where f_/e_<band> are the
+    mophongo photometry, f_/e_<band>_ap the aperture photometry and flag_mophongo_<band> == 0
+    means fitted. A MIRI band counts only where flag_mophongo_<band> == 0, and its error is
+    max(e_<band>, e_<band>_ap), because the mophongo errors are underestimated. A catalogue
+    without flag_mophongo_<band> for a MIRI band is refused with include_miri (other MIRI
+    catalogues have aperture photometry in f_<band>);
   - magnification: the 'mu' column if there is one (UNCOVER), else mu = 1 (MINERVA; UDS is
     not lensed). mu only scales the model fluxes;
-  - mask (prospector_minerva load_obs, used there for both surveys): a band counts only if
+  - mask (as prospector_minerva's load_obs, for both surveys): a band counts only if
     err > 0, flux finite, and not (flux < 0 and flux + 5 err < 0); masked bands get
-    err = NaN, efsps's "missing". mask_negative=False reproduces efsps-photfit's reader.
-NOT copied from prospector: its error floor max(unc, 0.05 flux). The efsps likelihood adds
+    err = NaN, efsps's "missing".
+Not copied from prospector: its error floor max(unc, 0.05 flux). The efsps likelihood adds
 5% of the observed flux in quadrature (config.LIKELIHOOD) instead.
 
-CSV: efsps_photfit.catalog.read_csv, unchanged (that is what uncover_test.csv is).
+CSV: efsps_photfit.catalog.read_csv, unchanged (the format of uncover_test.csv).
+
+Both: an object whose id is on more than one row is refused (REPEATED_ID); a catalogue must
+list each object once.
 
     phot = read_photometry(path, ["1212906"])[0]       # efsps_photfit.catalog.Photometry
 """
+import csv
 import os
+from collections import Counter
 from typing import List, Sequence
 
 import numpy as np
@@ -39,34 +43,28 @@ import numpy as np
 from efsps_photfit.catalog import (DR3_BAND_MAP, DR3_FITS_UNIT, FLUX_UNITS, IGNORED_BANDS,
                                    CatalogRefusal, Photometry, _norm_id, read_csv)
 
+#: the end of the refusal of an id on several rows (run_fits records it as bad input)
+REPEATED_ID = "a catalogue must list each object once."
+
+
+def refuse_repeated(path, all_ids, want):
+    """CatalogRefusal if an id of `want` (normalised) is on more than one row of `all_ids`."""
+    n = Counter(all_ids)
+    rep = [i for i in want if n[i] > 1]
+    if rep:
+        rows = {i: [r for r, v in enumerate(all_ids) if v == i] for i in rep[:5]}
+        raise CatalogRefusal(f"{path}: id(s) on more than one row (rows from 0): {rows}; "
+                             + REPEATED_ID)
+
+
 #: JWST/MIRI imaging bands (efsps_photfit.catalog lists them among its JWST bands).
 MIRI_BANDS = frozenset(("f560w", "f770w", "f1000w", "f1130w", "f1280w", "f1500w", "f1800w",
                         "f2100w", "f2550w"))
 
-MINERVA_UDS = os.path.expanduser(
-    "~/Surveys/MINERVA/UDS/catalogs/n3.0_v1.2/MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG.fits")
-
-#: n3.0_m3.1_v1.2.1 adds MIRI columns (f770w..f1800w, which ARE emulator bands) and leaves
-#: every v1.2 column identical, except that a missing z_spec is -99 instead of NaN (checked
-#: 2026-11-09 for the 9 test ids). Subsets cut from it for tests use --columns-from
-#: minerva_uds_test9.fits, so they keep the v1.2 (no-MIRI) band set.
-MINERVA_UDS_V121 = ("/Volumes/DarkPhoenix/Surveys/MINERVA/UDS/catalogs/n3.0_m3.1_v1.2.1/"
-                    "MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits")
-
-#: the prospector-minerva timing/validation set (speedup_runs/blanca_test/make_taskfiles.sh)
-MINERVA_TEST_IDS = ["1212906", "1174326", "1113001", "1169924", "1192179", "1198917",
-                    "1241601", "1197855", "1152437"]
-
-#: AGN test set (Wren, 2026-11-09). In the production spsv1.0 catalogue (log fagn uniform from
-#: -5 to log 3), the first four go to low z with high fagn while eazy and spec-z agree on high z;
-#: the last two are controls, at the right z but needing high fagn (logfagn_16 > 0).
-MINERVA_AGN_FAIL_IDS = ["1200052", "1252985", "1079135", "1188204"]
-MINERVA_AGN_CONTROL_IDS = ["1057478", "1171434"]
-MINERVA_AGN_TEST_IDS = MINERVA_AGN_FAIL_IDS + MINERVA_AGN_CONTROL_IDS
-
-
-def read_fits(path: str, ids: Sequence[str], mask_negative: bool = True,
-              verbose: bool = True, include_miri: bool = False) -> List[Photometry]:
+# The objects `ids` of a UNCOVER or MINERVA FITS catalogue, in that order (rules in the module
+# docstring). Refuses missing ids, flux columns without errors, unexpected units and invalid mu.
+def read_fits(path: str, ids: Sequence[str], verbose: bool = True,
+              include_miri: bool = False) -> List[Photometry]:
     from astropy.io import fits
     fac = FLUX_UNITS["10nJy"]
     with fits.open(path, memmap=True) as hdul:
@@ -105,11 +103,13 @@ def read_fits(path: str, ids: Sequence[str], mask_negative: bool = True,
                   "excluded (fit them only if explicitly asked: include_miri=True / "
                   "--include-miri).", flush=True)
         data = hdu.data
-        index = {_norm_id(v): i for i, v in enumerate(data["id"])}
+        all_ids = [_norm_id(v) for v in data["id"]]
+        index = {v: i for i, v in enumerate(all_ids)}
         want = [_norm_id(i) for i in ids]
         missing = [i for i in want if i not in index]
         if missing:
             raise CatalogRefusal(f"{path}: id(s) {missing[:20]} not found.")
+        refuse_repeated(path, all_ids, want)
         has_mu = "mu" in names
         out = []
         for i in want:
@@ -119,17 +119,15 @@ def read_fits(path: str, ids: Sequence[str], mask_negative: bool = True,
             err = np.array([row["e_" + s] for s in shorts], dtype=float) * fac
             miri_ok = np.ones(len(shorts), bool)
             for k, s in enumerate(shorts):
-                if s in MIRI_BANDS:          # only with include_miri (D3 rule, docstring)
+                if s in MIRI_BANDS:          # only with include_miri (module docstring)
                     if f"e_{s}_ap" in names:
                         err[k] = np.fmax(err[k], float(row[f"e_{s}_ap"]) * fac)
                     fl = float(row["flag_mophongo_" + s])
                     miri_ok[k] = np.isfinite(fl) and fl == 0
             use = (err > 0) & np.isfinite(flux) & miri_ok
-            n_neg = 0
-            if mask_negative:
-                neg = use & (flux < 0) & (flux + 5 * err < 0)
-                n_neg = int(neg.sum())
-                use &= ~neg
+            neg = use & (flux < 0) & (flux + 5 * err < 0)
+            n_neg = int(neg.sum())
+            use &= ~neg
             err = np.where(use, err, np.nan)
             mu = float(row["mu"]) if has_mu else 1.0
             if not np.isfinite(mu) or mu <= 0:
@@ -164,14 +162,22 @@ def _drop_miri(p: Photometry) -> Photometry:
                       np.asarray(p.err)[keep], p.mu, p.z_catalog, meta)
 
 
-def read_photometry(path: str, ids: Sequence[str], mask_negative: bool = True,
-                    include_miri: bool = False) -> List[Photometry]:
+def read_photometry(path: str, ids: Sequence[str], include_miri: bool = False) -> List[Photometry]:
     """FITS (UNCOVER or MINERVA) via read_fits; CSV via efsps-photfit's read_csv.
     MIRI bands are excluded unless include_miri=True (see the module docstring)."""
     low = path.lower()
     if low.endswith((".fits", ".fit", ".fits.gz")):
-        return read_fits(path, ids, mask_negative, include_miri=include_miri)
+        return read_fits(path, ids, include_miri=include_miri)
     if low.endswith(".csv"):
         out = read_csv(path, ids)
-        return out if include_miri else [_drop_miri(p) for p in out]
+        with open(path, newline="") as fh:
+            refuse_repeated(path, [_norm_id(r["id"]) for r in csv.DictReader(fh)],
+                            [_norm_id(i) for i in ids])
+        if not include_miri:
+            return [_drop_miri(p) for p in out]
+        if any(b.startswith("jwst_") and b[5:] in MIRI_BANDS for p in out for b in p.bands):
+            raise CatalogRefusal(f"{path}: MIRI bands are fitted only from a MINERVA FITS catalogue, "
+                                 "whose mophongo flag and aperture error the MIRI rule needs; a CSV "
+                                 "has neither.")
+        return out
     raise CatalogRefusal(f"{path}: unrecognised catalogue type (need .fits or .csv).")

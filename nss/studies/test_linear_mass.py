@@ -39,7 +39,7 @@ def check(name, ok, detail):
 
 def test_density(lm, results):
     pt = lm.pt
-    grid = np.asarray(pt._m_grid)
+    grid = np.asarray(pt.m_grid)
     fine = np.unique(np.concatenate([grid, np.linspace(grid[0], grid[-1], 200001)]))
     lp = jax.jit(jax.vmap(lm.log_mass_prior, in_axes=(0, None)))
     ppf = jax.jit(jax.vmap(pt.mass_ppf, in_axes=(0, None)))
@@ -158,10 +158,10 @@ def main():
     ap.add_argument("--id", default="1197855")
     ap.add_argument("--skip-toy", action="store_true")
     a = ap.parse_args()
-    from nss_efsps import build
-    from photometry import read_photometry
-    from jax_model import JaxLogLike
-    from tabulated_mass_prior import use_tabulated_mass_prior
+    from build_model import build
+    from read_photometry import read_photometry
+    from likelihood import JaxLogLike
+    from priors_nss import use_tabulated_mass_prior
     from linear_mass import LinearMass
     model = build(read_photometry(a.catalog, [a.id])[0])
     use_tabulated_mass_prior(model)

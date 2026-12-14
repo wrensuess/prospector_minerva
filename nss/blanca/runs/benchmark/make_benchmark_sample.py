@@ -190,7 +190,7 @@ def field_block(field, P, sz, s1k):
     out["snr_tot"] = np.sqrt(snr2)
     # MIRI: counted only (for the BB+MB+MIRI band set); never read into a fit here
     # mophongo SUPER catalogues (2026-11-20): f_/e_<band> = mophongo, _ap = aperture; the same
-    # rule as photometry.py with include_miri (flag_mophongo == 0, e = max(e, e_ap))
+    # rule as read_photometry.py with include_miri (flag_mophongo == 0, e = max(e, e_ap))
     miri = sorted(c[len("flag_mophongo_"):] for c in names if c.startswith("flag_mophongo_"))
     cnt = np.zeros(len(rows), int)
     for b in miri:

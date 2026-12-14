@@ -1,35 +1,46 @@
 """Write a small MINERVA catalogue with only the requested rows: same columns, same units
-(header TUNITs), so photometry.read_fits treats it exactly like the full catalogue. For
+(header TUNITs), so read_photometry.read_fits treats it exactly like the full catalogue. For
 shipping test galaxies to Blanca without the 345,792-row file.
 
-  python make_inputs/make_minerva_subset.py --out minerva_uds_test9.fits          (the 9 test galaxies)
+The source is the UDS n3.0_m3.1_v1.2.1 catalogue under $MINERVA_SURVEYS (default
+/Volumes/DarkPhoenix/Surveys/MINERVA). It has MIRI columns (f770w..f1800w, which are emulator
+bands); the test subsets keep the band set of minerva_uds_test9.fits (no MIRI) with
+--columns-from. Apart from the MIRI columns it equals the older n3.0_v1.2 catalogue the 9-galaxy
+file was first cut from, except that a missing z_spec is -99 instead of NaN.
 
-The 15-galaxy set (the 9 plus the 6 AGN test galaxies), cut from n3.0_m3.1_v1.2.1 but
-keeping only the v1.2 columns, i.e. no MIRI bands:
-  python make_inputs/make_minerva_subset.py --catalog V121 --ids 9 agn \
-      --columns-from minerva_uds_test9.fits --out minerva_uds_test15.fits
+  python make_inputs/make_minerva_subset.py --ids 9 --columns-from minerva_uds_test9.fits --out t9.fits
+  python make_inputs/make_minerva_subset.py --ids 9 agn --columns-from minerva_uds_test9.fits \
+      --out minerva_uds_test15.fits          (the 9 test galaxies plus the 6 AGN test galaxies)
 """
 import argparse
+import os
 
 import numpy as np
 from astropy.io import fits
 
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from photometry import (MINERVA_AGN_TEST_IDS, MINERVA_TEST_IDS, MINERVA_UDS,
-                        MINERVA_UDS_V121)
+MINERVA_SURVEYS = os.environ.get("MINERVA_SURVEYS", "/Volumes/DarkPhoenix/Surveys/MINERVA")
+MINERVA_UDS = os.path.join(MINERVA_SURVEYS, "UDS/catalogs/n3.0_m3.1_v1.2.1/"
+                           "MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits")
+
+#: the timing and validation set of the dynesty pipeline
+MINERVA_TEST_IDS = ["1212906", "1174326", "1113001", "1169924", "1192179", "1198917",
+                    "1241601", "1197855", "1152437"]
+
+#: AGN test set. With the production log fagn prior (uniform from -5 to log 3) the first four go
+#: to low z with high fagn while eazy and the spec-z agree on high z; the last two are controls,
+#: at the right z but needing high fagn (logfagn_16 > 0).
+MINERVA_AGN_FAIL_IDS = ["1200052", "1252985", "1079135", "1188204"]
+MINERVA_AGN_CONTROL_IDS = ["1057478", "1171434"]
+MINERVA_AGN_TEST_IDS = MINERVA_AGN_FAIL_IDS + MINERVA_AGN_CONTROL_IDS
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--catalog", default=MINERVA_UDS,
-                help="catalogue path; 'V121' = the n3.0_m3.1_v1.2.1 wMIRI catalogue")
+ap.add_argument("--catalog", default=MINERVA_UDS, help="catalogue path (default the UDS v1.2.1 one)")
 ap.add_argument("--ids", nargs="+", default=MINERVA_TEST_IDS,
                 help="ids; '9' = the 9 test galaxies, 'agn' = the 6 AGN test galaxies")
 ap.add_argument("--columns-from", default=None,
                 help="keep only this FITS table's columns (in its order)")
 ap.add_argument("--out", required=True)
 args = ap.parse_args()
-if args.catalog == "V121":
-    args.catalog = MINERVA_UDS_V121
 ids_str = []
 for i in args.ids:
     ids_str += MINERVA_TEST_IDS if i == "9" else MINERVA_AGN_TEST_IDS if i == "agn" else [i]

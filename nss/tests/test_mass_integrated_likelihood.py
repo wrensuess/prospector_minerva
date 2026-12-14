@@ -1,4 +1,4 @@
-"""Tests for mass_marginal.py (mass integrated out of the likelihood; the same prior).
+"""Tests for mass_integrated_likelihood.py (mass integrated out of the likelihood; the same prior).
 
 1. same point: a standard 26-d prior draw u -> (x, m) -> theta(x, m) equals the standard
    transform theta(u), including the clipped SFH ratios;
@@ -12,7 +12,7 @@
    sample_logmass against the brute-force mass distribution at fixed x;
 4. cost: time per likelihood row, against the standard 26-d likelihood.
 
-  EFSPS_PARENT=... python tests/test_mass_marginal.py --catalog minerva_uds_test9.fits --id 1197855 \
+  EFSPS_PARENT=... python tests/test_mass_integrated_likelihood.py --catalog minerva_uds_test9.fits --id 1197855 \
       [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE]
 """
 import argparse
@@ -89,11 +89,11 @@ def main():
     ap.add_argument("--n-acc", type=int, default=100)
     ap.add_argument("--priors", default=None, help="prior file (default priors/production.toml)")
     a = ap.parse_args()
-    from nss_efsps import build
-    from photometry import read_photometry
-    from tabulated_mass_prior import use_tabulated_mass_prior
-    from mass_marginal import MassMarginal
-    from jax_prior import truncnorm_ppf, truncated_t2_ppf
+    from build_model import build
+    from read_photometry import read_photometry
+    from priors_nss import use_tabulated_mass_prior
+    from mass_integrated_likelihood import MassMarginal
+    from jax_prior_transform import truncnorm_ppf, truncated_t2_ppf
     model = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
     print(model.nss_prior_config.summary_line())
     use_tabulated_mass_prior(model)
@@ -135,8 +135,8 @@ def main():
     us = np.linspace(0.002, 0.998, 499)
     worst_z, worst_t, worst_nz, worst_nt = 0.0, 0.0, 0.0, 0.0
     for mval in (8.0, 9.3, 10.5, 11.7):
-        loc = float(jnp.interp(mval, pt._mm_x, pt._mm_p50))
-        sig = float(jnp.interp(mval, pt._mm_x, pt._mm_p84) - jnp.interp(mval, pt._mm_x, pt._mm_p16))
+        loc = float(jnp.interp(mval, pt.mm_x, pt.mm_p50))
+        sig = float(jnp.interp(mval, pt.mm_x, pt.mm_p84) - jnp.interp(mval, pt.mm_x, pt.mm_p16))
         lo, hi = mm.zsol_lo, mm.zsol_hi
         h = 1e-6
         zz = np.asarray(truncnorm_ppf(jnp.asarray(us), loc, sig, lo, hi))
@@ -304,7 +304,7 @@ def main():
                          f"{', '.join(f'{v_:.3f}' for v_ in ks)} (4000 draws each; 95% noise 0.021)"))
 
     # 4. cost per row
-    from jax_model import JaxLogLike
+    from likelihood import JaxLogLike
     ll26 = JaxLogLike(model)
     for nb in (100, 1000):
         ub, xb = jnp.asarray(u[:nb]), jnp.asarray(x[:nb])

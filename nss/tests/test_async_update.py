@@ -1,10 +1,9 @@
-"""Tests of the S5 prototype (lockstep_strategy.py) on known-answer toys.
+"""Tests of the async update (async_update.py) on test problems with known answers.
 
-1. Same numbers (always run, ~1-2 min): on the 26-d Gaussian and banana toys, 40 NSS
-   iterations from the same start with blackjax's own update, the measured copy
-   (lockstep_strategy) and the async strategy without and with packing (levels 100 50 25):
-   the live points must be identical, bit for bit, and the async strategy's loop passes
-   must equal the cost model (lockstep_strategy.async_cost).
+1. Same numbers (always run, ~1 min): on the 26-d Gaussian and banana toys, 40 NSS iterations
+   from the same start with blackjax's own update and the async update without and with
+   packing (levels 100 50 25): the live points must be identical, bit for bit. Caps below 1
+   are refused.
 2. Full runs (--seeds N, ~1 min per run): N seeds of each toy with blackjax and with the
    async strategy (packing on), production sampler settings (1000 live points, 100
    deleted per iteration, 32 inner steps, standard start), against the known answers:
@@ -14,8 +13,8 @@
      insertion ranks of the new points among the survivors: uniform (KS test, pooled)
    The async run must equal blackjax's at the same seed (same log Z to the last digit).
 
-  python tests/test_lockstep.py                  # 1 only
-  python tests/test_lockstep.py --seeds 10 --out logs/lockstep_toys   # 1 and 2, with plots
+  python tests/test_async_update.py                  # 1 only
+  python tests/test_async_update.py --seeds 10 --out logs/lockstep_toys   # 1 and 2, with plots
 Ends RESULT: PASS or FAIL.
 """
 import argparse
@@ -38,8 +37,8 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "studies"))   # studies this test imports
 from diagnose_nss import toy_loglike
-from lockstep_strategy import (async_cost, async_strategy, lockstep_strategy,
-                               uniform_insertion)
+from lockstep_tools import uniform_insertion
+from async_update import async_strategy
 
 D, S = 26, 0.01
 LEVELS = (100, 50, 25)
@@ -56,13 +55,9 @@ def true_logz(kind):
 
 def same_numbers(kind, iters=40, seed=3):
     ll = toy_loglike(kind, D)
-    recs = {"copy": [], "async": [], "async_pack": []}
-    rec = lambda n: (lambda info: recs[n].append(jax.tree.map(np.asarray, info)))
     strats = {"blackjax": None,
-              "copy": lockstep_strategy(logprior, ll, recorder=rec("copy")),
-              "async": async_strategy(logprior, ll, recorder=rec("async")),
-              "async_pack": async_strategy(logprior, ll, levels=LEVELS,
-                                           recorder=rec("async_pack"))}
+              "async": async_strategy(logprior, ll),
+              "async_pack": async_strategy(logprior, ll, levels=LEVELS)}
     pos = {}
     for name, st in strats.items():
         kw = {} if st is None else dict(update_strategy=st)
@@ -78,27 +73,17 @@ def same_numbers(kind, iters=40, seed=3):
         pos[name] = (np.asarray(state.particles.position),
                      np.asarray(state.particles.loglikelihood), float(state.integrator.logZ))
     ok = True
-    for n in ("copy", "async", "async_pack"):
+    for n in ("async", "async_pack"):
         same = all(np.array_equal(a, b) for a, b in zip(pos[n][:2], pos["blackjax"][:2]))
         same &= pos[n][2] == pos["blackjax"][2]
         print(f"  {kind:6s} {n:10s} live points and log Z identical to blackjax: {same}")
         ok &= same
-    for n, lv in (("async", (100,)), ("async_pack", LEVELS)):
-        model = [async_cost(r["n_left"], r["n_right"], r["n_shrink"], lv) for r in recs[n]]
-        real = [int((r["passes"] * r["widths"]).sum()) for r in recs[n]]
-        good = model == real
-        print(f"  {kind:6s} {n:10s} evaluations computed = cost model in all {iters} "
-              f"iterations: {good}")
-        ok &= good
-    shr = all(np.array_equal(a["n_shrink"], b["n_shrink"])
-              for a, b in zip(recs["copy"], recs["async"]))
-    print(f"  {kind:6s} shrink counts per chain and step identical (copy vs async): {shr}")
-    return ok & shr
+    return ok
 
 
 def full_run(kind, seed, strategy, n_live=1000, num_delete=100, k=32):
     """one toy fit; k: inner steps (production 32)"""
-    import nss_jax
+    import sampler
     ll = toy_loglike(kind, D)
     recs = []
     orig = blackjax.nss
@@ -111,7 +96,8 @@ def full_run(kind, seed, strategy, n_live=1000, num_delete=100, k=32):
                         update_strategy=st, **kw)
         blackjax.nss = patched
     try:
-        res = nss_jax.run_nss_core(ll, D, n_live, num_delete, k, seed, log_every=10 ** 9)
+        res = sampler.run_nss_core(ll, D, n_live, num_delete, k, seed, log_every=10 ** 9,
+                                   strategy="blackjax")
     finally:
         blackjax.nss = orig
     y = (res["u"] - 0.5) / S

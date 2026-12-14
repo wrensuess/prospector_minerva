@@ -498,7 +498,7 @@ def fit_files(d, i, spectra=True, prior="mass"):
     make_json(st, status="ok")
     make_post(st, spectra=spectra)
     open(st + ".log", "w").write(f"log of {i}\n")
-    posterior_store.write_store(st + "_draws.npz", posterior_store.build_store(   # nss_jax.py's format
+    posterior_store.write_store(st + "_draws.npz", posterior_store.build_store(   # run_fits.py's format
         np.arange(30.0).reshape(10, 3), np.ones(10), np.zeros(10), ["a", "b", "c"], 10))
     return st
 
@@ -767,7 +767,7 @@ check("12n a fit worker's log is packed (worker_logs/<job>/<pass>.<worker>.log) 
       rc == 0 and wl4 == ["worker_logs/9_0/r0_p1.worker1.log"], f"{wl4}; {out.strip()[:120]}")
 
 # 13. spectra drains: queue claims, slots, waiting for the pass's fits
-import spectra_nss as SPN                                          # noqa: E402
+import generate_spectra as SPN                                          # noqa: E402
 SPN.POLL_S = 0.05
 qd = os.path.join(sh_root, "q")
 os.makedirs(qd)

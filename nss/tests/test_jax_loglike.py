@@ -1,4 +1,4 @@
-"""Validate jax_model.JaxLogLike against numpy FitModel.loglike(prior_transform(u)) for
+"""Validate likelihood.JaxLogLike against numpy FitModel.loglike(prior_transform(u)) for
 58858, by redshift bin:
   1. free z, random u
   2. the NSS dead points of the numpy-callback run (also against the log L stored by
@@ -24,10 +24,10 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-import test_jax_prior as TJP
-from test_jax_prior import HERE, Z_EDGES, build, loglike_safe
-from photometry import read_photometry
-from jax_model import JaxLogLike
+import test_jax_prior_transform as TJP
+from test_jax_prior_transform import HERE, Z_EDGES, build, loglike_safe
+from read_photometry import read_photometry
+from likelihood import JaxLogLike
 
 REL_TOL = 1e-8
 FAILS = []

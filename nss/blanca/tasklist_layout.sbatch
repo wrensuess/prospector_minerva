@@ -3,9 +3,9 @@
 # physical core per fit), as a job ARRAY: element i runs lines [CHUNK i + 1, CHUNK (i + 1)] of a
 # task list, one fit per line:   CATALOG ID PRIOR SEED   (blanca/runs/dust/make_dust_tasks.py and
 # blanca/runs/benchmark/make_benchmark_sample.py write them). PRIOR names the prior file priors/<PRIOR>.toml
-# (fit_config.py; e.g. production): the fit runs with nss_jax.py --priors priors/<PRIOR>.toml and
+# (fit_config.py; e.g. production): the fit runs with run_fits.py --priors priors/<PRIOR>.toml and
 # stores that prior; a PRIOR without its file stops the element (exit 9) before any work.
-# Production settings otherwise (nss_jax.py defaults): n_live 1000, num_delete 100, 32 inner steps,
+# Production settings otherwise (run_fits.py defaults): n_live 1000, num_delete 100, 32 inner steps,
 # tabulated mass prior, mass integrated out, 1e6 prior start, async slice chains (--strategy;
 # EXTRA="--no-full-npz --strategy blackjax" for blackjax's own), no MIRI.
 #
@@ -37,10 +37,10 @@
 #   - passes: pipeline_status.py says what is missing (on local disk) and removes the stale
 #     outputs of what it schedules; fits, postprocessing reruns and spectra all run in one
 #     `mpirun lb` pool of 20. The pass's fits go into a queue folder (<pass dir>/fitq, one item
-#     per fit); fit "workers" (nss_jax.py --worker, one lb line each) each compile once and take
+#     per fit); fit "workers" (run_fits.py --worker, one lb line each) each compile once and take
 #     fits from it one at a time, at most WORKER_FITS each (fewer, staggered, in the first wave),
 #     until it is empty (lines that find it empty end at once; see "Chunk size" for how many lines).
-#     Spectra "drains" (spectra_nss.py --queue), one after each worker line past the first wave,
+#     Spectra "drains" (generate_spectra.py --queue), one after each worker line past the first wave,
 #     take each galaxy whose fit has finished; at most SPEC_WIDTH compute at once (memory). Then again, until nothing is left (at most MAX_PASSES passes per
 #     run of the job).
 #   - every fit has its own exit code (<pass dir>/<stem>.rc), written after it ends by its worker,
@@ -98,7 +98,7 @@
 #   RESULTS_ROOT where run folders go                       (default $NSS_ROOT/results; production:
 #              /scratch/alpine/$USER/nss_results, since /projects is nearly full)
 #   CHUNK      fits per array element                       (default 20)
-#   EXTRA      extra nss_jax.py options                     (default --no-full-npz: only the json,
+#   EXTRA      extra run_fits.py options                     (default --no-full-npz: only the json,
 #              the log, _post.h5 and _draws.npz are written, not the ~14 MB full sample file)
 #   SPECTRA    1 (default) spectra are part of "done"; 0 skips them
 #   SPEC_WIDTH spectra processes computing at once, at most (default 4; memory: see --mem below)
@@ -720,14 +720,14 @@ for PASS in $(seq 1 $MAX_PASSES); do
         while read -r P5; do S5=$(basename "$P5" _post.h5); echo "$P5" > "$Q/.$S5" && mv "$Q/.$S5" "$Q/$S5"; done < "$PD/w.spec"
     fi
     DR=0
-    drain_line() {  # one spectra drain; $1: extra spectra_nss.py options
+    drain_line() {  # one spectra drain; $1: extra generate_spectra.py options
         DR=$((DR + 1))
         # its own cache and config folders on the node's disk: arviz (imported by E-FSPS) writes a
         # daily stamp file in the user cache dir with a fixed temporary name, and drains starting
         # together on a shared ~/.cache raced on it and died at import; matplotlib keeps its font
         # cache there. XDG_* is what platformdirs (arviz) uses on Linux, MPLCONFIGDIR matplotlib's.
         local C=$L/cache/$(basename "$PD").drain$DR
-        local R="mkdir -p $C/mpl && XDG_CACHE_HOME=$C XDG_CONFIG_HOME=$C MPLCONFIGDIR=$C/mpl EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u spectra_nss.py --libdir $LIB --queue $Q --slots $SPEC_WIDTH --claimed $PD/drain$DR --progress $PD/drain$DR.started $1 > $L/spectra_logs/$(basename "$PD").drain$DR.log 2>&1; rc=\$?"
+        local R="mkdir -p $C/mpl && XDG_CACHE_HOME=$C XDG_CONFIG_HOME=$C MPLCONFIGDIR=$C/mpl EFSPS_SIDECAR=0 EFSPS_SRC=$EFSPS_SRC EFSPS_LIB=$LIB EFSPS_PARENT=$EFSPS_PARENT $TIMEV $EFSPS_ENV/bin/python -u generate_spectra.py --libdir $LIB --queue $Q --slots $SPEC_WIDTH --claimed $PD/drain$DR --progress $PD/drain$DR.started $1 > $L/spectra_logs/$(basename "$PD").drain$DR.log 2>&1; rc=\$?"
         # a drain that would not wait (no --wait-pass) and finds the queue empty starts no python
         # (~26 s to start): it ends at once with exit code 0, claiming nothing, as a drain with
         # nothing to do does
@@ -756,7 +756,7 @@ for PASS in $(seq 1 $MAX_PASSES); do
     [ $NF -gt 0 ] && NW=$(( (NF + WORKER_FITS - 1) / WORKER_FITS + (LB_SLOTS * WORKER_FITS - MSUM + WORKER_FITS - 1) / WORKER_FITS + 20 ))
     : > "$PD/workers"
     for ((k = 1; k <= NW; k++)); do echo "worker$k" >> "$PD/workers"; done
-    WCMD="python -u nss_jax.py --worker --queue $FQ --pass-dir $PD --latest-start $LATEST_START"
+    WCMD="python -u run_fits.py --worker --queue $FQ --pass-dir $PD --latest-start $LATEST_START"
     [ "$SPECTRA" = 1 ] && WCMD="$WCMD --spec-queue $Q"
     worker_line() { # one fit worker, $1 its name, $2 its --max-fits. Past LATEST_START: every fit left in the queue is
         # taken and marked skipped; an empty queue: nothing to do; else the worker runs, and if it
@@ -778,7 +778,7 @@ for PASS in $(seq 1 $MAX_PASSES); do
         while read -r CAT ID PRIOR SEED; do  # postprocessing reruns (short) before the workers
             OUT=$L/res/$PRIOR; STEM=${ID}_${PRIOR}_seed${SEED}
             [ "$SPECTRA" = 1 ] && ENQ="[ -f $OUT/${STEM}_post.h5 ] && echo $OUT/${STEM}_post.h5 > $Q/.$STEM && mv $Q/.$STEM $Q/$STEM;"
-            echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else $TIMEV python -u postprocess_nss.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
+            echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then : > $PD/$STEM.skip; else $TIMEV python -u postprocess.py --catalog $CAT --id $ID --npz $OUT/$STEM.npz --json $OUT/$STEM.json --out $OUT/${STEM}_post.h5 > $OUT/${STEM}_postprocess.log 2>&1; rc=\$?; $ENQ $(rc_write "$PD/$STEM.rc"); fi"
             N=$((N + 1))
             if [ "$SPECTRA" = 1 ] && [ $((N % SPEC_EVERY)) = 0 ]; then drain_line ""; fi
         done < "$PD/w.post"

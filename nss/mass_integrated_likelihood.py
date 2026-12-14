@@ -3,14 +3,12 @@ same posterior and evidence; 25 sampled parameters instead of 26.
 
 Why: the photometry pins the flux normalization, i.e. mass x L/M(age, dust, Z, z), to a few
 hundredths of a dex. In the 26-d space the likelihood region is a thin sheet curved along
-that ridge, and the slice chains barely move (diagnose_nss.py; STATUS.md §4, "Parameters disagreed between
-seeds"). With
-mass integrated out, the remaining 25-d region is as roomy as an ellipsoid of the live
-covariance.
+that ridge, and the slice chains barely move (different seeds then disagree). With mass
+integrated out, the remaining 25-d region is as roomy as an ellipsoid of the live covariance.
 
 The joint prior is the efsps-photfit (Prospector-beta) one, unchanged:
     pi(z) p(m | z) p(Z | m) prod_j p(r_j | z, m) pi(rest)
-  p(m | z)    the tabulated mass-function prior (tabulated_mass_prior.py): the
+  p(m | z)    the tabulated mass-function prior (priors_nss.TabulatedMassPrior): the
               piecewise-linear density its inverse CDF inverts
   p(Z | m)    truncated normal, loc / scale from the mass-metallicity table at m
   r_j         = clip(y_j, lo_r, hi_r), with the UNCLIPPED y_j = expected_j(z, m) + o_j and
@@ -28,7 +26,8 @@ L(m, x) needs the emulator once: logmass is not an emulator input (it predicts f
 1e10 Msun), so only the flux scale 10^(m - REF) changes with m. The m integrals use a
 coarse grid over the whole prior range (the prior integral), and for the likelihood integral
 a fine grid (the "window") around the likelihood's peak in mass, plus the coarse grid for the
-rest of the range (trapezoid; test_mass_marginal.py measures the error against brute force).
+rest of the range (trapezoid; tests/test_mass_integrated_likelihood.py measures the error
+against brute force).
 The rest matters for faint galaxies: as m drops the model flux goes to zero and L levels off
 only ~(S/N)^2/2 nats below its peak, while the mass function rises, so at total S/N <~ 5 most
 of the integral can lie below the window. The mass posterior is recovered by drawing m from
@@ -40,21 +39,22 @@ L(m, x) q(m; x) for each posterior sample (sample_logmass).
     mm.theta(x, logmass)                  # -> 26-d theta
     mm.sample_logmass(key, x)             # one posterior draw of logmass given x
 
-Photometry as an argument (jax_model.PhotArgs; nss_jax.py compiles once per process for every
-galaxy with the same band list and prior): mm.loglike_p(x, phot), mm.logprior_and_loglike_p,
+Photometry as an argument (likelihood.PhotArgs, so one compiled function serves every galaxy
+with the same band list and prior): mm.loglike_p(x, phot), mm.logprior_and_loglike_p,
 mm.sample_logmass_p(key, x, phot), mm.log_like_m_p(x, m, phot). The methods above are these with
 the model's own photometry (mm.phot). For the prior start, the emulator output does not depend on
 the galaxy (logmass is not a network input): mm.features(x) -> f (flux per 1e10 Msun in every band
 of the band list), then mm.logprior_and_loglike_f(x, f, phot) is the same number as
 mm.logprior_and_loglike_p(x, phot) (the same arithmetic, the network run elsewhere).
 
-The A_V cap (dust_prior.py) comes with the model: by default MassMarginal(model) applies the cap
-of the prior the model was built from (model.nss_prior_config.dust_cap(), the prior file's
-av_cap), so every caller fits the same prior. dust_cap="none" turns it off explicitly (tests
-only); a dict (dust2 units, dust_prior.CAP_KEYS) replaces it. The soft-ceiling factor
-w(dust2; m) multiplies L q inside the mass integral (it depends on m through the cap). It is
-part of the likelihood, so the prior draws and log g are unchanged; logZ includes the global
-constant ln C = ln E_pi[w]. Without a cap every computation is exactly as before.
+The A_V cap (a soft ceiling on dust2 that depends on mass; priors_nss.check_cap / lnw_jax) comes
+with the model: by default MassMarginal(model) applies the cap of the prior the model was built
+from (model.nss_prior_config.dust_cap(), the prior file's av_cap), so every caller fits the same
+prior. dust_cap="none" turns it off explicitly (tests only); a dict (dust2 units,
+priors_nss.CAP_KEYS) replaces it. The factor w(dust2; m) multiplies L q inside the mass integral
+(it depends on m through the cap). It is part of the likelihood, so the prior draws and log g do
+not include it; logZ includes the global constant ln C = ln E_pi[w]. Without a cap w = 1 and
+none of this is computed.
 """
 import jax
 import jax.numpy as jnp
@@ -62,8 +62,8 @@ import numpy as np
 from jax.scipy.special import ndtr
 
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, REF_LOGMASS
-from jax_model import JaxLogLike, PhotArgs, phot_args          # noqa: F401 (re-exported)
-from jax_prior import truncated_t2_ppf, truncnorm_ppf, uniform_ppf, loguniform_ppf, simple_ppf
+from likelihood import JaxLogLike
+from jax_prior_transform import truncated_t2_ppf, simple_ppf
 
 COARSE_DX = 0.05        # dex: the coarse grid over the whole prior range, for the prior integral
                         # g(x) and the expected SFH ratios (interpolated to the fine grid); 111
@@ -82,7 +82,7 @@ def model_dust_cap(model, dust_cap=None):
     if dust_cap is None:
         cfg = getattr(model, "nss_prior_config", None)
         if cfg is None:
-            raise ValueError("the model carries no prior config (build it with nss_efsps.build), "
+            raise ValueError("the model carries no prior config (build it with build_model.build), "
                              "so its A_V cap (av_cap) is unknown; pass dust_cap explicitly, or "
                              "dust_cap=\"none\" for no cap")
         return cfg.dust_cap()
@@ -97,10 +97,10 @@ class MassMarginal:
     def __init__(self, model, n_coarse=None, n_fine=N_FINE, dust_cap=None):
         self.ll = JaxLogLike(model)
         pt = self.pt = self.ll.pt
-        if not pt._m_tab:
+        if not pt.m_tab:
             raise ValueError("needs the tabulated mass prior (use_tabulated_mass_prior).")
         col = model.col
-        if "logzsol" not in col or pt._ratio_cols.size == 0:
+        if "logzsol" not in col or pt.ratio_cols.size == 0:
             raise ValueError("expects free logzsol and SFH ratios.")
         self.n_full = model.n_dim
         self.im = col["logmass"]
@@ -112,15 +112,15 @@ class MassMarginal:
         self.c_zsol = col["logzsol"]
         self.x_zsol = xi[self.c_zsol]
         self.zsol_lo, self.zsol_hi = (float(v) for v in model.bounds["logzsol"])
-        self.c_r = pt._ratio_cols                              # theta columns of the ratios
+        self.c_r = pt.ratio_cols                              # theta columns of the ratios
         self.x_r = np.array([xi[c] for c in self.c_r])
-        self.r_j = pt._ratio_j
-        self.r_lo, self.r_hi = pt._ratio_lo, pt._ratio_hi
-        self.hw, self.ts = pt._hw, pt._ts
-        tab = np.asarray(pt._ratio_table)[:, self.r_j]          # expected ratios on z_eff nodes
+        self.r_j = pt.ratio_j
+        self.r_lo, self.r_hi = pt.ratio_lo, pt.ratio_hi
+        self.hw, self.ts = pt.hw, pt.ts
+        tab = np.asarray(pt.ratio_table)[:, self.r_j]          # expected ratios on z_eff nodes
         self.y_lo = jnp.asarray(tab.min(axis=0) - self.hw)
         self.y_hi = jnp.asarray(tab.max(axis=0) + self.hw)
-        self.simple = [(xi[c], c, kind, lo, hi, args) for c, kind, lo, hi, args in pt._simple]
+        self.simple = [(xi[c], c, kind, lo, hi, args) for c, kind, lo, hi, args in pt.simple]
         self.m_lo, self.m_hi = float(model.mprior.lo), float(model.mprior.hi)
         mg = np.asarray(model.mprior.grid)
         self.m_dx = float(mg[1] - mg[0])                       # the mass prior's node spacing
@@ -130,7 +130,7 @@ class MassMarginal:
             n_coarse = int(round((self.m_hi - self.m_lo) / COARSE_DX)) + 1
         self.mc = jnp.linspace(self.m_lo, self.m_hi, n_coarse)
         self.wc = self._trap_w(self.mc)
-        # outside the window, log L as a quadratic in the amplitude A (see _fine): its constant
+        # outside the window, log L as a quadratic in the amplitude A (see _integrand): its constant
         # (PhotArgs.logl0), and A on the coarse grid, 10^(m - REF) (galaxy-independent, numpy)
         # times mu (the galaxy's)
         self.phot = self.ll.phot                               # the model's own photometry
@@ -144,12 +144,12 @@ class MassMarginal:
         self._log_t2_norm = float(np.log(self.ts ** 2)
                                   - np.log(self.hw / np.sqrt(2 * self.ts ** 2 + self.hw ** 2)))
         self._build_ratio_table()
-        # the A_V cap (dust_prior.py): the model's prior file's, unless given; its numbers come
-        # whole from the prior file
+        # the A_V cap: the model's prior file's unless dust_cap is given; the priors_nss module
+        # (kept as self._dpr) checks it and evaluates ln w (dust_lnw)
         dust_cap = model_dust_cap(model, dust_cap)
         self.dust_cap = None
         if dust_cap is not None:
-            import dust_prior as DPR
+            import priors_nss as DPR
             if "dust2" not in col:
                 raise ValueError("the A_V cap needs a free dust2")
             self.dust_cap = DPR.check_cap(dust_cap)
@@ -164,24 +164,25 @@ class MassMarginal:
     # ------------------------------------------------------------------ expected-ratio table
     def _build_ratio_table(self, n_s=N_S_TABLE):
         """The expected SFH ratios depend on (z, m) only through the shifted age
-        s = log10 age(z) + delta_t_dex(m) (sfh.py ExpectedRatios.z_eff: shift, clip, invert
-        age -> z_eff, clamp to Z_SHIFT_CLAMP, interpolate the log z_eff table). Tabulate
+        s = log10 age(z) + delta_t_dex(m) (efsps_photfit.sfh ExpectedRatios.z_eff: shift, clip,
+        invert age -> z_eff, clamp to Z_SHIFT_CLAMP, interpolate the log z_eff table). Tabulate
         E_j(s) once with that same chain, on a uniform s grid between the ages at the clamp
-        redshifts (E is constant outside); test_mass_marginal.py measures the error."""
+        redshifts (E is constant outside); tests/test_mass_integrated_likelihood.py measures the
+        error."""
         pt = self.pt
         from efsps_photfit import sfh as S
         zlo, zhi = S.Z_SHIFT_CLAMP
-        s0, s1 = np.log10(pt._age_zmax), np.log10(pt._age_zmin)
+        s0, s1 = np.log10(pt.age_zmax), np.log10(pt.age_zmin)
         s = jnp.linspace(s0, s1, n_s)
 
         def exact(si):
-            shifted = jnp.clip(10.0 ** si, 0.1, pt._age0 - 0.1)
+            shifted = jnp.clip(10.0 ** si, 0.1, pt.age0 - 0.1)
             ze = pt.z_of_age(shifted)
-            ze = jnp.where(shifted <= pt._age_zmax, zhi,
-                           jnp.where(shifted >= pt._age_zmin, zlo, ze))
+            ze = jnp.where(shifted <= pt.age_zmax, zhi,
+                           jnp.where(shifted >= pt.age_zmin, zlo, ze))
             lz = jnp.log(jnp.clip(ze, zlo, zhi))
-            return jax.vmap(lambda col: jnp.interp(lz, pt._log_zeff, col),
-                            in_axes=1)(pt._ratio_table)[self.r_j]
+            return jax.vmap(lambda col: jnp.interp(lz, pt.log_zeff, col),
+                            in_axes=1)(pt.ratio_table)[self.r_j]
 
         self._s0, self._ds = float(s0), float((s1 - s0) / (n_s - 1))
         self._n_s = int(n_s)
@@ -192,7 +193,7 @@ class MassMarginal:
 
     def exp_ratios_tab(self, log10_age_z, m):
         """Tabulated expected ratios for a vector of m at one z: (M,) -> (M, n_r)."""
-        from jax_prior import delta_t_dex
+        from jax_prior_transform import delta_t_dex
         s = log10_age_z + delta_t_dex(m)
         t = jnp.clip((s - self._s0) / self._ds, 0.0, self._n_s - 1.0)
         i = jnp.clip(jnp.floor(t).astype(jnp.int32), 0, self._n_s - 2)
@@ -207,7 +208,7 @@ class MassMarginal:
     # ------------------------------------------------------------------ coordinates
     def _z(self, x):
         if self.x_z is None:
-            return jnp.asarray(self.pt._z_fixed, dtype=x.dtype)
+            return jnp.asarray(self.pt.z_fixed, dtype=x.dtype)
         return self.pt.z_ppf(x[self.x_z])
 
     def zsol(self, x):
@@ -233,7 +234,7 @@ class MassMarginal:
         if u.shape[-1] != self.n_full:          # JAX would clamp out-of-range indices silently
             raise ValueError(f"x_from_u needs {self.n_full}-d standard cube draws, got {u.shape[-1]}")
         pt = self.pt
-        z = pt._z_fixed if self.c_z is None else pt.z_ppf(u[self.c_z])
+        z = pt.z_fixed if self.c_z is None else pt.z_ppf(u[self.c_z])
         m = pt.mass_ppf(u[self.im], z)
         th = pt(u)                                              # standard transform
         off = truncated_t2_ppf(u[self.c_r], self.hw, self.ts)
@@ -254,13 +255,13 @@ class MassMarginal:
         pt = self.pt
         z = self._z(x)
         ra, rb, wa, wb = pt.tab_rows_and_weights(z)
-        pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
-        norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
-        lp_m = jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
-        # p(Z | m): truncated normal (jax_prior.JaxPriorTransform.__call__)
+        pdf = wa * pt.tab_pdf[ra] + wb * pt.tab_pdf[rb]
+        norm = wa * pt.tab_cum[ra, -1] + wb * pt.tab_cum[rb, -1]
+        lp_m = jnp.log(jnp.interp(m, pt.m_grid, pdf)) - jnp.log(norm)
+        # p(Z | m): truncated normal (jax_prior_transform.JaxPriorTransform.__call__)
         zs = self.zsol(x)
-        loc = jnp.interp(m, pt._mm_x, pt._mm_p50)
-        sig = jnp.interp(m, pt._mm_x, pt._mm_p84) - jnp.interp(m, pt._mm_x, pt._mm_p16)
+        loc = jnp.interp(m, pt.mm_x, pt.mm_p50)
+        sig = jnp.interp(m, pt.mm_x, pt.mm_p84) - jnp.interp(m, pt.mm_x, pt.mm_p16)
         a = ndtr((self.zsol_lo - loc) / sig)
         b = ndtr((self.zsol_hi - loc) / sig)
         t = (zs - loc) / sig
@@ -305,10 +306,9 @@ class MassMarginal:
         division and one log: t1/d1 + ... + t4/d4 = [(t1 d2 + t2 d1) d34 + (t3 d4 + t4 d3) d12]
         / (d12 d34) and ln d1 + ... + ln d4 = ln(d12 d34), d12 = d1 d2, d34 = d3 d4 (d >= 1; no
         overflow below d ~ 1e77). The same sums to rounding (~1e-15 relative), with a quarter of
-        the divisions and logs, which dominate the cost of this grid. With no mask, XLA fuses
-        the divisions and logs into the band-sum reduction, as it did for the code before
-        PhotArgs; with a jnp.where mask over the padded bands it computed them in a separate
-        pass over all B bands (the per-iteration slowdown of the first compile-once version)."""
+        the divisions and logs, which dominate the cost of this grid. No mask on purpose: then
+        XLA fuses the divisions and logs into the band-sum reduction, while a jnp.where mask
+        makes it compute them in a separate, slower pass over all B bands."""
         A = A[:, None]
         t = (phot.snr[None, :] - fs[None, :] * A) ** 2
         d = 1.0 + cs[None, :] * A ** 2
@@ -335,12 +335,12 @@ class MassMarginal:
         """log q(m; x) on a vector of m, with the expected ratios exp_r (M, n_r) given."""
         pt = self.pt
         ra, rb, wa, wb = pt.tab_rows_and_weights(z)
-        pdf = wa * pt._tab_pdf[ra] + wb * pt._tab_pdf[rb]
-        norm = wa * pt._tab_cum[ra, -1] + wb * pt._tab_cum[rb, -1]
-        lp_m = jnp.log(jnp.interp(m, pt._m_grid, pdf)) - jnp.log(norm)
+        pdf = wa * pt.tab_pdf[ra] + wb * pt.tab_pdf[rb]
+        norm = wa * pt.tab_cum[ra, -1] + wb * pt.tab_cum[rb, -1]
+        lp_m = jnp.log(jnp.interp(m, pt.m_grid, pdf)) - jnp.log(norm)
         zs = self.zsol(x)
-        loc = jnp.interp(m, pt._mm_x, pt._mm_p50)
-        sig = jnp.interp(m, pt._mm_x, pt._mm_p84) - jnp.interp(m, pt._mm_x, pt._mm_p16)
+        loc = jnp.interp(m, pt.mm_x, pt.mm_p50)
+        sig = jnp.interp(m, pt.mm_x, pt.mm_p84) - jnp.interp(m, pt.mm_x, pt.mm_p16)
         a = ndtr((self.zsol_lo - loc) / sig)
         b = ndtr((self.zsol_hi - loc) / sig)
         t = (zs - loc) / sig
@@ -358,38 +358,14 @@ class MassMarginal:
         log_g = jax.scipy.special.logsumexp(lq_c + jnp.log(self.wc))
         return z, exp_c, log_g, lq_c
 
-    def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
-        """log(L q) on a fine grid of n_fine masses over +-N_SIG sigma around the likelihood's
-        peak in mass, found analytically: the model flux is linear in A = 10^(m - REF) mu,
-        so A is the weighted least-squares amplitude (two passes, the emulator variance
-        evaluated at the first estimate) and sigma_A comes from its Fisher information.
-        If the (Newton-shifted) peak lies beyond m_lo or m_hi, the window instead starts at that
-        bound and spans EDGE_NATS of log(L q), from its slope there: d log L/dm in closed form,
-        d log q/dm from the coarse grid's end cell. (Clipping the +-N_SIG window to the bound
-        would leave a sliver: the integral came out up to 6 nats low; STATUS.md §4, "Mass integral wrong".)
-
-        Also returns the rest of [m_lo, m_hi] outside the window, (m, log(L q)) on the coarse
-        grid below and above it, ending at the window's own end values (integrated by _cells). There
-        log L is a quadratic in A: the model flux there is far from the peak, mostly far below
-        the noise, so the emulator's variance term is dropped and
-            log L = logl0 + A S_fy - A^2 S_ff / 2,  S_fy = sum f d / v, S_ff = sum f^2 / v
-        (the same band sums as A0 below). Exact as A -> 0, where faint galaxies' integrals live;
-        above the window it decays faster than the exact L, where L q is negligible anyway.
-
-        phot: the galaxy (PhotArgs: its isig and snr are 0 on the bands it does not use, and f is
-        set to 0 there, so those bands add exact zeros to every band sum, with no mask in the
-        sums); None means this model's own galaxy (self.phot).
-        f: the network output at theta(xc, REF_LOGMASS) (features), if already computed."""
-        ll = self.ll
-        if phot is None:
-            phot = self.phot
-        th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
-        if f is None:
-            f = ll.f_net(th)
-        # the band sums in units of the observed error (_scaled; exact zeros on unused bands):
-        # with q = var_obs / var = 1 / (1 + cs A^2), f^2/var = fs^2 q and f fv/var = fs snr q
-        mu = phot.mu
-        fs, cs = self._scaled(f, phot)
+    def _peak(self, fs, cs, phot):
+        """The likelihood's peak in mass, analytically: the model flux is linear in
+        A = 10^(m - REF) mu, so A is the weighted least-squares amplitude (two passes, the
+        emulator variance evaluated at the first estimate) and sigma_A comes from its Fisher
+        information. Band sums in units of the observed error (_scaled; exact zeros on unused
+        bands): with q = var_obs / var = 1 / (1 + cs A^2), f^2/var = fs^2 q and f fv/var = fs snr q.
+        Returns the first pass's sums S_fy = sum fs snr and S_ff = sum fs^2 (used again for the
+        tails), whether the amplitude is positive (ok), the peak mass and its sigma."""
         S_fy = jnp.sum(fs * phot.snr)
         S_ff = jnp.sum(fs ** 2)
         A0 = S_fy / S_ff
@@ -398,10 +374,16 @@ class MassMarginal:
         A1 = jnp.sum(fs * phot.snr * q1) / info
         ok = A1 > 0
         A1s = jnp.where(ok, A1, 1.0)
-        m_pk = jnp.log10(A1s / mu) + REF_LOGMASS
+        m_pk = jnp.log10(A1s / phot.mu) + REF_LOGMASS
         s_m = 1.0 / (jnp.sqrt(info) * A1s * np.log(10.0))
-        # the prior can be steep where L peaks (deep in the mass-function tail): centre on
-        # L q with one Newton step, shift = s_m^2 d log q / dm, and widen by the shift
+        return S_fy, S_ff, ok, m_pk, s_m
+
+    def _centred_window(self, m_pk, s_m, ok, lq_c):
+        """The window +-N_SIG sigma around the peak of L q, clipped to [m_lo, m_hi] (the whole
+        range if the amplitude is not positive). The prior can be steep where L peaks (deep in
+        the mass-function tail): centre on L q with one Newton step, shift = s_m^2 d log q / dm,
+        and widen by the shift. Also returns the centre, the half width and d log q / dm on the
+        coarse grid's cells."""
         dm = self.mc[1] - self.mc[0]
         slope_c = jnp.diff(lq_c) / dm
         slope_c = jnp.where(jnp.isfinite(slope_c), slope_c, 0.0)
@@ -411,9 +393,16 @@ class MassMarginal:
         half = jnp.maximum(N_SIG * s_m + jnp.abs(shift), MIN_HALF)
         a = jnp.where(ok, jnp.clip(centre - half, self.m_lo, self.m_hi), self.m_lo)
         b = jnp.where(ok, jnp.clip(centre + half, self.m_lo, self.m_hi), self.m_hi)
-        # peak beyond a bound: the integrand falls from the bound at rate k = |d log(L q)/dm|
+        return centre, half, a, b, slope_c
+
+    def _edge_window(self, centre, half, a, b, ok, slope_c, fs, cs, phot):
+        """The window when the peak lies beyond m_lo or m_hi: it starts at that bound and spans
+        EDGE_NATS of log(L q), from its rate of fall k = |d log(L q)/dm| there (d log L/dm in
+        closed form, d log q/dm from the coarse grid's end cell). Clipping the +-N_SIG window to
+        the bound would leave only a sliver of it inside the range, and the integral up to 6
+        nats low. Otherwise (a, b) unchanged; never empty."""
         lo_out, hi_out = ok & (centre < self.m_lo), ok & (centre > self.m_hi)
-        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * mu
+        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * phot.mu
         q_e = 1.0 / (1.0 + cs * s_e ** 2)                   # var_obs / v_e
         rho = phot.snr - fs * s_e                           # r_e / sqrt(var_obs)
         dlogl = np.log(10.0) * s_e * jnp.sum(q_e * (fs * rho + cs * s_e * (rho ** 2 * q_e - 1.0)))
@@ -421,7 +410,18 @@ class MassMarginal:
         w_edge = jnp.where(k > 0, jnp.clip(EDGE_NATS / jnp.maximum(k, 1e-30), 1e-7, 2.0 * half), 2.0 * half)
         a = jnp.where(lo_out, self.m_lo, jnp.where(hi_out, jnp.maximum(self.m_hi - w_edge, self.m_lo), a))
         b = jnp.where(lo_out, jnp.minimum(self.m_lo + w_edge, self.m_hi), jnp.where(hi_out, self.m_hi, b))
-        b = jnp.maximum(b, a + 1e-9)
+        return a, jnp.maximum(b, a + 1e-9)
+
+    def _integrand(self, xc, z, th, fs, cs, phot, a, b, lq_c, S_fy, S_ff):
+        """log(L q) (times the A_V cap's w) on n_fine masses across the window [a, b] with their
+        trapezoid weights, and on the coarse grid below and above it, ending at the window's
+        own end values. Outside the window log L is a quadratic in A: the model flux there is
+        far from the peak, mostly far below the noise, so the emulator's variance term is
+        dropped and
+            log L = logl0 + A S_fy - A^2 S_ff / 2,  S_fy = sum f d / v, S_ff = sum f^2 / v
+        (_peak's first-pass sums). Exact as A -> 0, where faint galaxies' integrals live; above
+        the window it decays faster than the exact L, where L q is negligible anyway."""
+        mu = phot.mu
         mf = a + (b - a) * jnp.linspace(0.0, 1.0, self.n_fine)
         wf = self._trap_w(mf)
         # from the s table at the fine masses themselves (delta_t_dex has kinks at m = 9, 12)
@@ -437,6 +437,27 @@ class MassMarginal:
         rest = ((jnp.minimum(self.mc, a), jnp.where(self.mc < a, tc, tot[0])),
                 (jnp.maximum(self.mc, b), jnp.where(self.mc > b, tc, tot[-1])))
         return mf, wf, tot, rest
+
+    def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
+        """log(L q) on a fine grid of n_fine masses over a window around the peak of L q in
+        mass (_peak, _centred_window; _edge_window if the peak lies beyond a bound), and on the
+        coarse grid over the rest of [m_lo, m_hi] (_integrand): (mf, wf, tot, rest), rest the
+        (m, log(L q)) below and above the window, integrated by _cells.
+
+        phot: the galaxy (PhotArgs: its isig and snr are 0 on the bands it does not use, and f is
+        set to 0 there, so those bands add exact zeros to every band sum, with no mask in the
+        sums); None means this model's own galaxy (self.phot).
+        f: the network output at theta(xc, REF_LOGMASS) (features), if already computed."""
+        if phot is None:
+            phot = self.phot
+        th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
+        if f is None:
+            f = self.ll.f_net(th)
+        fs, cs = self._scaled(f, phot)
+        S_fy, S_ff, ok, m_pk, s_m = self._peak(fs, cs, phot)
+        centre, half, a, b, slope_c = self._centred_window(m_pk, s_m, ok, lq_c)
+        a, b = self._edge_window(centre, half, a, b, ok, slope_c, fs, cs, phot)
+        return self._integrand(xc, z, th, fs, cs, phot, a, b, lq_c, S_fy, S_ff)
 
     @staticmethod
     def _cells(m, t, exponential=False):

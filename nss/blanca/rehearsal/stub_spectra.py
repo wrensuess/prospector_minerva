@@ -1,5 +1,5 @@
-"""Stands in for `python -u spectra_nss.py ...` in the local rehearsal (rehearse.py): the real
-spectra_nss.py (its queue/drain logic, slots, claim and progress files) with SpecModel and the
+"""Stands in for `python -u generate_spectra.py ...` in the local rehearsal (rehearse.py): the real
+generate_spectra.py (its queue/drain logic, slots, claim and progress files) with SpecModel and the
 per-galaxy computation swapped for a stub that sleeps FAKE_SPEC_S (default 1.5 s) and adds
 spectra-shaped datasets the way process() does (temporary copy, fsync, rename)."""
 import os
@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.getcwd())                     # the job runs it from nss_test/ (the code)
 argv = sys.argv[1:]
-sys.argv = ["spectra_nss.py"] + argv[[i for i, a in enumerate(argv) if a.endswith("spectra_nss.py")][0] + 1:]
+sys.argv = ["generate_spectra.py"] + argv[[i for i, a in enumerate(argv) if a.endswith("generate_spectra.py")][0] + 1:]
 
 # FAKE_SPEC_CRASH_FIRST=<file>: the first drain to take that file dies at import, as a drain did
 # on Blanca when arviz's stamp file in a shared ~/.cache raced (the job's .out must say so)
@@ -25,7 +25,7 @@ if _crash:
                                 "~/.cache/arviz/daily_warning.tmp")
 
 import fake_outputs as FO                            # noqa: E402
-import spectra_nss as S                              # noqa: E402
+import generate_spectra as S                              # noqa: E402
 
 
 class _Model:

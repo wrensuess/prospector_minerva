@@ -37,7 +37,7 @@ import r11_fix_prototypes as P                # noqa: E402
 from blackjax.ns.base import NSInfo, StateWithLogLikelihood   # noqa: E402
 from blackjax.ns.utils import compute_num_live                 # noqa: E402
 from fit_engine import log_weights_fixed, logsumexp_np        # noqa: E402
-from nss_jax import run_nss_core                               # noqa: E402
+from sampler import run_nss_core                                # noqa: E402
 
 fails = []
 

@@ -1,5 +1,5 @@
 """Standard NSS (26-d, logmass through its prior inverse CDF) against NSS with mass
-integrated out (mass_marginal.py), from 20-seed Blanca layout runs.
+integrated out (mass_integrated_likelihood.py), from 20-seed Blanca layout runs.
 
 Run directories: blanca_layout_<job>_<id>_k<k>_L<L>_<prior>[_ps<N>][_mm] anywhere under the
 given roots; a directory's fit summaries (<id>_seed*.json) and its draws.npz

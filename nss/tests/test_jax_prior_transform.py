@@ -1,4 +1,4 @@
-"""Validate jax_prior.JaxPriorTransform against the numpy FitModel.prior_transform.
+"""Validate jax_prior_transform.JaxPriorTransform against the numpy FitModel.prior_transform.
 
 Same u in, compare theta out. Every comparison is reported by redshift bin.
   1. free z: random u + the u of the NSS dead points of 58858 (free z, L=1000), also with
@@ -12,7 +12,7 @@ Same u in, compare theta out. Every comparison is reported by redshift bin.
   5. internals in isolation: z_eff and expected ratios vs sfh.ExpectedRatios
   6. single-row call (un-jitted) == jitted vmap; timing
 
-Run:  ~/anaconda3/envs/yaargh/bin/python tests/test_jax_prior.py [--n 200000] [--priors FILE]
+Run:  ~/anaconda3/envs/yaargh/bin/python tests/test_jax_prior_transform.py [--n 200000] [--priors FILE]
 (--priors: the prior file under test, default priors/production.toml)
 """
 import argparse
@@ -36,13 +36,13 @@ sys.path.insert(0, PARENT)
 sys.path.insert(0, HERE)
 from efsps_photfit import config as C
 from efsps_photfit.catalog import read_catalog
-from photometry import read_photometry
+from read_photometry import read_photometry
 from efsps_photfit.emulator import PhotEmulator, EmulatorRefusal
 from efsps_photfit.model import FitModel, table_for_run
-from jax_prior import JaxPriorTransform
-from tabulated_mass_prior import use_tabulated_mass_prior
+from jax_prior_transform import JaxPriorTransform
+from priors_nss import use_tabulated_mass_prior
 import fit_config
-from nss_priors import apply_nss_priors
+from priors_nss import apply_nss_priors
 
 EMULATOR = os.path.join(PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 Z_EDGES = [0.01, 0.04, 0.15, 0.5, 1.0, 2.0, 2.9, 3.1, 3.9, 4.1, 6.0, 8.0, 10.0, 12.0, 15.0001]
@@ -50,7 +50,7 @@ TOL_THETA = 1e-9      # max |delta theta| in parameter units, anywhere
 TOL_LOGL = 1e-6       # max |delta log L|
 
 FAILS = []
-MASS_PRIOR = "exact"   # or "tabulated" (tabulated_mass_prior.py); set by --mass-prior
+MASS_PRIOR = "exact"   # or "tabulated" (priors_nss.py); set by --mass-prior
 PRIORS = fit_config.DEFAULT_PRIORS   # the prior file under test; set by --priors
 
 
@@ -69,7 +69,7 @@ def build(phot, fix_z=None, z_window=None, emu_cache={}):
 
 
 def _model(emu, phot, cfg, fix_z=None, z_window=None):
-    """nss_efsps.build's steps with a cached emulator: the prior with the run's z override."""
+    """build_model.build's steps with a cached emulator: the prior with the run's z override."""
     cfg = cfg.with_redshift(fixed=fix_z, window=z_window)
     m = FitModel(emu, phot.bands, phot.flux, phot.err, phot.mu, table=cfg.efsps_table(),
                  nzsfh=cfg.nzsfh())

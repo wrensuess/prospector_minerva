@@ -1,18 +1,18 @@
-"""Tests of the fit guards (nss_jax.py status field, iteration/time caps, NaN-safe termination,
+"""Tests of the fit guards (run_fits.py status field, iteration/time caps, NaN-safe termination,
 bad-input handling), the provenance record (provenance.py) and the status handling of
-make_catalog_nss.py.
+make_catalog.py.
 
  1. toys (run_nss_core directly, 5-d cube): log L = -inf everywhere and log L = NaN everywhere
     end with status "nonfinite" (standard start and prior start); a Gaussian toy ends "ok",
     with max_iterations=3 "capped", with max_seconds=0 "timed_out";
- 2. nss_jax.py on a real galaxy with --max-iterations 3 / --max-seconds 1: status capped /
+ 2. run_fits.py on a real galaxy with --max-iterations 3 / --max-seconds 1: status capped /
     timed_out, strict JSON (no NaN/Infinity tokens), no _post.h5, postprocessing recorded
     as skipped;
  3. an absent id and a galaxy with every flux NaN: status bad_input json without logZ,
     exit code 0; a catalogue file that does not exist: non-zero exit code and no json;
  4. real galaxies spanning redshift (small settings): status ok, provenance present and
     complete in the json and in the _post.h5; one line per galaxy;
- 5. make_catalog_nss.py over those fits plus capped / timed-out / bad-input / non-finite /
+ 5. make_catalog.py over those fits plus capped / timed-out / bad-input / non-finite /
     old-format jsons: every fit gets its row and its status, non-ok rows are masked,
     old files without status count as ok when they have logZ and did not time out, and the
     provenance reaches the HDF5 attrs and the FITS header.
@@ -44,7 +44,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
-from nss_jax import run_nss_core                                # noqa: E402
+from sampler import run_nss_core                                 # noqa: E402
 
 PY = sys.executable
 SMALL = ["--n-live", "200", "--num-delete", "20", "--n-prior-start", "20000"]
@@ -167,8 +167,8 @@ def all_nan_copy(src, gid, dst):
 
 
 def test_cli(out, cat, gid, nan_id):
-    print(f"2-3. nss_jax.py guards on {os.path.basename(cat)} {gid}")
-    base = [PY, "nss_jax.py", "--catalog", cat, "--out", out] + SMALL
+    print(f"2-3. run_fits.py guards on {os.path.basename(cat)} {gid}")
+    base = [PY, "run_fits.py", "--catalog", cat, "--out", out] + SMALL
     for tag, flags, want in (("capped", ["--max-iterations", "3"], "capped"),
                              ("timed", ["--max-seconds", "1"], "timed_out")):
         rc, wall = run(base + ["--id", gid, "--tag", tag] + flags, os.path.join(out, f"{gid}_{tag}.log"))
@@ -194,7 +194,7 @@ def test_cli(out, cat, gid, nan_id):
 
     nan_cat = os.path.join(out, "all_nan" + (".csv" if cat.endswith(".csv") else ".fits"))
     all_nan_copy(cat, nan_id, nan_cat)
-    rc, _ = run([PY, "nss_jax.py", "--catalog", nan_cat, "--out", out, "--id", nan_id,
+    rc, _ = run([PY, "run_fits.py", "--catalog", nan_cat, "--out", out, "--id", nan_id,
                  "--tag", "allnan"] + SMALL, os.path.join(out, "allnan.log"))
     js = os.path.join(out, f"{nan_id}_allnan.json")
     s = strict_json(js) if os.path.exists(js) else {}
@@ -217,7 +217,7 @@ def test_real(out):
         if not os.path.exists(cat):
             print(f"  SKIP {gid}: {cat} not found")
             continue
-        rc, wall = run([PY, "nss_jax.py", "--catalog", cat, "--id", gid, "--tag", "guard",
+        rc, wall = run([PY, "run_fits.py", "--catalog", cat, "--id", gid, "--tag", "guard",
                         "--out", out] + SMALL, os.path.join(out, f"{gid}_guard.log"))
         js = os.path.join(out, f"{gid}_guard.json")
         try:
@@ -258,11 +258,11 @@ def test_real(out):
     return rows
 
 
-# ------------------------------------------------------------------ 5. make_catalog_nss
+# ------------------------------------------------------------------ 5. make_catalog
 def test_catalog(out, guard_dir):
     import h5py
     from astropy.io import fits
-    print("5. make_catalog_nss.py: statuses and provenance")
+    print("5. make_catalog.py: statuses and provenance")
     cat = os.path.join(CATS, "minerva_uds_test9.fits")
     ind = os.path.join(out, "cat_in")
     shutil.rmtree(ind, ignore_errors=True)
@@ -294,9 +294,9 @@ def test_catalog(out, guard_dir):
         want[gid] = st
     cout = os.path.join(out, "cat_out")
     shutil.rmtree(cout, ignore_errors=True)
-    rc, _ = run([PY, "make_catalog_nss.py", "--indir", ind, "--catalog", cat, "--out", cout],
+    rc, _ = run([PY, "make_catalog.py", "--indir", ind, "--catalog", cat, "--out", cout],
                 os.path.join(out, "make_catalog.log"))
-    check("5a make_catalog_nss.py runs", rc == 0, f"exit {rc} (log {out}/make_catalog.log)")
+    check("5a make_catalog.py runs", rc == 0, f"exit {rc} (log {out}/make_catalog.log)")
     if rc != 0:
         return
     with h5py.File(os.path.join(cout, "quant_nss.h5"), "r") as f:

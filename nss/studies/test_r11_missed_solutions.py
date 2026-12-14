@@ -1,7 +1,7 @@
 """Test of r11_missed_solutions.py (validation study R11) on one galaxy at a small setting
 (n_live 50, num_delete 10, 4 inner steps, 2000 prior-start draws, 40 iterations; a few minutes):
 
- 1. track = plain fit: a `track` run and a plain nss_jax.fit_one run of the same galaxy, seed
+ 1. track = plain fit: a `track` run and a plain run_fits.fit_one run of the same galaxy, seed
     and settings give the same log Z (every digit), log Z error, iterations, prior-start
     threshold, and the same stored samples (u, log L, weights);
  2. the track file: one live set per iteration plus the start, the live counts per z window
@@ -31,7 +31,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 import fit_engine                    # noqa: E402
-import nss_jax                       # noqa: E402
+import run_fits                       # noqa: E402
 import r11_missed_solutions as r11   # noqa: E402
 
 N_LIVE, NUM_DELETE, N_PRIOR = 50, 10, 2000
@@ -61,8 +61,8 @@ def main():
 
     # plain fit, on its own engine registry (nothing shared with the track run)
     plain_dir = os.path.join(tmp, "plain")
-    args = nss_jax.build_parser().parse_args(gal + SMALL + ["--out", plain_dir, "--tag", "plain"])
-    plain = nss_jax.fit_one(args, t_fit0=time.time(), elapsed_from="test",
+    args = run_fits.build_parser().parse_args(gal + SMALL + ["--out", plain_dir, "--tag", "plain"])
+    plain = run_fits.fit_one(args, t_fit0=time.time(), elapsed_from="test",
                             engines=fit_engine.EngineRegistry())
     # the same fit through track (wrapping fit_engine.ENGINES, unused so far in this process)
     track_dir = os.path.join(tmp, "track")

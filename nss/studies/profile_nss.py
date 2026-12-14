@@ -30,7 +30,7 @@ one core on a hyperthreaded node with --hint=nomultithread) and the process's OS
 count; every timing line prints CPU/wall (~1.00 on one core without hyperthreads). On macOS there is no affinity, so Mac
 numbers are multi-threaded and do not stand in for one core.
 
---strategy async: every run uses the fit's async update strategy (fit_engine.nss_algorithm,
+--strategy async: every run uses the fit's async update strategy (async_update.nss_algorithm,
 strategy "async") instead of blackjax's own; section A's per-chain counts then come from its
 recorder (blackjax's update_info is None for it): expansions = n_left + n_right - 2 per chain
 and slice step where both bracket ends were evaluated (async skips an end it never expands),
@@ -55,10 +55,10 @@ import blackjax
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
-from nss_efsps import build
-from photometry import read_photometry
-from jax_model import JaxLogLike
-import jax_prior as J
+from build_model import build
+from read_photometry import read_photometry
+from likelihood import JaxLogLike
+import jax_prior_transform as J
 
 N_LIVE, N_DELETE, N_INNER, SEED = 1000, 100, 52, 0
 
@@ -136,7 +136,7 @@ def make_loglike(ll, extra=None, counter=None):
             elif extra == "mass":
                 e = pt.mass_ppf(uc[cm] * one, th[cz] * one)
             elif extra == "mass_pdf":
-                e = jnp.sum(J.mass_function(th[cz] * one, pt._m_grid, pt._m_const_phi,
+                e = jnp.sum(J.mass_function(th[cz] * one, pt.m_grid, pt._m_const_phi,
                                             pt._m_bounds))
             elif extra == "ratios":
                 e = jnp.sum(pt.expected_ratios(th[cz] * one, th[cm] * one))
@@ -169,7 +169,7 @@ class Counter:
 def run(loglike_fn, d, n_it, collect=False, strategy="blackjax"):
     recs = []
     if strategy == "async":
-        from fit_engine import nss_algorithm
+        from async_update import nss_algorithm
         rec = (lambda i: recs.append(jax.tree.map(np.asarray, i))) if collect else None
         algo = nss_algorithm(logprior, loglike_fn, N_INNER, N_DELETE, strategy="async",
                              recorder=rec)
@@ -215,7 +215,7 @@ def micro(ll, model, rng, n=100, reps=400):
     u = jnp.asarray(dead["u"][rng.choice(dead["u"].shape[0], n, replace=False)])
     th = jnp.asarray(model.prior_transform(np.asarray(u)))
     z, m = th[:, cz], th[:, cm]
-    pdf = jax.vmap(lambda zz: J.mass_function(zz, pt._m_grid, pt._m_const_phi,
+    pdf = jax.vmap(lambda zz: J.mass_function(zz, pt.m_grid, pt._m_const_phi,
                                               pt._m_bounds))(z)
     V = jax.vmap
     fns = {
@@ -224,7 +224,7 @@ def micro(ll, model, rng, n=100, reps=400):
         "    z inverse CDF": (jax.jit(V(pt.z_ppf)), (u[:, cz],)),
         "    mass inverse CDF (all)": (jax.jit(V(pt.mass_ppf)), (u[:, cm], z)),
         "      mass function on grid": (jax.jit(V(lambda zz: J.mass_function(
-            zz, pt._m_grid, pt._m_const_phi, pt._m_bounds))), (z,)),
+            zz, pt.m_grid, pt._m_const_phi, pt._m_bounds))), (z,)),
         "      sequential cumsum": (jax.jit(V(lambda p: J._cum_trapz(p, pt._m_h))), (pdf,)),
         "    expected SFH ratios": (jax.jit(V(pt.expected_ratios)), (z, m)),
         "  network f_net(theta)": (jax.jit(V(ll.f_net)), (th,)),
@@ -258,7 +258,7 @@ def main():
                     help="skip section A (identical on every machine: 46564 calls in 60 iterations)")
     ap.add_argument("--out", default=os.path.join(HERE, "results/profile_58858.json"))
     ap.add_argument("--strategy", choices=["blackjax", "async"], default="blackjax",
-                    help="update strategy of every run (fit_engine.nss_algorithm); async: "
+                    help="update strategy of every run (async_update.nss_algorithm); async: "
                          "section A's counts from its recorder")
     args = ap.parse_args()
     phot = read_photometry(args.catalog, [args.id])[0]
@@ -333,7 +333,7 @@ def main():
     out["variants"] = []
     for v in args.variants:
         if v == "tabulated":
-            from tabulated_mass_prior import use_tabulated_mass_prior
+            from priors_nss import use_tabulated_mass_prior
             r = run(make_loglike(JaxLogLike(use_tabulated_mass_prior(build(phot)))), d, args.n_it,
                     strategy=args.strategy)
         elif v.startswith("fix_"):

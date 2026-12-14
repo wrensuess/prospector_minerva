@@ -1,6 +1,6 @@
 # NSS fitter: current status
 
-**As of 2026-12-10.** The current state of the NSS fitter (blackjax nested slice sampling with
+**As of 2026-12-14.** The current state of the NSS fitter (blackjax nested slice sampling with
 the E-FSPS emulator, branch `nss-efsps`, folder `nss/`). The other path, dynesty + Parrot on
 branch `speedup-dynesty`, is not covered here. What is left to do, in what order, and every
 decision with its date: [`PRODUCTION_PLAN.md`](PRODUCTION_PLAN.md). Setup, code map and
@@ -29,7 +29,10 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   thread; `272562d`; §2.4), which add no fitter code. Then the stored weighted posterior and
   the re-weighting tool (the P1 thread; `9ab8392`; §2.6). On 2026-12-10 the files of `nss/`
   were sorted into folders by role; the run code stays at the top and computes what it did
-  (§4, last entry; HANDOFF §4).
+  (§4, 'The code was not organised by role'; HANDOFF §4). On 2026-12-14 the run files were
+  cleaned up (the O11 thread; `32b113d`, `34b197c`, `d485c1c`): plain names, one job per
+  file, shared helpers written once, and what a review found that could go wrong fixed. A
+  fit computes what it did (§4, last entry).
 - **Being worked on:** the production mass prior: Wren has tentatively chosen Leja+20 made
   flat below 10⁹ (2026-12-09), final after she talks to Joel (§3.5). A close-pair photo-z
   test for the faint end (Z5 thread; §3.5).
@@ -39,13 +42,13 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   some seeds in a few galaxies, with no sign of it in a single fit and no fix for now (§3.4);
   NSS reads high at z ≥ 9 until Joel's retrained emulator, which carries the damping wing,
   arrives (§3.6, §3.7); BB-only and MIRI band sets and a random sample are not yet validated;
-  the production products and the run driver are not built; the code is not yet organised by
-  role (§3.3). All in §3.
+  the production products and the run driver are not built; the run code is not yet a
+  package or the repository's main folder (§3.3). All in §3.
 
 Tests on the three branches merged together (Mac, 2026-12-08, before the merge was committed):
 - The unit and numerics suites pass, 14 runs (`check_setup`, `test_fit_config`,
-  `test_mass_prior_kinds`, `test_nss_priors`, `test_tabulated_mass_prior`, `test_dust_prior`,
-  `test_lockstep`, `test_compile_once`, `test_pipeline_status`, `test_fit_guards`; prior and
+  `test_mass_prior_kinds`, `test_priors_nss`, `test_tabulated_mass_prior`, `test_dust_prior`,
+  `test_async_update`, `test_compile_once`, `test_pipeline_status`, `test_fit_guards`; prior and
   likelihood on UNCOVER 58858 and UDS 1212906).
 - S5's sampler through the compile-once engine with an M5 prior file, four galaxies at z 0.14,
   2.1, 4.0 and 8.5: the same fits as blackjax's (same iterations and log Z, percentiles within
@@ -81,7 +84,7 @@ seven files and changes none; the test of the script that builds the lists repro
 
 Tests on the stored posterior and the re-weighting tool (Mac, 2026-12-09): the P1 thread ran
 its three new test files, the seed-noise test and the status tests on the merged tree; the
-coordinator ran `test_posterior_store`, `test_reweight`, `test_nss_jax`, `test_fit_guards`
+coordinator ran `test_posterior_store`, `test_reweight`, `test_run_fits`, `test_fit_guards`
 and `test_pipeline_status` on the same commit, and one short fit of UNCOVER 58858 whose store
 (119 kB) reads back with the percentiles of the fit's own summary. The sampling code is
 unchanged, so no fit was re-run on Blanca; the first Blanca run with the store is its check
@@ -91,13 +94,36 @@ Tests on the re-organisation (Mac, 2026-12-10, a sub-agent and then the coordina
 test file gives the same result from its new folder as before the move: 24 pass (16 in
 `tests/`, the 7 of `studies/`, and the test of the prior-refit task lists);
 `tests/test_prior_start.py` ends FAIL with the same numbers as before (§3.11); the two that
-need arguments (`test_postprocess_nss.py`, `test_spectra_nss.py`) were not run in full. A
+need arguments (`test_postprocess.py`, `test_generate_spectra.py`) were not run in full. A
 bundle built from the new layout holds the run code, `priors/`, `tests/`, `blanca/`,
 `studies/` and the 12 catalogue subsets. From the unpacked bundle, without the private
 folder as on Blanca: seven tests pass (among them the five that use study code), the
 fake-fit rehearsal passes, and short real fits of UNCOVER 58858 and of a MINERVA test galaxy
 write stores that read back. The run code changed in two text strings only, so no fit was
 run on Blanca; the first Blanca job from a new bundle confirms the layout there.
+
+Tests on the run-code clean-up (Mac, 2026-12-10 to -14; the clean-up thread, then the
+coordinator on the merged tree):
+- The thread, after its second and third steps: 20 tests in `tests/`, the 8 of `studies/`
+  and the test of the prior-refit task lists pass, from the tree and from an unpacked
+  bundle without the private folder; `tests/test_prior_start.py` ends FAIL with the same
+  numbers as before (§3.11); the fake-fit rehearsal passes. Eleven of the 13 fixes have a
+  test that fails on the code before them; the other two are a default and a help text.
+- Same seed, code before against code after, identical in every stored number (fit
+  summary, samples, all `_post.h5` datasets): UNCOVER 58858 and UDS 1197855 as single fits;
+  the spectra of UDS 1197855 (the 10,992-pixel best fit, its percentiles, rest-frame
+  magnitudes); and four test galaxies through the whole job script with real fit workers
+  and spectra drains (`rehearse.py --mode real`, production settings).
+- The coordinator, on the merged tree: UNCOVER 58858 (seed 0, 200 live points) with the
+  code before the clean-up (`d96a57d`) and with the merged code gives the same samples,
+  the same summary and the same `_post.h5` datasets; only paths, times, the code record,
+  the note about spectra and `prior_fingerprint` differ. `test_utils`,
+  `test_shard_readers`, `test_refusals_and_records`, `test_fit_config`,
+  `test_pipeline_status`, `test_reweight`, `test_posterior_store` and `test_fit_guards`
+  pass. No old file name is left outside `legacy/`.
+- Not run on Blanca: CURC is down 2026-12-14 to -16. The first Blanca job from a new bundle
+  is the check there; a same-seed pair of old and new code costs a few fits and can ride
+  with it.
 
 ## 2. Current settings and numbers
 
@@ -431,43 +457,42 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   collected products (plan P4); Gate B's solution-weight criterion is stated as a share of
   galaxies (R4, R5).
 
-### 3.3 The run code has no layout of its own
-- **What:** since the re-organisation of 2026-12-10 (§4, last entry) the top of `nss/` holds
-  only the run code (24 Python files), the three data files it reads and the docs. Left over:
-  - The run code is not a package yet, and scripts are run from `nss/`. Making it one edits
-    the run code, so it lands before Gate A or after production, with a same-seed fit on
-    Blanca (plan O11).
-  - Five tests of the run code use study code (`tests/test_lockstep.py`,
+### 3.3 The run code is not a package yet, and not the main folder
+- **What:** the top of `nss/` holds only the run code (22 Python files), the three data files
+  it reads and the docs (§4, 'The code was not organised by role' and the last entry). Left
+  over:
+  - NSS is to replace the fit method, but its code sits in `nss/`, beside the 20 files of
+    the dynesty + Parrot pipeline at the repository root, none of which it uses.
+  - The run code is not a package: the 22 files are one flat list, grouped by job only in
+    HANDOFF §4; ten of them set the import path by hand, and scripts run only from `nss/`.
+    Making it a package edits the run code, so it needs same-seed fits before and after
+    (plan O11).
+  - Inside the list: `priors_nss.py` holds four jobs (applying a prior file, the mass
+    priors, the mass functions, the A_V cap); `fit_config.py` is the reader of the prior
+    file, which its name does not say; `pipeline_status.py` (1,250 lines) reports where
+    fits stand, packs results and repairs at start-up; `utils.py` has the name of the old
+    pipeline's `utils.py` at the root.
+  - Five tests of the run code use study code (`tests/test_async_update.py`,
     `test_lockstep_wiring.py`, `test_posterior_store.py`, `test_mass_prior_kinds.py`,
     `test_dust_prior.py`), so the Blanca bundle ships `studies/` as well.
   - Four scripts hold fixed paths on Wren's Mac (`legacy/make_csv.py`,
     `make_inputs/dja_specz_catalog.py`, `blanca/runs/benchmark/make_benchmark_sample.py`,
     `blanca/runs/benchmark/make_specz_sample.py`), as does `blanca/README.md`;
     `blanca/runs/prior_refits/m5_refit57_tasks.txt` has no script that builds it.
-  - Analysis scripts in the private folder written before the move name the old places
-    (`photoz_metrics.py`, `test_mass_marginal.py` and others at the top of `nss/`). They are
-    records of finished work; each needs its path line changed when it is next used.
-  - The run files are not tidy inside (review by reading, 2026-12-10; nothing was run).
-    Three files do several jobs: `nss_jax.py` holds the sampler loop, the command line of
-    a fit and the worker mode; `fit_config.py` also holds the show, compare and plot
-    commands; `pipeline_status.py` also checks files and packs shards, and
-    `make_catalog_nss.py`'s `main` is 353 lines. About half of `nss_efsps.py` is the
-    retired first sampler and about a third of `lockstep_strategy.py` is used only by
-    tests and studies. Shard files are read by three separate pieces of code
-    (`pipeline_status.py`, `make_catalog_nss.py`, `reweight.py`); weighted percentiles are
-    written in `posterior_store.py` and in `postprocess_nss.py`. The reviewers estimate
-    that about 850 of the 10,800 lines are history notes, unused options or copies. Four
-    small files could merge into their only users (`efsps_fast_lines.py`,
-    `malloc_tools.py`, `dust_prior.py`, and `mass_functions.py` with
-    `tabulated_mass_prior.py`), which would leave 20 or 21 files. None of this changes
-    what a fit computes; what the review found that can go wrong is in §3.11.
-- **Owner:** the coordinator. **Next:** the clean-up inside the run files is the next
-  thread, after the move is committed (Wren, 2026-12-10): the plot commands get their own
-  file, retired code moves to `legacy/`, the update that production uses is kept compact
-  and simple, repeated functions go into one shared file, comments explain the code as it
-  is (no history, no plan labels, no pointers a reader needs another file for), and what
-  the review found that can go wrong (§3.11) is fixed in the same work. The rest waits
-  (nothing before production needs it). New files follow the rules of PRODUCTION_PLAN §4.7.
+  - Analysis scripts in the private folder written before the move and the clean-up name
+    the old places and the old file names (HANDOFF §4 lists old and new). They are records
+    of finished work; each needs its import lines changed when it is next used.
+  - Left as they are by the clean-up: `generate_spectra.py` opens a fit's file three times
+    (to check, read and write; one pass would change the order of writes a requeue relies
+    on); `pipeline_status.classify` and `_h5_checks` and `postprocess.main` are
+    long because they list cases; the code that reads fits made before prior files and the
+    exact mass-prior path stay (Wren, 2026-12-10: keep both for now). The run code is not
+    shorter: 11,050 lines in 22 files against 10,800 in 24, because the shared reader, the
+    refusals and the comments added about what the copies and the history took out.
+- **Owner:** the coordinator. **Next:** Wren, 2026-12-14: since NSS replaces the fit
+  method, its code should be the main folder. The coordinator drafts a layout with the run
+  code as a package at the repository root, for her approval; one thread then makes the
+  move (plan O11). New files follow the rules of PRODUCTION_PLAN §4.7.
 
 ### 3.4 A narrow solution is found by only some seeds
 - **What:** in a few galaxies a narrow redshift solution is found by some seeds and not by
@@ -529,6 +554,12 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   production Prospector now; NSS needs fits that are dense on the sky (the 1,611 stage-3
   galaxies are not), so it runs on production fits re-weighted by P1's tool (§2.6). The
   thread's results are in its own report until its code is merged.
+- **Further tests since 2026-12-10, not merged and not checked by the coordinator:** the M5
+  thread tested the tentative choice against published luminosity functions at z > 6, a
+  mass function measured with JWST, the photometry below the Lyman break at z 4–7 and a
+  dust limit for dwarfs (private `benchmark/v45/m5/K_writeup.html`, its note for Joel); the
+  Z5 thread ran the pair test on COSMOS and EGS. Their numbers stay in those notes until
+  the threads' results are merged. The choice is still tentative.
 - **Owner:** Wren (the choice); the Z5 thread (the pair test). **Next:** the chosen prior goes
   into `priors/production.toml`, with its mass-integral check at every redshift (§3.11); it
   is confirmed again on the retrained emulator at Gate B. Plan Z3, Z4, Z5, M4.
@@ -596,7 +627,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - `analyze_rhat.find_solutions` compares only neighbouring peaks and can merge two solutions
   (UDS 1201575, z 8.5 and 11.1); solution weights from it may undercount. Fixed in
   `studies/lockstep_compare.py`, not in `studies/analyze_rhat.py` (plan R2 needs it).
-- `tests/test_mass_marginal.py` fails on UDS 1201575 (z 8.5): 0.059 nats against its 0.01 limit, on
+- `tests/test_mass_integrated_likelihood.py` fails on UDS 1201575 (z 8.5): 0.059 nats against its 0.01 limit, on
   the committed code too (plan R7).
 - In the M5 brute-force test, 1212906 with the COSMOS2020 file ends FAIL because all 52
   bound-peaked prior draws lie in the deep tail, which the test reports but does not judge; no
@@ -617,7 +648,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   predict, in every field; which telescope is right is a catalogue question for Wren. Not acted
   on in the fits.
 - Waiting on Wren: the production mass prior (§3.5); the float32 default (S4); her look at
-  `fit_config.py show` for `production.toml` (M1). Not run: M2's brute-force test with the top-hat; M3's tests with
+  `show_prior.py`'s output for `production.toml` (M1). Not run: M2's brute-force test with the top-hat; M3's tests with
   `afe` free.
 - For Joel: when `afe` ≠ 0, is `logzsol` total Z or [Fe/H] in E-FSPS? The metallicity prior
   assumes total Z; it matters only if [α/Fe] is freed (plan M3). Porting the NSS code into a
@@ -625,19 +656,6 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - `blanca/tasklist_layout.sbatch` prints "--mem 40G" as fixed text in its memory line and in
   its message about using memory for the node's local disk, also when the job asked for
   another amount (found by the O5 thread; the printed text only).
-- Found by reading the run code (review of 2026-12-10; none was seen in a run):
-  `reweight.py` on a folder of fits (not shards) puts fits that ended as bad input on the
-  refit list, where a refit ends the same way; an unreadable shard index stops
-  `make_catalog_nss.py` and one damaged shard member stops `reweight.py`, while
-  `pipeline_status.py` falls back to the index's previous entry; for an id that occurs
-  twice in a catalogue `photometry.read_fits` takes the last row and
-  `fit_config.catalog_value` the first (whether any catalogue repeats an id is not
-  checked); Python callers that leave `strategy` out get `"blackjax"`, while the command
-  line, which production uses, defaults to `"async"`; `spectra_nss.py` has its own
-  commit look-up without the bundle fallback of `provenance.py`, so spectra made from a
-  Blanca bundle would record the E-FSPS commit as unknown; the text
-  `postprocess_nss.SPECTRA_STATUS` writes into every `_post.h5` still says no stellar
-  library reproduces the emulator, which `spectra_nss.py` has since solved.
 - RSS units in the fit JSON are not yet checked. The Z1 results sit under `<RUN>/mass/`; a Z1 task list written now (prior
   `production`) must not be paired with them.
 
@@ -709,7 +727,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 **Memory per fit.**
 - (a) Peak memory was 1.6–2.0 GB per fit while the data held was 0.15–0.35 GB; glibc kept what
   the compiles freed, and end-of-run arrays added a spike.
-- (b) `malloc_tools.py` trims after the prior start and the compile and maps large arrays after
+- (b) The memory helpers in `fit_engine.py` trim after the prior start and the compile and map large arrays after
   the loop: peak 1.69 → 1.31 GB, outputs bitwise identical, no slowdown, on every CPU type. Not
   adopted: glibc environment settings (about 5% slower); XLA's legacy fusion emitters (halve
   compile memory but each iteration about 6% slower). Compile-once did not lower per-fit memory.
@@ -757,7 +775,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 **Priors spread over five places.**
 - (a) A fit's prior came from efsps defaults, presets, the dust cap, efsps's tables and command
   flags; nothing showed the final prior, postprocessing rebuilt from defaults, the A_V cap applied
-  only through `nss_jax.py`, and `legacy/combine_windows.py` used efsps's n(z) instead of the fit's
+  only through `run_fits.py`, and `legacy/combine_windows.py` used efsps's n(z) instead of the fit's
   prior.
 - (b) One TOML prior file per run, checked, hashed and shown by `fit_config.py`, stored with every
   fit; every rebuild uses the stored copy; the cap is applied inside the mass integral, and paths
@@ -854,14 +872,14 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 **Likelihood evaluations wasted by slice chains in lockstep.**
 - (a) blackjax advances its slice chains in lockstep, each step waiting for the slowest chain:
   only about 35% of the likelihood evaluations it computed were needed by any chain.
-- (b) Asynchronous slice chains (`lockstep_strategy.async_strategy`): the same blackjax slice
+- (b) Asynchronous slice chains (`async_update.async_strategy`): the same blackjax slice
   algorithm and random numbers, each chain moving on as soon as it is ready. The fits are the
   same, with 2.6× fewer evaluations. In queue workers on Blanca, 534 same-seed pairs (114
   benchmark galaxies; 21 galaxies × 20 seeds) have the same iterations, log Z within 5e-13
   nats and equal solution weights, and whole fits are 1.99× faster on EPYC 9354 and 1.53× on
-  Xeon Gold 6230 (§2.2). The fitter builds either strategy in `fit_engine.nss_algorithm`; the
+  Xeon Gold 6230 (§2.2). The fitter builds either strategy in `async_update.nss_algorithm`; the
   strategy is part of the engine key, so a worker never reuses an engine compiled for the other
-  one, and each fit's JSON records it. `nss_jax.py` defaults to `--strategy async`;
+  one, and each fit's JSON records it. `run_fits.py` defaults to `--strategy async`;
   `--strategy blackjax` runs blackjax's own. `studies/diagnose_nss.py` and `studies/profile_nss.py` keep
   blackjax as their default, because their reference numbers are blackjax's. Costed and
   dropped: several candidate points per slice step, the scheme first planned, would compute
@@ -883,7 +901,42 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   to `nss_private_handoff/catalogs/`, where tests read them and `blanca/make_bundle.sh` takes
   them from; the bundle still puts them beside the code. The run code did not move, and no
   prior file was touched. Tests: §1. Left over: §3.3.
-- (c) The re-organisation commit of 2026-12-10 (the one after `f8eb89d`).
+- (c) `d96a57d` (2026-12-10).
+
+**The run files did several jobs each, repeated code, and could go wrong in ways a review found.**
+- (a) A review by reading (2026-12-10) found the 24 run files untidy inside. The fitter's
+  file held the sampler loop, the command line and the worker; the prior-file reader also
+  held the show, compare and plot commands; packed results were read by three pieces of
+  code that behaved differently on a damaged file; weighted percentiles, safe file writes
+  and the commit look-up were each written two to four times; a retired sampler and
+  measurement-only code sat among the run code; comments carried history and plan labels.
+  It also listed 13 things that could go wrong, none seen in a run. Among them: applying a
+  new prior to a folder of fits put bad-input fits on the refit list; an unreadable shard
+  index stopped the catalogue; for a catalogue id on two rows the photometry came from one
+  row and the redshift from the other; spectra made from a Blanca bundle would have
+  recorded the E-FSPS commit as unknown; a text in every `_post.h5` still said spectra
+  could not be made.
+- (b) A clean-up in three steps, by Wren's instructions of 2026-12-10 (PRODUCTION_PLAN §3).
+  Plain file names, and small files merged into their users (old and new names: HANDOFF
+  §4). The retired sampler went to `legacy/`, the measurement-only copy of blackjax's
+  update to `studies/lockstep_tools.py`. The sampling core is `sampler.py`, the prior
+  display `show_prior.py`, and the shared helpers are written once, in `utils.py`. One
+  reader of packed results, `shards.read_fits`, serves the status tool, the catalogue and
+  the re-weighting tool: it keeps the newest copy of a fit, falls back to an intact earlier
+  copy, and reports a damaged shard instead of stopping. Long functions are split into
+  named parts, and comments describe the code as it is. All 13 findings are fixed, eleven
+  with a test that fails on the code before. A catalogue id on more than one row is now
+  refused and the fit recorded as bad input (Wren, 2026-12-10; no MINERVA catalogue or
+  test subset repeats an id). What a fit computes is unchanged: the same seed gives
+  identical fits, draws and spectra before and after (tests: §1). Two things written with
+  a fit do differ. Weighted percentiles of values that many samples share (the 16-bit
+  stored draws) now order ties by weight, so the result no longer depends on the sort. Such
+  a percentile moves by a few storage steps at most (one step is 1/65,535 of the
+  parameter's range): in the case examined, from 1.9 steps off the value from all samples
+  to 0.4. And the `prior_fingerprint` text in a fit's JSON differs from older fits
+  of the same prior, because it includes the file a class lives in: compare priors across
+  the clean-up by the prior's sha256, not by that field. Left over: §3.3.
+- (c) `32b113d`, `34b197c`, `d485c1c` (2026-12-10 to -14) and the merge commit after them.
 
 ## 5. Where things live
 

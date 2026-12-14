@@ -1,7 +1,7 @@
 # CANDIDATE, not adopted (M5 mass/redshift prior test): the COSMOS2020 (Weaver+23) mass prior,
 # flat in log M below its completeness limit, and redshift weighted by the number of galaxies at
 # each z (zred "galaxy_counts"). Only zred and logmass differ from production.
-#   python fit_config.py show priors/cosmos2020_counts_flat_below_completeness.toml --diff priors/production.toml [--plot p.png]
+#   python show_prior.py priors/cosmos2020_counts_flat_below_completeness.toml --diff priors/production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }  # emulator range is 0.01–15

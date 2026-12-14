@@ -1,6 +1,6 @@
 """One results file per job-array element ("shard"): an uncompressed tar of the element's
 finished fits plus a small JSON index next to it. Written by pipeline_status.py --pack (the
-job's packer), read by pipeline_status.py (status), make_catalog_nss.py and anyone with `tar`.
+job's packer), read by pipeline_status.py (status), make_catalog.py and anyone with `tar`.
 
     RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar        the fits' files, as tar members named
                                                         <PRIOR>/<ID>_<PRIOR>_seed<S><suffix>
@@ -21,18 +21,23 @@ the rename leaves the old index, i.e. the fits of that append are simply not the
 
 Index (JSON): {"format", "name", "length" (committed bytes), "appends", "updated_utc",
 "fits": {stem: {"state": "DONE" | "BAD_INPUT", "spectra": bool, "prior", "logZ", "reason",
-"job", "packed_utc", "m": {suffix: [offset, size, crc32]}}}, "extra": {member: [offset, size,
-crc32]}}. A fit packed again (e.g. spectra added later) gets a new entry pointing at its new
-members; tar keeps both, the index (and `tar -x`, which keeps the last) the newer one.
+"job", "packed_utc", "m": {suffix: [offset, size, crc32]}, "prev": the entry it replaced}},
+"extra": {member: [offset, size, crc32]}}. A fit packed again (e.g. spectra added later) gets a
+new entry pointing at its new members and keeps the replaced one as "prev" (used if the new one is
+found damaged); tar keeps both copies, `tar -x` (which keeps the last) the newer one.
 
-Repair (repair(), at an element's start): tar longer than the length -> cut back (a killed
-append); tar shorter (cut short) -> fits whose bytes lie beyond its end are dropped; every
-member's crc32 checked (a zero-filled tail that still opens) -> failing fits dropped (or their
-previous entry used, if intact); a read error that persists (a network filesystem failing) ->
-ShardIOError, and nothing is dropped or cut; a
-temporary index left by a pack killed before its rename -> removed; index
-missing or unreadable while a tar exists -> rebuilt by scanning the tar's headers, each fit
-re-validated by the caller's check. Dropped fits are simply redone.
+Repair (repair(), at an element's start):
+  tar longer than the length          -> cut back (a killed append)
+  tar shorter (cut short)             -> fits whose bytes lie beyond its end are dropped
+  a member's crc32 differs (e.g. a    -> the fit is dropped, or its "prev" entry used if intact
+  zero-filled tail that still opens)
+  a read error that persists (a       -> ShardIOError; nothing is dropped or cut
+  network filesystem failing)
+  a temporary index left by a pack    -> removed
+  killed before its rename
+  index missing or unreadable while   -> rebuilt by scanning the tar's headers, each fit
+  a tar exists                           re-validated by the caller's check
+Dropped fits are simply redone.
 """
 import io
 import json
@@ -41,6 +46,8 @@ import re
 import tarfile
 import time
 import zlib
+
+from utils import retry, write_atomic
 
 FORMAT = "nss-shard 1"
 BLOCK = 512
@@ -70,16 +77,14 @@ READ_WAITS = (0.5, 2.0, 5.0)
 
 
 def _retry(fn, what):
-    for w in (0.0,) + tuple(READ_WAITS):
-        if w:
-            time.sleep(w)
-        try:
-            return fn()
-        except FileNotFoundError:
-            raise
-        except OSError as e:
-            err = e
-    raise ShardIOError(f"{what}: {err!r} (after {len(READ_WAITS) + 1} tries)")
+    """fn() with utils.retry; an error that persists becomes a ShardIOError (FileNotFoundError
+    passes through)."""
+    try:
+        return retry(fn, READ_WAITS)
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise ShardIOError(f"{what}: {e!r} (after {len(READ_WAITS) + 1} tries)")
 
 
 def shard_name(first, last):
@@ -156,20 +161,6 @@ def read_index(idx_path):
         raise ShardError(f"{idx_path}: not a shard index of format {FORMAT!r}")
     idx.setdefault("extra", {})
     return idx
-
-
-def write_atomic(path, data):
-    """bytes -> path: temporary file, fsync, rename (readers see the old or the new file)."""
-    tmp = f"{path}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
 
 def index_bytes(idx):
@@ -380,6 +371,63 @@ def _check(tar_path, e, size, fh):
     return None
 
 
+def read_fits(sdir, keep=None, verify=False):
+    """Every fit packed in the shards of folder sdir, for readers (pipeline_status.py's status,
+    make_catalog.py, reweight.py); nothing is changed on disk. A damaged shard or fit is reported
+    and left out, never fatal. Returns (fits, problems, n_read):
+      fits      {stem: (entry, shard name)}: the newest copy of each fit (the latest packed_utc;
+                a tie goes to the later shard name). An entry is used only if all its members end
+                within the tar (and, with verify, read back with their crc32); if not, its "prev"
+                entry is used when that one passes, else the fit is left out.
+      problems  [(shard name, why)] for each shard or fit left out or partly used.
+      n_read    how many shard indexes were read.
+    keep(name) -> bool: read only those shards (default all)."""
+    fits, problems, n_read = {}, [], 0
+    for name in list_shards(sdir):
+        if keep is not None and not keep(name):
+            continue
+        tarp, idxp = paths(sdir, name)
+        try:
+            idx = read_index(idxp)
+        except (ShardError, ShardIOError) as e:
+            problems.append((name, str(e)))
+            continue
+        if idx is None:
+            problems.append((name, "a tar without its index (the element repairs it when it runs again)"))
+            continue
+        n_read += 1
+        try:
+            size = os.path.getsize(tarp)
+        except OSError as e:
+            problems.append((name, f"its tar cannot be read ({e!r})"))
+            continue
+        if size < int(idx["length"]):
+            problems.append((name, f"tar shorter than its index ({size} of {idx['length']} B); "
+                                   "fits beyond its end not counted"))
+        with (open(tarp, "rb") if verify else io.BytesIO()) as fh:
+            for s, e in sorted(idx["fits"].items()):
+                for cand in (e, e.get("prev")):    # a damaged newest entry: the intact older one
+                    if cand is None:
+                        continue
+                    if _ends(cand) > size:
+                        why = "beyond the end of the tar"
+                    elif not verify:
+                        why = None
+                    else:
+                        try:
+                            why = _check(tarp, cand, size, fh)
+                        except ShardIOError as err:
+                            why = f"unreadable ({err})"
+                    if why is None:
+                        old = fits.get(s)
+                        if old is None or str(cand.get("packed_utc")) >= str(old[0].get("packed_utc")):
+                            fits[s] = (cand, name)
+                        break
+                    problems.append((name, f"{s}: {why}; " + (
+                        "its previous entry is checked" if cand is e and e.get("prev") else "not counted")))
+    return fits, problems, n_read
+
+
 def repair(tar_path, idx_path, verify=True, validate=None, out=print):
     """Bring a shard to a consistent state before its element appends to it (module doc).
     Returns (index, notes); the files are changed only if something was wrong. Only a fit whose
@@ -414,7 +462,7 @@ def repair(tar_path, idx_path, verify=True, validate=None, out=print):
     with (_retry(lambda: open(tar_path, "rb"), tar_path) if have_tar else io.BytesIO()) as fh:
         for s, e in list(idx["fits"].items()):
             if "prev" in e and _ends(e["prev"]) > size:
-                del e["prev"]                         # an older copy no longer in the file
+                del e["prev"]                         # the older copy lies beyond the tar's end
                 fixed += 1
             if not verify and _ends(e) <= size:
                 continue
