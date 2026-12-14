@@ -130,7 +130,7 @@ class MassMarginal:
             n_coarse = int(round((self.m_hi - self.m_lo) / COARSE_DX)) + 1
         self.mc = jnp.linspace(self.m_lo, self.m_hi, n_coarse)
         self.wc = self._trap_w(self.mc)
-        # outside the window, log L as a quadratic in the amplitude A (see _fine): its constant
+        # outside the window, log L as a quadratic in the amplitude A (see _integrand): its constant
         # (PhotArgs.logl0), and A on the coarse grid, 10^(m - REF) (galaxy-independent, numpy)
         # times mu (the galaxy's)
         self.phot = self.ll.phot                               # the model's own photometry
@@ -358,38 +358,14 @@ class MassMarginal:
         log_g = jax.scipy.special.logsumexp(lq_c + jnp.log(self.wc))
         return z, exp_c, log_g, lq_c
 
-    def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
-        """log(L q) on a fine grid of n_fine masses over +-N_SIG sigma around the likelihood's
-        peak in mass, found analytically: the model flux is linear in A = 10^(m - REF) mu,
-        so A is the weighted least-squares amplitude (two passes, the emulator variance
-        evaluated at the first estimate) and sigma_A comes from its Fisher information.
-        If the (Newton-shifted) peak lies beyond m_lo or m_hi, the window instead starts at that
-        bound and spans EDGE_NATS of log(L q), from its slope there: d log L/dm in closed form,
-        d log q/dm from the coarse grid's end cell. (Clipping the +-N_SIG window to the bound
-        would leave only a sliver of it inside the range, and the integral up to 6 nats low.)
-
-        Also returns the rest of [m_lo, m_hi] outside the window, (m, log(L q)) on the coarse
-        grid below and above it, ending at the window's own end values (integrated by _cells). There
-        log L is a quadratic in A: the model flux there is far from the peak, mostly far below
-        the noise, so the emulator's variance term is dropped and
-            log L = logl0 + A S_fy - A^2 S_ff / 2,  S_fy = sum f d / v, S_ff = sum f^2 / v
-        (the same band sums as A0 below). Exact as A -> 0, where faint galaxies' integrals live;
-        above the window it decays faster than the exact L, where L q is negligible anyway.
-
-        phot: the galaxy (PhotArgs: its isig and snr are 0 on the bands it does not use, and f is
-        set to 0 there, so those bands add exact zeros to every band sum, with no mask in the
-        sums); None means this model's own galaxy (self.phot).
-        f: the network output at theta(xc, REF_LOGMASS) (features), if already computed."""
-        ll = self.ll
-        if phot is None:
-            phot = self.phot
-        th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
-        if f is None:
-            f = ll.f_net(th)
-        # the band sums in units of the observed error (_scaled; exact zeros on unused bands):
-        # with q = var_obs / var = 1 / (1 + cs A^2), f^2/var = fs^2 q and f fv/var = fs snr q
-        mu = phot.mu
-        fs, cs = self._scaled(f, phot)
+    def _peak(self, fs, cs, phot):
+        """The likelihood's peak in mass, analytically: the model flux is linear in
+        A = 10^(m - REF) mu, so A is the weighted least-squares amplitude (two passes, the
+        emulator variance evaluated at the first estimate) and sigma_A comes from its Fisher
+        information. Band sums in units of the observed error (_scaled; exact zeros on unused
+        bands): with q = var_obs / var = 1 / (1 + cs A^2), f^2/var = fs^2 q and f fv/var = fs snr q.
+        Returns the first pass's sums S_fy = sum fs snr and S_ff = sum fs^2 (used again for the
+        tails), whether the amplitude is positive (ok), the peak mass and its sigma."""
         S_fy = jnp.sum(fs * phot.snr)
         S_ff = jnp.sum(fs ** 2)
         A0 = S_fy / S_ff
@@ -398,10 +374,16 @@ class MassMarginal:
         A1 = jnp.sum(fs * phot.snr * q1) / info
         ok = A1 > 0
         A1s = jnp.where(ok, A1, 1.0)
-        m_pk = jnp.log10(A1s / mu) + REF_LOGMASS
+        m_pk = jnp.log10(A1s / phot.mu) + REF_LOGMASS
         s_m = 1.0 / (jnp.sqrt(info) * A1s * np.log(10.0))
-        # the prior can be steep where L peaks (deep in the mass-function tail): centre on
-        # L q with one Newton step, shift = s_m^2 d log q / dm, and widen by the shift
+        return S_fy, S_ff, ok, m_pk, s_m
+
+    def _centred_window(self, m_pk, s_m, ok, lq_c):
+        """The window +-N_SIG sigma around the peak of L q, clipped to [m_lo, m_hi] (the whole
+        range if the amplitude is not positive). The prior can be steep where L peaks (deep in
+        the mass-function tail): centre on L q with one Newton step, shift = s_m^2 d log q / dm,
+        and widen by the shift. Also returns the centre, the half width and d log q / dm on the
+        coarse grid's cells."""
         dm = self.mc[1] - self.mc[0]
         slope_c = jnp.diff(lq_c) / dm
         slope_c = jnp.where(jnp.isfinite(slope_c), slope_c, 0.0)
@@ -411,9 +393,16 @@ class MassMarginal:
         half = jnp.maximum(N_SIG * s_m + jnp.abs(shift), MIN_HALF)
         a = jnp.where(ok, jnp.clip(centre - half, self.m_lo, self.m_hi), self.m_lo)
         b = jnp.where(ok, jnp.clip(centre + half, self.m_lo, self.m_hi), self.m_hi)
-        # peak beyond a bound: the integrand falls from the bound at rate k = |d log(L q)/dm|
+        return centre, half, a, b, slope_c
+
+    def _edge_window(self, centre, half, a, b, ok, slope_c, fs, cs, phot):
+        """The window when the peak lies beyond m_lo or m_hi: it starts at that bound and spans
+        EDGE_NATS of log(L q), from its rate of fall k = |d log(L q)/dm| there (d log L/dm in
+        closed form, d log q/dm from the coarse grid's end cell). Clipping the +-N_SIG window to
+        the bound would leave only a sliver of it inside the range, and the integral up to 6
+        nats low. Otherwise (a, b) unchanged; never empty."""
         lo_out, hi_out = ok & (centre < self.m_lo), ok & (centre > self.m_hi)
-        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * mu
+        s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * phot.mu
         q_e = 1.0 / (1.0 + cs * s_e ** 2)                   # var_obs / v_e
         rho = phot.snr - fs * s_e                           # r_e / sqrt(var_obs)
         dlogl = np.log(10.0) * s_e * jnp.sum(q_e * (fs * rho + cs * s_e * (rho ** 2 * q_e - 1.0)))
@@ -421,7 +410,18 @@ class MassMarginal:
         w_edge = jnp.where(k > 0, jnp.clip(EDGE_NATS / jnp.maximum(k, 1e-30), 1e-7, 2.0 * half), 2.0 * half)
         a = jnp.where(lo_out, self.m_lo, jnp.where(hi_out, jnp.maximum(self.m_hi - w_edge, self.m_lo), a))
         b = jnp.where(lo_out, jnp.minimum(self.m_lo + w_edge, self.m_hi), jnp.where(hi_out, self.m_hi, b))
-        b = jnp.maximum(b, a + 1e-9)
+        return a, jnp.maximum(b, a + 1e-9)
+
+    def _integrand(self, xc, z, th, fs, cs, phot, a, b, lq_c, S_fy, S_ff):
+        """log(L q) (times the A_V cap's w) on n_fine masses across the window [a, b] with their
+        trapezoid weights, and on the coarse grid below and above it, ending at the window's
+        own end values. Outside the window log L is a quadratic in A: the model flux there is
+        far from the peak, mostly far below the noise, so the emulator's variance term is
+        dropped and
+            log L = logl0 + A S_fy - A^2 S_ff / 2,  S_fy = sum f d / v, S_ff = sum f^2 / v
+        (_peak's first-pass sums). Exact as A -> 0, where faint galaxies' integrals live; above
+        the window it decays faster than the exact L, where L q is negligible anyway."""
+        mu = phot.mu
         mf = a + (b - a) * jnp.linspace(0.0, 1.0, self.n_fine)
         wf = self._trap_w(mf)
         # from the s table at the fine masses themselves (delta_t_dex has kinks at m = 9, 12)
@@ -437,6 +437,27 @@ class MassMarginal:
         rest = ((jnp.minimum(self.mc, a), jnp.where(self.mc < a, tc, tot[0])),
                 (jnp.maximum(self.mc, b), jnp.where(self.mc > b, tc, tot[-1])))
         return mf, wf, tot, rest
+
+    def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
+        """log(L q) on a fine grid of n_fine masses over a window around the peak of L q in
+        mass (_peak, _centred_window; _edge_window if the peak lies beyond a bound), and on the
+        coarse grid over the rest of [m_lo, m_hi] (_integrand): (mf, wf, tot, rest), rest the
+        (m, log(L q)) below and above the window, integrated by _cells.
+
+        phot: the galaxy (PhotArgs: its isig and snr are 0 on the bands it does not use, and f is
+        set to 0 there, so those bands add exact zeros to every band sum, with no mask in the
+        sums); None means this model's own galaxy (self.phot).
+        f: the network output at theta(xc, REF_LOGMASS) (features), if already computed."""
+        if phot is None:
+            phot = self.phot
+        th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
+        if f is None:
+            f = self.ll.f_net(th)
+        fs, cs = self._scaled(f, phot)
+        S_fy, S_ff, ok, m_pk, s_m = self._peak(fs, cs, phot)
+        centre, half, a, b, slope_c = self._centred_window(m_pk, s_m, ok, lq_c)
+        a, b = self._edge_window(centre, half, a, b, ok, slope_c, fs, cs, phot)
+        return self._integrand(xc, z, th, fs, cs, phot, a, b, lq_c, S_fy, S_ff)
 
     @staticmethod
     def _cells(m, t, exponential=False):

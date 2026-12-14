@@ -7,7 +7,7 @@ Three subcommands:
 
   census   reproduces each seed's prior start exactly as run_fits.py does it (same model build
            as run_fits.fit_one, same keys PRNGKey(seed) -> split -> k0, the engine's own prior
-           evaluator and run_fits.prior_start) and keeps, for EVERY draw, its redshift and log L.
+           evaluator and sampler.prior_start) and keeps, for EVERY draw, its redshift and log L.
            Writes OUT/<ID>_seed<S>_census.npz (z, logL, order = draw indices best first,
            threshold, n_live, N) and prints per seed the threshold (= the fit JSON's
            prior_start.threshold_logL) and, per z window, how many of the best n_live and of
@@ -63,14 +63,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import fit_config                                    # noqa: E402
 import fit_engine                                    # noqa: E402
 import run_fits                                       # noqa: E402
+from sampler import prior_start, run_nss_jax          # noqa: E402
 from likelihood import phot_args                      # noqa: E402
 from read_photometry import read_photometry               # noqa: E402
 from priors_nss import use_tabulated_mass_prior   # noqa: E402
 
 _T0 = time.time()
 DEFAULT_WINDOWS = "3.0:3.8,9.3:9.9"
-#: the prior start's batch size, as every fit uses it (run_fits.run_nss_jax's default)
-PRIOR_BATCH = inspect.signature(run_fits.run_nss_jax).parameters["prior_batch"].default
+#: the prior start's batch size, as every fit uses it (run_nss_jax's default)
+PRIOR_BATCH = inspect.signature(run_nss_jax).parameters["prior_batch"].default
 #: how far past the best n_live the census also counts (the prior start's kept discards)
 EXTRA = 10000
 
@@ -146,7 +147,7 @@ def build_model(catalog, gid, priors, include_miri=False, mass_prior="tabulated"
 
 # ------------------------------------------------------------------ census
 def census_one(eng, phot, seed, n_live, n_total, keep_discards):
-    """One seed's prior start, as run_fits._nss_run makes it, recording every draw.
+    """One seed's prior start, as sampler._nss_run makes it, recording every draw.
     -> (z of every draw, log L of every draw, prior_start's result)."""
     sampler = eng.sampler(phot)
     key = jax.random.PRNGKey(seed)
@@ -162,7 +163,7 @@ def census_one(eng, phot, seed, n_live, n_total, keep_discards):
         return lb
 
     # resample_dropped 0: the live set and threshold do not depend on it, and it saves time
-    ps = run_fits.prior_start(None, sampler.d_u, n_live, n_total, k0, PRIOR_BATCH, keep_discards,
+    ps = prior_start(None, sampler.d_u, n_live, n_total, k0, PRIOR_BATCH, keep_discards,
                              batch_eval=recording_eval, resample_dropped=0)
     # (no sampler.prior_done(): the prior-draw cache is not kept between seeds)
     z = z_from_coordinate(eng.ll.pt, np.concatenate(zc)[:n_total])

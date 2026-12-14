@@ -3,7 +3,7 @@
 Toy: d-dim Gaussian prior N(0, a I), likelihood exp(-|x|^2 / 2). Points are drawn exactly
 from the constrained prior (through the prior volume X(r) = P(chi2_d < r^2 / a)), so all
 scatter between seeds comes from nested sampling itself: random volumes and finite samples.
-Bookkeeping as in run_fits.py: delete num_delete worst per iteration (live counts n, n-1, ...),
+Bookkeeping as in sampler.py: delete num_delete worst per iteration (live counts n, n-1, ...),
 new points inside the worst deleted point's contour, stop when logZ_live - logZ < -3,
 add the final live points; logZ and its quoted error from 100 Monte Carlo volume draws;
 posterior quantiles from the mean log weights.

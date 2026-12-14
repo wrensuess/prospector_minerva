@@ -17,7 +17,7 @@
 5. The cap travels with the model: MassMarginal(model) applies the cap of the prior the model was
    built from (bitwise the same as passing it), dust_cap="none" turns it off, a model without a
    prior is refused; the paths that cannot apply the cap refuse a prior with av_cap on
-   (run_fits.run_nss_jax with mass_coord "cdf", diagnose_nss.py --mass-coord cdf).
+   (sampler.run_nss_jax with mass_coord "cdf", diagnose_nss.py --mass-coord cdf).
 
   EFSPS_PARENT=... python tests/test_dust_prior.py [--catalog minerva_uds_test9.fits --id 1197855]
 Ends "RESULT: PASS" or "RESULT: FAIL ...".
@@ -191,8 +191,8 @@ def main():
         check("a model without a prior config is refused", False, "accepted")
     except ValueError as e:
         check("a model without a prior config is refused", "av_cap" in str(e), str(e)[:90])
-    from run_fits import run_nss_jax
-    lab = "run_fits.run_nss_jax(mass_coord=\"cdf\")"
+    from sampler import run_nss_jax
+    lab = "sampler.run_nss_jax(mass_coord=\"cdf\")"
     try:
         run_nss_jax(model, 10, 1, 1, 0, mass_coord="cdf")
         check(f"{lab} refuses av_cap", False, "accepted")

@@ -8,7 +8,7 @@ This script only evaluates prior draws, no sampling. For each N it reports how m
 top n_live lie near the galaxy's best known redshift solution (``--z-target``), their best
 log L, and the threshold (the n_live-th best log L) they must beat. With N = n_live and
 ``--blanca-seeds`` it rebuilds exactly the initial live sets of the Blanca runs
-(run_fits.run_nss_jax: PRNGKey(seed) -> split -> uniform), so they can be matched with the
+(sampler.run_nss_jax: PRNGKey(seed) -> split -> uniform), so they can be matched with the
 recorded outcome of each seed.
 """
 import argparse

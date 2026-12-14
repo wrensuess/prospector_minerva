@@ -1,4 +1,5 @@
-"""One prior file per run: read, check, hash and show it.
+"""One prior file per run: read, check and hash it, and rebuild a fit's prior from the copy stored
+with the fit. show_prior.py shows, compares and plots a prior.
 
 A prior file (priors/<name>.toml) is the COMPLETE prior of a fit, grouped by physics in five
 sections, [redshift], [stars], [dust], [agn] and [nebular]. Every emulator input (the nine SFH
@@ -47,7 +48,7 @@ The chained (Prospector-beta) parameters take only their own kinds:
                    strictly increasing nodes; flat outside the end nodes, linear between) or
                    "none". Needs a free dust2 and run_fits.py --mass-coord marginal.
 Bounds are the SCIENCE bounds; a fit intersects them with the emulator's trained range (as
-efsps's resolve does); `show` prints both. Code constants (not in the file, recorded with
+efsps's resolve does); show_prior.py prints both. Code constants (not in the file, recorded with
 every fit): the mass prior's grid step MASS_GRID_STEP = 0.01 dex, A_V = AV_PER_DUST2 x dust2.
 
 Refused, with a message naming the culprit: unknown sections or parameters, a parameter in the
@@ -61,11 +62,7 @@ dust2. Any edit the code cannot honour is refused, never ignored.
 
 Hash: sha256 of the canonical content (numbers as floats, keys sorted, compact JSON); comments,
 whitespace, key order and 0 vs 0.0 do not change it, any number does.
-
-    python fit_config.py show FILE [--diff OTHER] [--plot PNG]
-FILE / OTHER may also be a fit JSON (the prior stored with the fit).
 """
-import argparse
 import hashlib
 import json
 import math
@@ -427,12 +424,20 @@ def content_hash(content):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def fmt_value(v):
+    """A value as a prior file writes it: booleans lowercase, floats in 6 significant digits."""
+    if isinstance(v, bool):
+        return str(v).lower()
+    return f"{v:.6g}" if isinstance(v, float) else str(v)
+
+
 # ------------------------------------------------------------------ the config
 class PriorConfig:
     """A checked prior. path: the file; content: the canonical dict (hashed, stored with fits);
     sha256; params: {name: Param} in section order; av_cap: "none" or its table (mag);
-    notes: {name: the comment on / under its line} (show only). source: the file's config when
-    this one was derived from it (per-galaxy catalogue redshift, a programmatic z override)."""
+    notes: {name: the comment on / under its line} (shown by show_prior.py, not hashed);
+    source: the file's config when this one was derived from it (per-galaxy catalogue redshift,
+    a programmatic z override)."""
 
     def __init__(self, raw, path=None, limits=None, notes=None):
         self.limits = dict(limits if limits is not None else emulator_limits())
@@ -625,7 +630,7 @@ class PriorConfig:
         m = self.params["logmass"]
         mt = m.prior + (f" {m.arg('mass_function')}" if m.prior == "mass_function" else "")
         if self.flat_below is not None:
-            mt += f" flat below {_fmt(self.flat_below)}"
+            mt += f" flat below {fmt_value(self.flat_below)}"
         cap = "none" if self.av_cap == "none" else \
             "nodes " + ", ".join(f"{a:g}:{v:g}" for a, v in zip(self.av_cap["mass_nodes"], self.av_cap["av_max"]))
         n_free = len(self.free_names())
@@ -988,231 +993,3 @@ def window_prior_mass(summary, priors=None, what="this fit"):
     m = (zn >= lo_n - 1e-9) & (zn <= hi_n + 1e-9)
     return {"lo": float(lo_n), "hi": float(hi_n), "P": float(np.trapezoid(pn[m], zn[m])),
             "full": ("number_density", flo, fhi, cfg.const_phi)}
-
-
-def from_any(path):
-    """A prior file, or a fit JSON whose stored prior is wanted."""
-    if path.endswith(".json"):
-        with open(path) as fh:
-            s = json.load(fh)
-        cfg = config_for_fit(s, what=path)
-        cfg.path = cfg.path or path
-        return cfg
-    return load(path)
-
-
-# ------------------------------------------------------------------ show / diff / plot
-def _fmt(v):
-    if isinstance(v, bool):
-        return str(v).lower()
-    return f"{v:.6g}" if isinstance(v, float) else str(v)
-
-
-def show(cfg, out=print):
-    out(f"prior file: {cfg.path or '(stored)'}")
-    out(f"sha256:     {cfg.sha256}" + (f"   (file {cfg.file_sha256})" if cfg.source else ""))
-    out(f"{len(cfg.free_names())} free parameters; code constants: mass grid step "
-        f"{MASS_GRID_STEP} dex ({cfg.mass_grid_points} points on logmass's bounds), "
-        f"A_V = {AV_PER_DUST2} dust2")
-    aw = max([26] + [len(", ".join(f"{a}={_fmt(v)}" for a, v in p.args))
-                     for p in cfg.params.values()])          # the arguments column's width
-    hdr = (f"  {'parameter':26s} {'status':7s} {'kind':20s} {'arguments':{aw}s} "
-           f"{'science bounds':20s} {'final bounds':22s} note")
-    for sec, names in SECTIONS.items():
-        out(f"\n[{sec}]")
-        out(hdr)
-        for n in names:
-            note = cfg.notes.get(n, "")
-            if n == "av_cap":
-                if cfg.av_cap == "none":
-                    out(f"  {'av_cap':26s} {'off':7s} {'':20s} {'':{aw}s} {'':20s} {'':22s} {note}")
-                    continue
-                c, d = cfg.av_cap, cfg.dust_cap()
-                out(f"  {'av_cap':26s} {'on':7s} {'A_V cap (mass)':20s} {'':{aw}s} {'':20s} {'':22s} {note}")
-                out(f"      log M* nodes  {', '.join(_fmt(v) for v in c['mass_nodes'])}  (flat outside, linear between)")
-                out(f"      A_V max, mag  {', '.join(_fmt(v) for v in c['av_max'])};  width {_fmt(c['width'])} mag")
-                out(f"      dust2 max     {', '.join(_fmt(v) for v in d['dust2_max'])};  width {_fmt(d['dust2_width'])} (= / {AV_PER_DUST2})")
-                continue
-            p = cfg.params.get(n)
-            if p is None:
-                continue
-            nm = "logsfr_ratios (1-9)" if n == "logsfr_ratios" else n
-            if p.status == "fixed":
-                out(f"  {nm:26s} {'fixed':7s} {'= ' + _fmt(p.value):20s} {'':{aw}s} {'':20s} {'':22s} {note}")
-                continue
-            if p.status == "catalog":
-                out(f"  {nm:26s} {'fixed':7s} {'catalogue':20s} {'column=' + p.column:{aw}s} {'':20s} {'':22s} {note}")
-                continue
-            args = ", ".join(f"{a}={_fmt(v)}" for a, v in p.args)
-            sb = f"[{_fmt(p.bounds[0])}, {_fmt(p.bounds[1])}]"
-            flo, fhi = cfg.final_bounds(n)
-            fb = f"[{_fmt(flo)}, {_fmt(fhi)}]" + (" *" if (flo, fhi) != tuple(p.bounds) else "")
-            out(f"  {nm:26s} {'free':7s} {p.prior:20s} {args:{aw}s} {sb:20s} {fb:22s} {note}")
-    out("\n(* clipped to the emulator's trained range; the SFH ratios are clipped, other priors "
-        "truncated and renormalised)")
-
-
-def _js(d, k):
-    return json.dumps(d[k]) if k in d else "(absent)"
-
-
-def diff(a, b, out=print):
-    """Print only what differs between two configs; returns the number of differences."""
-    n = 0
-    out(f"--- {a.path or '(stored)'}  sha256 {a.sha256[:16]}")
-    out(f"+++ {b.path or '(stored)'}  sha256 {b.sha256[:16]}")
-    for sec in SECTIONS:
-        sa, sb = a.content.get(sec, {}), b.content.get(sec, {})
-        for k in list(sa) + [k for k in sb if k not in sa]:
-            if sa.get(k) != sb.get(k):
-                n += 1
-                out(f"  [{sec}] {k}:\n    - {_js(sa, k)}\n    + {_js(sb, k)}")
-    out(f"{n} difference(s)" if n else "identical content (same hash)")
-    return n
-
-
-#: log M histograms: narrow slices at z 0.5, 3, 8, 12 (where a top-hat must be flat) and wide ones
-Z_SLICES = ((0.45, 0.55), (2.95, 3.05), (7.95, 8.05), (11.95, 12.05),
-            (0.1, 0.5), (1.0, 2.0), (3.0, 4.0), (6.0, 8.0), (9.0, 11.0), (11.0, 15.0))
-
-
-def plot(cfg, png, n=100_000, seed=1, catalog=None, gid=None):
-    """Histograms of n prior draws through the JAX transform (one panel per free parameter),
-    log M in z slices (draws conditioned on z in the slice), and the A_V cap over the draws.
-    The prior does not depend on the photometry; a public UNCOVER galaxy stands in for it."""
-    os.environ.setdefault("JAX_PLATFORMS", "cpu")
-    import jax
-    jax.config.update("jax_enable_x64", True)
-    import jax.numpy as jnp
-    import numpy as np
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from read_photometry import read_photometry
-    from build_model import build
-    from priors_nss import use_tabulated_mass_prior
-    from jax_prior_transform import JaxPriorTransform
-    import priors_nss as DPR
-
-    cat = catalog or os.path.join(HERE, "uncover_test.csv")
-    gid = gid or "58858"
-    phot = read_photometry(cat, [gid])[0]
-    pcfg = cfg.resolve_redshift(cat, gid) if cfg.z_kind == "catalog" else cfg
-    model = use_tabulated_mass_prior(build(phot, priors=pcfg))
-    pt = JaxPriorTransform(model)
-    rng = np.random.default_rng(seed)
-    u = rng.random((n, model.n_dim))
-    th = np.asarray(pt.batch(jnp.asarray(u)))
-    cap = cfg.dust_cap()
-    cm = model.col["logmass"]
-    w = np.ones(n)
-    if cap is not None:
-        w = np.exp(DPR.lnw_np(th[:, model.col["dust2"]], th[:, cm], cap))
-    names = list(model.free)
-    ncol = 6
-    n_par = len(names)
-    r_par, r_z = -(-n_par // ncol), -(-len(Z_SLICES) // ncol)
-    n_rows = r_par + r_z + 1
-    fig, axes = plt.subplots(n_rows, ncol, figsize=(3.0 * ncol, 2.4 * n_rows))
-    axes = axes.ravel()
-    for i, nm in enumerate(names):
-        ax = axes[i]
-        x = th[:, i]
-        logx = nm in ("fagn", "agn_tau", "duste_gamma")
-        xv = np.log10(x) if logx else x
-        lo, hi = (np.log10(model.bounds[nm]) if logx else model.bounds[nm])
-        bins = np.linspace(lo, hi, 61)
-        ax.hist(xv, bins=bins, histtype="stepfilled", color="0.75", density=True)
-        if cap is not None:
-            ax.hist(xv, bins=bins, weights=w, histtype="step", color="C3", density=True)
-        p = cfg.params["logsfr_ratios" if nm in RATIOS else nm]
-        ax.set_title(f"{nm}\n{p.prior}" + (f" {', '.join(f'{a}={_fmt(v)}' for a, v in p.args)}" if p.args else ""),
-                     fontsize=7)
-        ax.set_xlabel(("log10 " if logx else "") + nm, fontsize=7)
-        ax.tick_params(labelsize=6)
-        ax.set_yticks([])
-    for j in range(n_par, r_par * ncol):
-        axes[j].axis("off")
-    base = r_par * ncol
-    mlo, mhi = model.bounds["logmass"]
-    if "zred" in model.col:
-        # log M in z slices: u_z restricted to the slice (exact for any monotonic z prior)
-        cz = model.col["zred"]
-        ug = np.linspace(0.0, 1.0, 200001)
-        zg = np.asarray(jax.jit(jax.vmap(pt.z_ppf))(jnp.asarray(ug)))
-        zlo_b, zhi_b = model.bounds["zred"]
-        for k, (z1, z2) in enumerate(Z_SLICES):
-            ax = axes[base + k]
-            a1, a2 = max(z1, zlo_b), min(z2, zhi_b)
-            if not a1 < a2:
-                ax.axis("off")
-                continue
-            u1, u2 = np.interp([a1, a2], zg, ug)
-            us = rng.random((n // 4, model.n_dim))
-            us[:, cz] = u1 + us[:, cz] * (u2 - u1)
-            ts = np.asarray(pt.batch(jnp.asarray(us)))
-            ax.hist(ts[:, cm], bins=np.linspace(mlo, mhi, 66), histtype="stepfilled", color="C0",
-                    alpha=0.6, density=True)
-            if cfg.mass_kind == "uniform":
-                ax.axhline(1.0 / (mhi - mlo), color="k", lw=0.8, ls="--")
-            ax.set_yscale("log")
-            ax.set_title(f"log M | z in [{z1:g}, {z2:g}]", fontsize=8)
-            ax.set_xlabel("logmass (formed)", fontsize=7)
-            ax.tick_params(labelsize=6)
-        for j in range(base + len(Z_SLICES), base + r_z * ncol):
-            axes[j].axis("off")
-    else:
-        for j in range(base, base + r_z * ncol):
-            axes[j].axis("off")
-    # the A_V cap over prior draws in (log M, dust2), weighted by it
-    ax = axes[base + r_z * ncol]
-    cd = model.col.get("dust2")
-    if cd is not None:
-        ax.hist2d(th[:, cm], th[:, cd], bins=[np.linspace(mlo, mhi, 66), np.linspace(*model.bounds["dust2"], 41)],
-                  weights=w, cmap="Blues", norm=matplotlib.colors.LogNorm(), cmin=1e-3)
-        if cap is not None:
-            mm = np.linspace(mlo, mhi, 500)
-            ax.plot(mm, DPR.ceiling_np(mm, cap), "C3", lw=1.5, label="cap (dust2)")
-            ax.legend(fontsize=6)
-            ax.set_title("A_V cap; draws weighted by it (log colour)", fontsize=8)
-        else:
-            ax.set_title("dust2 vs log M (no A_V cap)", fontsize=8)
-        ax.set_xlabel("logmass", fontsize=7)
-        ax.set_ylabel("dust2", fontsize=7)
-        ax.tick_params(labelsize=6)
-    for j in range(base + r_z * ncol + 1, len(axes)):
-        axes[j].axis("off")
-    fig.suptitle(f"{cfg.label()}  sha256 {cfg.sha256[:16]}: {n} draws through the JAX prior "
-                 "transform (grey); red: weighted by the A_V cap; dashed: flat in log M",
-                 fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
-    fig.savefig(png, dpi=110)
-    plt.close(fig)
-    return png
-
-
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("show", help="print every parameter's prior (and optionally plot / diff)")
-    s.add_argument("file", help="prior file (.toml) or a fit JSON (its stored prior)")
-    s.add_argument("--diff", metavar="OTHER", help="print only what differs from OTHER")
-    s.add_argument("--plot", metavar="PNG", help="histograms of 1e5 prior draws")
-    s.add_argument("--n", type=int, default=100_000, help="draws for --plot")
-    a = p.parse_args(argv)
-    try:
-        cfg = from_any(a.file)
-        if a.diff:
-            diff(cfg, from_any(a.diff))
-        else:
-            show(cfg)
-    except PriorConfigError as e:
-        raise SystemExit(f"REFUSED: {e}")
-    if a.plot:
-        print(f"plot: {plot(cfg, a.plot, n=a.n)}")
-
-
-if __name__ == "__main__":
-    # run through the importable module, so its PriorConfig is the class other modules check
-    import fit_config
-    fit_config.main()

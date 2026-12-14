@@ -273,7 +273,7 @@ def test_ab(n):
 # ------------------------------------------------------------------ c
 def test_c(n_total=100_000):
     print(f"c. prior start with and without the prior-draw cache, {n_total} draws")
-    from run_fits import prior_start
+    from sampler import prior_start
     gals = [("minerva_uds_benchmark.fits", "1212906"), ("minerva_uds_benchmark.fits", "1197855")]
     models = [load(c, g)[1] for c, g in gals]
     k0 = jax.random.split(jax.random.PRNGKey(0))[1]
@@ -333,7 +333,7 @@ def test_c(n_total=100_000):
 # ------------------------------------------------------------------ d
 def test_d(out):
     print("d. prior fingerprint and engine reuse")
-    from run_fits import prior_start
+    from sampler import prior_start
     reg = FE.EngineRegistry(max_engines=8)
     kw = dict(n_live=200, num_delete=20, num_inner_steps=32, prior_batch=20000)
     a = load("minerva_uds_benchmark.fits", "1212906")[1]

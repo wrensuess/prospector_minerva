@@ -1,6 +1,7 @@
-"""Tests of fit_config.py (prior files).
+"""Tests of fit_config.py (prior files) and show_prior.py.
 
- 1. the shipped prior files load; their hashes (production's unchanged); show / diff run;
+ 1. the shipped prior files load; their hashes (production's unchanged); show_prior.py's show and
+    diff run;
  2. the hash ignores comments, whitespace, section and key order and 0 vs 0.0, changes when any
     number changes; stored records round-trip (from_record); a tampered record, or one made
     with other code constants, is refused;
@@ -54,6 +55,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 import fit_config as FC                                               # noqa: E402
+import show_prior                                                     # noqa: E402
 
 PRIORS = os.path.join(HERE, "priors")
 PROD_FILE = os.path.join(PRIORS, "production.toml")
@@ -127,12 +129,12 @@ def main():
     check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes",
           len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0])
     lines = []
-    FC.show(P, out=lines.append)
+    show_prior.show(P, out=lines.append)
     check("show prints every entry, by section", all(any(l.strip().startswith(n) for l in lines)
                                                     for n in FC.SECTION_OF) and
           all(any(l.strip() == f"[{s}]" for l in lines) for s in FC.SECTIONS) and any("dust2 max" in l for l in lines))
     lines = []
-    nd = FC.diff(cfgs["prod_20261113"], P, out=lines.append)
+    nd = show_prior.diff(cfgs["prod_20261113"], P, out=lines.append)
     check("diff prod_20261113 vs production: only av_cap", nd == 1 and any("av_cap" in l for l in lines))
 
     # ---- 2. hash -------------------------------------------------------------------------

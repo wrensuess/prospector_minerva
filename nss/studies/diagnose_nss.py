@@ -133,7 +133,7 @@ def run(loglike, d, n_live, num_delete, k, seed, n_prior_start, zi, termination=
     strategy "async": async_update.nss_algorithm's async strategy, recorded through its
     recorder (no checkpoint fields; see the module doc)."""
     d_u = d if d_u is None else d_u
-    from run_fits import prior_start
+    from sampler import prior_start
 
     if logprior is None:
         def logprior(u):

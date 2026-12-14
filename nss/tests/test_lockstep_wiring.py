@@ -6,7 +6,7 @@ run_fits --strategy), on the toys of test_async_update.py and one real model (no
     toys (live points, log L and log Z after 20 iterations, production batch: 1000 live points,
     100 deleted, 32 inner steps); the async recorder is called once per iteration with the
     packing levels (100, 50, 25) and blackjax.nss's own caps.
- 2. run_nss_core(strategy=...) (run_fits._PlainSampler): a 5-d toy run to termination gives the
+ 2. run_nss_core(strategy=...) (sampler._PlainSampler): a 5-d toy run to termination gives the
     same iterations and the same log Z draws and samples to 1e-12 with both strategies (not bit
     for bit here: the packed batches of 5 and 2 chains round this 5-d likelihood differently
     from the batch of 10, ~1e-16 per point; without packing it is bit for bit).
@@ -46,6 +46,7 @@ CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NS
 import fit_engine as FE                                          # noqa: E402
 import async_update                                              # noqa: E402
 import run_fits                                                   # noqa: E402
+import sampler                                                    # noqa: E402
 from diagnose_nss import toy_loglike                             # noqa: E402
 from test_async_update import D, logprior                            # noqa: E402
 
@@ -122,7 +123,7 @@ def test_core():
     out = {}
     for st in async_update.STRATEGIES:
         with contextlib.redirect_stdout(io.StringIO()):
-            out[st] = run_fits.run_nss_core(ll, 5, 100, 10, 10, 0, log_every=10 ** 9,
+            out[st] = sampler.run_nss_core(ll, 5, 100, 10, 10, 0, log_every=10 ** 9,
                                            strategy=st)
     a, b = out["blackjax"], out["async"]
     same_it = a["iterations"] == b["iterations"] and a["u"].shape == b["u"].shape

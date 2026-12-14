@@ -1,6 +1,6 @@
 # CANDIDATE, not adopted (M5 mass/redshift prior test): the COSMOS2020 (Weaver+23) mass function
 # as the mass prior; uniform z as in production. Only logmass differs from production.
-#   python fit_config.py show priors/cosmos2020.toml --diff priors/production.toml [--plot p.png]
+#   python show_prior.py priors/cosmos2020.toml --diff priors/production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15

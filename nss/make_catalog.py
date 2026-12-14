@@ -76,6 +76,7 @@ import time
 from collections import OrderedDict
 from datetime import date
 from multiprocessing import Pool
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -100,13 +101,6 @@ QUANT_PARAM = {"dust2": "dust2", "dust_index": "dust_index", "dust1_fraction": "
                "log_fagn": "fagn", "log_agn_tau": "agn_tau", "gas_logz": "gas_logz",
                "duste_qpah": "duste_qpah", "duste_umin": "duste_umin", "log_duste_gamma": "duste_gamma"}
 
-
-def layout_of(free):
-    """(quant names, chain columns) for fits with these free parameters (bestfit names)."""
-    quant = [k for k in OLD_QUANT if k not in QUANT_PARAM or QUANT_PARAM[k] in free]
-    extra = [n for n in free if n not in COVERED]
-    chain = [("logzsol" if k == "met" else k) for k in quant] + extra + ["loglike"]
-    return quant + extra, chain
 REST_BASE = ["rest_UVJugi", "rest_UVJugi_colors", "rest_gz", "rest_gz_colors",
              "rest_NUVrJ", "rest_NUVrJ_colors"]
 REST_KEYS = REST_BASE + [k + "_map" for k in REST_BASE]     # generate_spectra.py; parrot names, shapes
@@ -241,6 +235,14 @@ def read_entry(entry):
     return r
 
 
+def layout_of(free):
+    """(quant names, chain columns) for fits with these free parameters (bestfit names)."""
+    quant = [k for k in OLD_QUANT if k not in QUANT_PARAM or QUANT_PARAM[k] in free]
+    extra = [n for n in free if n not in COVERED]
+    chain = [("logzsol" if k == "met" else k) for k in quant] + extra + ["loglike"]
+    return quant + extra, chain
+
+
 def _pick(g, spec):
     if isinstance(spec, tuple):
         return g[spec[0]][spec[1]]
@@ -313,7 +315,10 @@ def layout_key(r):
             tuple(np.round(np.asarray(r["percents"], float), 6)))
 
 
-def main():
+
+
+# ---------------------------------------------------------------------------- finding the fits
+def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--indir", required=True, help="searched recursively for --pattern")
     p.add_argument("--pattern", default="*_post.h5")
@@ -325,14 +330,21 @@ def main():
     p.add_argument("--prior", default="nss", help="tag in the collected file names")
     p.add_argument("--sps-version", default="spsv2.0")
     p.add_argument("--workers", type=int, default=1)
-    args = p.parse_args()
-    t0 = time.time()
-    os.makedirs(args.out, exist_ok=True)
+    return p.parse_args()
 
-    posts = glob.glob(os.path.join(args.indir, "**", args.pattern), recursive=True)
-    jpat = args.json_pattern or (args.pattern[:-len("_post.h5")] + ".json"
-                                 if args.pattern.endswith("_post.h5") else None)
-    jsons = glob.glob(os.path.join(args.indir, "**", jpat), recursive=True) if jpat else []
+
+def json_pattern(pattern, json_pattern):
+    """The summary jsons' file pattern: --json-pattern, else --pattern with _post.h5 -> .json."""
+    return json_pattern or (pattern[:-len("_post.h5")] + ".json"
+                            if pattern.endswith("_post.h5") else None)
+
+
+def discover_fits(indir, pattern, jpat):
+    """{stem: [_post.h5 source or None, json source or None]} for every fit under indir, as
+    files or in shards (a fit in both counts from its shard), and the numbers of _post.h5 and
+    json files found."""
+    posts = glob.glob(os.path.join(indir, "**", pattern), recursive=True)
+    jsons = glob.glob(os.path.join(indir, "**", jpat), recursive=True) if jpat else []
     # one fit = one stem (<id>_<tag>) with its _post.h5 and/or its json
     fits_by_stem = {}
     for f in posts:
@@ -342,22 +354,25 @@ def main():
             fits_by_stem.setdefault(f[:-len(".json")], [None, None])[1] = f
     n_files = len(fits_by_stem)
     n_sh = 0
-    for key, (post, js) in shard_sources(args.indir).items():   # a fit in a shard: from there
+    for key, (post, js) in shard_sources(indir).items():
         b = os.path.basename(key)
-        post = post if post and fnmatch.fnmatch(b + "_post.h5", args.pattern) else None
+        post = post if post and fnmatch.fnmatch(b + "_post.h5", pattern) else None
         js = js if js and jpat and fnmatch.fnmatch(b + ".json", jpat) else None
         if post or js:
             fits_by_stem[key] = [post, js]
             n_sh += 1
     if not fits_by_stem:
-        raise SystemExit(f"no {args.pattern} or {jpat} under {args.indir} (as files or in shards)")
+        raise SystemExit(f"no {pattern} or {jpat} under {indir} (as files or in shards)")
     print(f"{n_sh} fits in shards, {n_files} as files (a fit in both counted from its shard)", flush=True)
+    return fits_by_stem, len(posts), len(jsons)
 
+
+def newest_fit_per_id(fits_by_stem):
+    """One fit per id, the most recently written (a rerun replaces an older fit): the entries
+    (id, _post.h5 source, json source) sorted by id, their ids, and the skipped duplicates."""
     def newest(pj):
         return max(src_mtime(x) for x in pj if x is not None)
 
-    # one fit per id: the most recently written (a rerun replaces an older fit); the rest
-    # are listed in duplicate_ids.txt
     entries = sorted(((file_id(next(x for x in pj if x)), pj[0], pj[1])
                       for pj in fits_by_stem.values()),
                      key=lambda e: (e[0], -newest(e[1:]), str(e[1:])))
@@ -365,31 +380,18 @@ def main():
     first = np.r_[True, ids_all[1:] != ids_all[:-1]]
     dups = [src_name(e[1] or e[2]) for e, keep in zip(entries, first) if not keep]
     entries = [e for e, keep in zip(entries, first) if keep]
-    ids = ids_all[first]
-    n = len(entries)
-    print(f"{n} galaxies ({len(dups)} duplicate fits skipped; {len(posts)} _post.h5, "
-          f"{len(jsons)} json files) under {args.indir}", flush=True)
-    if dups:
-        with open(os.path.join(args.out, "duplicate_ids.txt"), "w") as fh:
-            fh.write("\n".join(dups) + "\n")
+    return entries, ids_all[first], dups
 
-    # reference layout (band set, draw count): the most common among the first 50 readable
-    # ok fits, so one odd file at the start cannot reject the rest
-    sample = [r for r in (read_entry(e) for e in [e for e in entries if e[1]][:50])
-              if "error" not in r and not r.get("no_data")]
-    if not sample:
-        raise SystemExit("none of the first 50 _post.h5 files is a readable status-ok fit")
-    keys = [layout_key(r) for r in sample]
-    best = max(set(keys), key=keys.count)
-    ref = sample[keys.index(best)]
-    K, ncol = ref["chains"].shape
-    nb, npc = ref["modmag_perc"].shape
-    ref_key = layout_key(ref)
-    QUANT = list(ref["quant"])                     # quant datasets of this run, by name
-    CHAIN_COLS = list(ref["chain_cols"])
-    FIXED = next((r["fixed"] for r in sample if r["fixed"] is not None), None)
-    # spectra (generate_spectra.py) may be missing from some files: shapes from the first file that
-    # has them, found cheaply from the file attribute
+
+def write_list(path, lines):
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------------------------------- the common layout
+def spectra_reference(sample, entries):
+    """A fit with spectra (generate_spectra.py), for the spectra datasets' shapes: from the
+    sample, else the first later file that has them (found cheaply from the file); None if none."""
     spec_ref = next((r for r in sample if r["has_spectra"]), None)
     if spec_ref is None:
         for f in [e[1] for e in entries if e[1]][50:]:
@@ -400,71 +402,121 @@ def main():
                         break
             except (OSError, SH.ShardError, SH.ShardIOError):
                 continue
-    has_rest = [k for k in REST_KEYS if spec_ref is not None and k in spec_ref["rest"]]
+    return spec_ref
 
-    fq = h5py.File(os.path.join(args.out, f"quant_{args.prior}.h5"), "w")
-    fs = h5py.File(os.path.join(args.out, f"sfh_{args.prior}.h5"), "w")
-    fc = h5py.File(os.path.join(args.out, f"chains_{args.prior}.h5"), "w")
-    fp = h5py.File(os.path.join(args.out, f"spec_{args.prior}.h5"), "w")
-    kw = dict(compression="gzip", shuffle=True)
-    for h in (fq, fs, fc, fp):
-        h.create_dataset("objid", data=ids.astype(np.int64))
-        h.create_dataset("ok", shape=(n,), dtype=np.int8)
-        h.attrs["percents"] = ref["percents"]
-        h.attrs["source_dir"] = os.path.abspath(args.indir)
-        h.attrs["created"] = str(date.today())
-        h.attrs["fixed_parameters"] = json.dumps(FIXED)       # from the fits' stored prior (null: none stored)
-    dq = {k: fq.create_dataset(k, shape=(n, npc), dtype=np.float32, fillvalue=np.nan,
-                               chunks=(min(n, 4096), npc), **kw)
-          for k in QUANT}
-    for k in has_rest:
-        dq[k] = fq.create_dataset(k, shape=(n,) + spec_ref["rest"][k].shape, dtype=np.float32,
-                                  fillvalue=np.nan, **kw)
-    sc = {k: fq.create_dataset(k, shape=(n,), dtype=np.float32, fillvalue=np.nan, **kw)
-          for k in ("zred_ml", "logZ", "logZ_err", "ess")}
-    ds_status = fq.create_dataset("fit_status", shape=(n,), dtype=np.int8)
-    ds_status.attrs["fit_status_codes"] = json.dumps({i: k for i, k in enumerate(FIT_STATUS)})
-    ds_timed = fq.create_dataset("timed_out", shape=(n,), dtype=np.int8)
-    fs.create_dataset("percentiles", data=ref["percents"] / 100.0)
-    ds_age = fs.create_dataset("agebins_max", shape=(n,), dtype=np.float32, fillvalue=np.nan)
-    ds_sfh = fs.create_dataset("sfh", shape=(n,) + ref["sfh"].shape, dtype=np.float32,
-                               fillvalue=np.nan, chunks=(min(n, 64),) + ref["sfh"].shape, **kw)
-    sfh_more = {k: fs.create_dataset(k, shape=(n,) + ref[k].shape, dtype=np.float32,
-                                     fillvalue=np.nan, chunks=(min(n, 64),) + ref[k].shape, **kw)
-                for k in ("mformed_cum", "mformed_cum_frac")}
-    fc.create_dataset("theta_labels", data=np.array(CHAIN_COLS, dtype="S"))
-    ds_ch = fc.create_dataset("chains", shape=(n, K, ncol), dtype=np.float32, fillvalue=np.nan,
-                              chunks=(min(n, 16), K, ncol), **kw)
-    fp.create_dataset("bands", data=np.array(ref["bands"], dtype="S"))
-    sp = {"chi2": fp.create_dataset("chi2", shape=(n,), dtype=np.float32, fillvalue=np.nan),
-          "nbands": fp.create_dataset("nbands", shape=(n,), dtype=np.int32),
-          "zred": fp.create_dataset("zred", shape=(n,), dtype=np.float32, fillvalue=np.nan)}
-    for k in ("obsmag", "obsmag_unc", "modmag_map"):
-        sp[k] = fp.create_dataset(k, shape=(n, nb), dtype=np.float32, fillvalue=np.nan,
-                                  chunks=(min(n, 4096), nb), **kw)
-    if spec_ref is not None:          # best-fit spectrum, as the dynesty spec file's modspec_map
-        fp.create_dataset("wavspec", data=spec_ref["wave_rest"])
-        fp["wavspec"].attrs["units"] = "rest-frame A; modspec_map is observed f_nu (maggies) per rest pixel"
-        npix = spec_ref["wave_rest"].size
-        sp["modspec_map"] = fp.create_dataset("modspec_map", shape=(n, npix), dtype=np.float32,
-                                              fillvalue=np.nan, chunks=(min(n, 64), npix), **kw)
-    sp["modmag_perc"] = fp.create_dataset("modmag_perc", shape=(n, nb, npc), dtype=np.float32,
-                                          fillvalue=np.nan, chunks=(min(n, 1024), nb, npc), **kw)
 
-    ok = np.zeros(n, np.int8)
-    status = np.zeros(n, np.int8)
-    timed = np.zeros(n, np.int8)
-    provs = []
-    failed, no_spec = [], []
-    buf = []
+def choose_reference(entries):
+    """The layout every collected fit must share (bands, draw count, columns, percentiles): the
+    most common among the first 50 readable ok fits, so one odd file at the start cannot reject
+    the rest. Returns its fit (row), layout_key, shapes, quant and chain columns, the fixed
+    parameters, the spectra reference and the rest-frame datasets present."""
+    sample = [r for r in (read_entry(e) for e in [e for e in entries if e[1]][:50])
+              if "error" not in r and not r.get("no_data")]
+    if not sample:
+        raise SystemExit("none of the first 50 _post.h5 files is a readable status-ok fit")
+    keys = [layout_key(r) for r in sample]
+    best = max(set(keys), key=keys.count)
+    row = sample[keys.index(best)]
+    K, ncol = row["chains"].shape
+    nb, npc = row["modmag_perc"].shape
+    spec = spectra_reference(sample, entries)
+    return SimpleNamespace(
+        row=row, key=layout_key(row), K=K, ncol=ncol, nb=nb, npc=npc,
+        quant=list(row["quant"]),                  # quant datasets of this run, by name
+        chain_cols=list(row["chain_cols"]),
+        fixed=next((r["fixed"] for r in sample if r["fixed"] is not None), None),
+        spec=spec,
+        has_rest=[k for k in REST_KEYS if spec is not None and k in spec["rest"]])
 
-    def flush(rows):
+
+# ---------------------------------------------------------------------------- the HDF5 files
+class CollectedFiles:
+    """The four collected HDF5 files (quant_, sfh_, chains_, spec_<prior>.h5), their datasets
+    created full size and NaN-filled, written a block of rows at a time."""
+
+    def __init__(self, out, prior, indir, ids, ref):
+        n = len(ids)
+        self.n, self.K, self.ncol = n, ref.K, ref.ncol
+        self.fq = h5py.File(os.path.join(out, f"quant_{prior}.h5"), "w")
+        self.fs = h5py.File(os.path.join(out, f"sfh_{prior}.h5"), "w")
+        self.fc = h5py.File(os.path.join(out, f"chains_{prior}.h5"), "w")
+        self.fp = h5py.File(os.path.join(out, f"spec_{prior}.h5"), "w")
+        self.files = (self.fq, self.fs, self.fc, self.fp)
+        kw = dict(compression="gzip", shuffle=True)
+        self._create_common(ids, ref, indir)
+        self._create_quant(ref, kw)
+        self._create_sfh(ref, kw)
+        self._create_chains(ref, kw)
+        self._create_spec(ref, kw)
+
+    def _create_common(self, ids, ref, indir):
+        for h in self.files:
+            h.create_dataset("objid", data=ids.astype(np.int64))
+            h.create_dataset("ok", shape=(self.n,), dtype=np.int8)
+            h.attrs["percents"] = ref.row["percents"]
+            h.attrs["source_dir"] = os.path.abspath(indir)
+            h.attrs["created"] = str(date.today())
+            h.attrs["fixed_parameters"] = json.dumps(ref.fixed)   # from the fits' stored prior (null: none stored)
+
+    def _create_quant(self, ref, kw):
+        n, npc, fq = self.n, ref.npc, self.fq
+        self.dq = {k: fq.create_dataset(k, shape=(n, npc), dtype=np.float32, fillvalue=np.nan,
+                                        chunks=(min(n, 4096), npc), **kw)
+                   for k in ref.quant}
+        for k in ref.has_rest:
+            self.dq[k] = fq.create_dataset(k, shape=(n,) + ref.spec["rest"][k].shape, dtype=np.float32,
+                                           fillvalue=np.nan, **kw)
+        self.sc = {k: fq.create_dataset(k, shape=(n,), dtype=np.float32, fillvalue=np.nan, **kw)
+                   for k in ("zred_ml", "logZ", "logZ_err", "ess")}
+        self.ds_status = fq.create_dataset("fit_status", shape=(n,), dtype=np.int8)
+        self.ds_status.attrs["fit_status_codes"] = json.dumps({i: k for i, k in enumerate(FIT_STATUS)})
+        self.ds_timed = fq.create_dataset("timed_out", shape=(n,), dtype=np.int8)
+
+    def _create_sfh(self, ref, kw):
+        n, fs, r = self.n, self.fs, ref.row
+        fs.create_dataset("percentiles", data=r["percents"] / 100.0)
+        self.ds_age = fs.create_dataset("agebins_max", shape=(n,), dtype=np.float32, fillvalue=np.nan)
+        self.ds_sfh = fs.create_dataset("sfh", shape=(n,) + r["sfh"].shape, dtype=np.float32,
+                                        fillvalue=np.nan, chunks=(min(n, 64),) + r["sfh"].shape, **kw)
+        self.sfh_more = {k: fs.create_dataset(k, shape=(n,) + r[k].shape, dtype=np.float32,
+                                              fillvalue=np.nan, chunks=(min(n, 64),) + r[k].shape, **kw)
+                         for k in ("mformed_cum", "mformed_cum_frac")}
+
+    def _create_chains(self, ref, kw):
+        n, K, ncol = self.n, self.K, self.ncol
+        self.fc.create_dataset("theta_labels", data=np.array(ref.chain_cols, dtype="S"))
+        self.ds_ch = self.fc.create_dataset("chains", shape=(n, K, ncol), dtype=np.float32,
+                                            fillvalue=np.nan, chunks=(min(n, 16), K, ncol), **kw)
+
+    def _create_spec(self, ref, kw):
+        n, nb, npc, fp = self.n, ref.nb, ref.npc, self.fp
+        fp.create_dataset("bands", data=np.array(ref.row["bands"], dtype="S"))
+        sp = {"chi2": fp.create_dataset("chi2", shape=(n,), dtype=np.float32, fillvalue=np.nan),
+              "nbands": fp.create_dataset("nbands", shape=(n,), dtype=np.int32),
+              "zred": fp.create_dataset("zred", shape=(n,), dtype=np.float32, fillvalue=np.nan)}
+        for k in ("obsmag", "obsmag_unc", "modmag_map"):
+            sp[k] = fp.create_dataset(k, shape=(n, nb), dtype=np.float32, fillvalue=np.nan,
+                                      chunks=(min(n, 4096), nb), **kw)
+        if ref.spec is not None:          # best-fit spectrum, as the dynesty spec file's modspec_map
+            fp.create_dataset("wavspec", data=ref.spec["wave_rest"])
+            fp["wavspec"].attrs["units"] = "rest-frame A; modspec_map is observed f_nu (maggies) per rest pixel"
+            npix = ref.spec["wave_rest"].size
+            sp["modspec_map"] = fp.create_dataset("modspec_map", shape=(n, npix), dtype=np.float32,
+                                                  fillvalue=np.nan, chunks=(min(n, 64), npix), **kw)
+        sp["modmag_perc"] = fp.create_dataset("modmag_perc", shape=(n, nb, npc), dtype=np.float32,
+                                              fillvalue=np.nan, chunks=(min(n, 1024), nb, npc), **kw)
+        self.sp = sp
+
+    def write_block(self, rows):
+        """Write consecutive rows [(index, read_entry dict)]; rows without data stay NaN."""
+        K, ncol = self.K, self.ncol
+        dq, sc, sfh_more, sp = self.dq, self.sc, self.sfh_more, self.sp
         a, b = rows[0][0], rows[-1][0] + 1
         sl = slice(a, b)
         blk = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in dq.items()}
         sca = {k: np.full(b - a, np.nan, np.float32) for k in sc}
         age = np.full(b - a, np.nan, np.float32)
-        sfh = np.full((b - a,) + ds_sfh.shape[1:], np.nan, np.float32)
+        sfh = np.full((b - a,) + self.ds_sfh.shape[1:], np.nan, np.float32)
         more = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in sfh_more.items()}
         ch = np.full((b - a, K, ncol), np.nan, np.float32)
         spb = {k: np.full((b - a,) + ds.shape[1:], np.nan if k != "nbands" else 0,
@@ -494,24 +546,57 @@ def main():
             ds[sl] = blk[k]
         for k, ds in sc.items():
             ds[sl] = sca[k]
-        ds_age[sl], ds_sfh[sl], ds_ch[sl] = age, sfh, ch
+        self.ds_age[sl], self.ds_sfh[sl], self.ds_ch[sl] = age, sfh, ch
         for k, ds in sfh_more.items():
             ds[sl] = more[k]
         for k, ds in sp.items():
             ds[sl] = spb[k]
 
+    def write_status(self, tally, prov_counts):
+        """Every fit's status and timed_out, the ok flags and the run's provenance counts."""
+        self.ds_status[:] = tally.status
+        self.ds_timed[:] = tally.timed
+        for h in self.files:
+            h["ok"][:] = tally.ok
+            h.attrs["provenance"] = json.dumps(prov_counts)
+
+    def close(self):
+        for h in self.files:
+            h.close()
+
+
+# ---------------------------------------------------------------------------- reading every fit
+def check_layout(r, ref, fixed):
+    """r, or a post_unusable row if its bands, draw count, columns, percentiles or fixed values
+    differ from the common layout."""
+    if layout_key(r) != ref.key or (r["fixed"] is not None and r["fixed"] != fixed):
+        r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"],
+                 prov=r["prov"], error="bands, draw count, free parameters or fixed values "
+                 f"differ from the common layout ({len(r['bands'])} bands, {r['chains'].shape}, "
+                 f"fixed {r['fixed']} vs {ref.nb}, {(ref.K, ref.ncol)}, fixed {fixed})")
+    return r
+
+
+def read_and_write(files, entries, ref, workers, t0):
+    """Read every fit (in `workers` processes) and write it, a block of rows at a time. Returns
+    the tally: per-row ok, status code and timed_out; provenance; failed files; fits without
+    spectra; and the fixed parameters (from the first fit that stores them)."""
+    n = len(entries)
+    fixed = ref.fixed
+    ok = np.zeros(n, np.int8)
+    status = np.zeros(n, np.int8)
+    timed = np.zeros(n, np.int8)
+    provs = []
+    failed, no_spec = [], []
+    buf = []
     done = 0
-    pool = Pool(args.workers) if args.workers > 1 else None
+    pool = Pool(workers) if workers > 1 else None
     it = pool.imap(read_entry, entries, chunksize=32) if pool else map(read_entry, entries)
     for i, r in enumerate(it):
         if "error" not in r and not r.get("no_data"):
-            if FIXED is None and r["fixed"] is not None:
-                FIXED = r["fixed"]                    # (only reached when no sampled fit had one)
-            if layout_key(r) != ref_key or (r["fixed"] is not None and r["fixed"] != FIXED):
-                r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"],
-                         prov=r["prov"], error="bands, draw count, free parameters or fixed values "
-                         f"differ from the common layout ({len(r['bands'])} bands, {r['chains'].shape}, "
-                         f"fixed {r['fixed']} vs {nb}, {(K, ncol)}, fixed {FIXED})")
+            if fixed is None and r["fixed"] is not None:
+                fixed = r["fixed"]                    # (only reached when no sampled fit had one)
+            r = check_layout(r, ref, fixed)
         status[i] = FIT_STATUS.index(r["status"])
         timed[i] = int(r["timed_out"])
         provs.append(r["prov"])
@@ -523,19 +608,23 @@ def main():
                 no_spec.append(r["path"])
         buf.append((i, r))
         if len(buf) == BLOCK:
-            flush(buf)
+            files.write_block(buf)
             buf = []
             done += BLOCK
             if done % (BLOCK * 40) == 0:
                 print(f"  {done}/{n} ({done / (time.time() - t0):.0f} files/s)", flush=True)
     if buf:
-        flush(buf)
+        files.write_block(buf)
     if pool:
         pool.close()
         pool.join()
-    ds_status[:] = status
-    ds_timed[:] = timed
-    # provenance over the run: distinct values with counts; warn if the code or emulator differ
+    return SimpleNamespace(ok=ok, status=status, timed=timed, provs=provs, failed=failed,
+                           no_spec=no_spec, fixed=fixed)
+
+
+def provenance_counts(provs):
+    """Provenance over the run: the distinct values of each PROV_KEYS entry with counts, most
+    common first; a WARNING if the fits disagree on the code, emulator or prior file."""
     prov_counts = OrderedDict()
     for k in PROV_KEYS:
         c = {}
@@ -546,49 +635,27 @@ def main():
     for k in ("nss_commit", "emulator_md5", "prior_sha256"):
         if len(prov_counts[k]) > 1:
             print(f"WARNING: the fits disagree on {k}: {prov_counts[k]}", flush=True)
-    for h in (fq, fs, fc, fp):
-        h["ok"][:] = ok
-        h.attrs["provenance"] = json.dumps(prov_counts)
-    zml = fq["zred_ml"][:]
-    lz, lze = fq["logZ"][:], fq["logZ_err"][:]
-    quant = {k: fq[k][:] for k in QUANT}
-    rest = {k: fq[k][:] for k in has_rest}
-    chi2, nbands = fp["chi2"][:], fp["nbands"][:]
+    return prov_counts
 
-    # ------------------------------------------------------------------ FITS catalogue
-    import warnings
+
+# ---------------------------------------------------------------------------- the FITS catalogue
+def read_catalogue(path):
+    """The photometric catalogue's id, ra and dec (as a Table) and its z_spec (NaN if none)."""
     from astropy.io import fits
-    from astropy.table import Table, MaskedColumn
-    from astropy import units as u
-    # 'log Msol' / 'log Zsol' are not FITS units; astropy warns once per column (the dynesty
-    # pipeline's save_final_catalog.py silenced all warnings for the same reason)
-    warnings.filterwarnings("ignore", category=u.UnitsWarning)
-    with fits.open(args.catalog, memmap=True) as hd:
+    from astropy.table import Table
+    with fits.open(path, memmap=True) as hd:
         cd = hd[1].data
         cat = Table({"id": np.asarray(cd["id"]).astype(np.int64),
                      "ra": np.asarray(cd["ra"], float), "dec": np.asarray(cd["dec"], float)})
         zspec_cat = np.asarray(cd["z_spec"], float) if "z_spec" in cd.names else np.full(len(cat), np.nan)
-    row_of = {int(v): i for i, v in enumerate(cat["id"])}
-    rows = np.array([row_of.get(int(v), -1) for v in ids])
-    missing = ids[rows < 0]
-    if missing.size:
-        print(f"WARNING: {missing.size} fitted ids are not in {args.catalog}: {missing[:10]}")
-    good = (rows >= 0) & (ok == 1)
-    src, dst = np.flatnonzero(good), rows[good]
-    zsp = np.where(np.isfinite(zspec_cat) & (zspec_cat > 0), zspec_cat, -99.0)
-    zred_spec = np.where(rows >= 0, zsp[np.maximum(rows, 0)], -99.0)   # per galaxy, -99 = none
-    fq.create_dataset("zred_spec", data=zred_spec.astype(np.float32))
+    return cat, zspec_cat
 
-    def col(name, data, unit=None):
-        arr = np.full(len(cat), np.nan)
-        arr[dst] = data[src]
-        m = np.ones(len(cat), bool)
-        m[dst] = False
-        cat.add_column(MaskedColumn(data=arr, name=name, mask=m, unit=unit))
 
-    col("z_spec", zred_spec)                                   # as save_final_catalog: -99 = none
-    col("z_ml", zml)
-    i16, i50, i84 = percentile_columns(ref["percents"])
+def fits_column_names(quant):
+    """(quant name, FITS column name, unit) of every free parameter's _16/_50/_84 columns: the
+    dynesty names where they exist (dropped if the run fixes the parameter), then each other
+    free parameter under its quant name."""
+    from astropy import units as u
     names = [("zred", "z", None), ("total_mass", "mtot", "log Msol"),
              ("stellar_mass", "mstar", "log Msol"), ("met", "met", "log Zsol"),
              ("mwa", "mwa", u.Gyr), ("dust2", "dust2", None), ("dust_index", "dust_index", None),
@@ -596,15 +663,26 @@ def main():
              ("sfr10", "sfr10", u.solMass / u.yr), ("sfr30", "sfr30", u.solMass / u.yr),
              ("sfr100", "sfr100", u.solMass / u.yr), ("ssfr10", "ssfr10", 1 / u.yr),
              ("ssfr30", "ssfr30", 1 / u.yr), ("ssfr100", "ssfr100", 1 / u.yr)]
-    # every free parameter has columns: the dynesty names where they exist (dropped if the run
-    # fixes the parameter), then each other free parameter under its quant name
     names = [nm for nm in names if nm[0] in quant]
-    names += [(k, k, None) for k in QUANT if k not in OLD_QUANT]
+    names += [(k, k, None) for k in quant if k not in OLD_QUANT]
     names += [(LOG_OF[p_], LOG_OF[p_], None) for p_ in ("agn_tau", "duste_gamma")
               if LOG_OF[p_] in quant and LOG_OF[p_] not in [nm[0] for nm in names]]
     names += [(k, k, None) for k in ("gas_logz", "duste_qpah", "duste_umin")
               if k in quant and k not in [nm[0] for nm in names]]
-    for key, short, unit in names:
+    return names
+
+
+def add_fit_columns(cat, col, files, ref, zred_spec):
+    """The fitted columns: z_spec, z_ml, the free parameters' and rest-frame colours'
+    percentiles, chi2, nbands, logZ, logZ_err and ess."""
+    from astropy import units as u
+    fq, fp = files.fq, files.fp
+    quant = {k: fq[k][:] for k in ref.quant}
+    rest = {k: fq[k][:] for k in ref.has_rest}
+    col("z_spec", zred_spec)                                   # as save_final_catalog: -99 = none
+    col("z_ml", fq["zred_ml"][:])
+    i16, i50, i84 = percentile_columns(ref.row["percents"])
+    for key, short, unit in fits_column_names(quant):
         for suf, ii in (("16", i16), ("50", i50), ("84", i84)):
             col(f"{short}_{suf}", quant[key][:, ii], unit)
     if "rest_UVJugi" in rest:
@@ -615,57 +693,122 @@ def main():
         for t, nm in enumerate(["UV", "VJ", "gi", "ug"]):
             for suf, ii in (("16", i16), ("50", i50), ("84", i84)):
                 col(f"{nm}_{suf}", rest["rest_UVJugi_colors"][:, t, ii], u.ABmag)
-    col("chi2", chi2.astype(float))
-    col("nbands", nbands.astype(float))
-    col("logZ", lz.astype(float))
-    col("logZ_err", lze.astype(float))
+    col("chi2", fp["chi2"][:].astype(float))
+    col("nbands", fp["nbands"][:].astype(float))
+    col("logZ", fq["logZ"][:].astype(float))
+    col("logZ_err", fq["logZ_err"][:].astype(float))
     col("ess", fq["ess"][:].astype(float))
-    # status and timed_out for every fit found, also the masked ones; "" = no fit found
+
+
+def add_status_columns(cat, rows, tally):
+    """fit_status and timed_out for every fit found, also the masked ones; "" = no fit found."""
+    from astropy.table import MaskedColumn
     have = rows >= 0
     st = np.full(len(cat), "", dtype="U13")
-    st[rows[have]] = np.array(FIT_STATUS)[status[have]]
+    st[rows[have]] = np.array(FIT_STATUS)[tally.status[have]]
     cat.add_column(st, name="fit_status")
     to = np.zeros(len(cat), np.int16)
-    to[rows[have]] = timed[have]
+    to[rows[have]] = tally.timed[have]
     m = np.ones(len(cat), bool)
     m[rows[have]] = False
     cat.add_column(MaskedColumn(data=to, name="timed_out", mask=m))
-    n_status = {k: int((status == i).sum()) for i, k in enumerate(FIT_STATUS) if (status == i).any()}
+
+
+def fits_header(tally, prov_counts, n_status):
+    """The catalogue's header: provenance (one value, or MIXED and a COMMENT card per value),
+    the number with spectra, the fixed parameters and the status counts."""
     meta = OrderedDict()
     meta["AUTHOR"] = "Suess research group"
     meta["CREATED"] = str(date.today())
     meta["SPSCODE"] = "NSS + E-FSPS w256 emulator"
     comments = []
-    for k, key in PROV_KEYS.items():                       # one value, or MIXED + a comment
+    for k, key in PROV_KEYS.items():
         vals = list(prov_counts[k])
         meta[key] = vals[0][:68] if len(vals) == 1 else f"MIXED ({len(vals)} values)"
         if len(vals) > 1:
             comments += [f"{k}: {v} ({c} fits)"[:72] for v, c in prov_counts[k].items()]
-    meta["N_SPEC"] = int(ok.sum()) - len(no_spec)          # galaxies with spectra / rest colours
-    if FIXED is not None:                                  # fixed parameters: COMMENT cards
-        meta["NFIXED"] = len(FIXED)
-        comments += [f"fixed parameter {k} = {v:g}" for k, v in sorted(FIXED.items())]
+    meta["N_SPEC"] = int(tally.ok.sum()) - len(tally.no_spec)   # galaxies with spectra / rest colours
+    if tally.fixed is not None:
+        meta["NFIXED"] = len(tally.fixed)
+        comments += [f"fixed parameter {k} = {v:g}" for k, v in sorted(tally.fixed.items())]
     comments.append("fit_status counts: " + ", ".join(f"{k} {v}" for k, v in n_status.items()))
     meta["comments"] = comments                          # FITS COMMENT cards
-    cat.meta = meta
+    return meta
+
+
+def write_fits_catalogue(args, files, ids, ref, tally, prov_counts, n_status):
+    """Every catalogue row with the fitted columns (masked where there is no usable fit) and
+    the status columns; also stores zred_spec in quant_<prior>.h5. Returns the FITS path, the
+    fitted ids not in the catalogue, the rows filled and the catalogue length."""
+    import warnings
+    from astropy.table import MaskedColumn
+    from astropy import units as u
+    # 'log Msol' / 'log Zsol' are not FITS units; astropy warns once per column (the dynesty
+    # pipeline's save_final_catalog.py silenced all warnings for the same reason)
+    warnings.filterwarnings("ignore", category=u.UnitsWarning)
+    cat, zspec_cat = read_catalogue(args.catalog)
+    row_of = {int(v): i for i, v in enumerate(cat["id"])}
+    rows = np.array([row_of.get(int(v), -1) for v in ids])
+    missing = ids[rows < 0]
+    if missing.size:
+        print(f"WARNING: {missing.size} fitted ids are not in {args.catalog}: {missing[:10]}")
+    good = (rows >= 0) & (tally.ok == 1)
+    src, dst = np.flatnonzero(good), rows[good]
+    zsp = np.where(np.isfinite(zspec_cat) & (zspec_cat > 0), zspec_cat, -99.0)
+    zred_spec = np.where(rows >= 0, zsp[np.maximum(rows, 0)], -99.0)   # per galaxy, -99 = none
+    files.fq.create_dataset("zred_spec", data=zred_spec.astype(np.float32))
+
+    def col(name, data, unit=None):
+        arr = np.full(len(cat), np.nan)
+        arr[dst] = data[src]
+        m = np.ones(len(cat), bool)
+        m[dst] = False
+        cat.add_column(MaskedColumn(data=arr, name=name, mask=m, unit=unit))
+
+    add_fit_columns(cat, col, files, ref, zred_spec)
+    add_status_columns(cat, rows, tally)
+    cat.meta = fits_header(tally, prov_counts, n_status)
     os.makedirs(os.path.join(args.out, "sps_catalog"), exist_ok=True)
     base = os.path.basename(args.catalog)
     base = base[:-5] if base.endswith(".fits") else base
     fcat = os.path.join(args.out, "sps_catalog", f"{base}_SPScatalog_{args.sps_version}.fits")
     cat.write(fcat, format="fits", overwrite=True)
-    for h in (fq, fs, fc, fp):
-        h.close()
-    if failed:
-        with open(os.path.join(args.out, "failed_files.txt"), "w") as fh:
-            fh.write("\n".join(failed) + "\n")
-    if no_spec:                        # catch up with: generate_spectra.py --list missing_spectra.txt
-        with open(os.path.join(args.out, "missing_spectra.txt"), "w") as fh:
-            fh.write("\n".join(no_spec) + "\n")
+    return fcat, missing, int(good.sum()), len(cat)
+
+
+def main():
+    args = parse_args()
+    t0 = time.time()
+    os.makedirs(args.out, exist_ok=True)
+    jpat = json_pattern(args.pattern, args.json_pattern)
+    fits_by_stem, n_posts, n_jsons = discover_fits(args.indir, args.pattern, jpat)
+    entries, ids, dups = newest_fit_per_id(fits_by_stem)
+    n = len(entries)
+    print(f"{n} galaxies ({len(dups)} duplicate fits skipped; {n_posts} _post.h5, "
+          f"{n_jsons} json files) under {args.indir}", flush=True)
+    if dups:
+        write_list(os.path.join(args.out, "duplicate_ids.txt"), dups)
+
+    ref = choose_reference(entries)
+    files = CollectedFiles(args.out, args.prior, args.indir, ids, ref)
+    tally = read_and_write(files, entries, ref, args.workers, t0)
+    prov_counts = provenance_counts(tally.provs)
+    files.write_status(tally, prov_counts)
+    n_status = {k: int((tally.status == i).sum()) for i, k in enumerate(FIT_STATUS)
+                if (tally.status == i).any()}
+    fcat, missing, n_good, n_cat = write_fits_catalogue(args, files, ids, ref, tally, prov_counts,
+                                                        n_status)
+    files.close()
+
+    if tally.failed:
+        write_list(os.path.join(args.out, "failed_files.txt"), tally.failed)
+    if tally.no_spec:                  # catch up with: generate_spectra.py --list missing_spectra.txt
+        write_list(os.path.join(args.out, "missing_spectra.txt"), tally.no_spec)
     print(f"fit status: {n_status}", flush=True)
-    print(f"done in {time.time() - t0:.1f} s: {int(ok.sum())}/{n} galaxies; {len(failed)} failed "
-          f"files; {len(dups)} duplicates; {len(no_spec)} without spectra (missing_spectra.txt); "
-          f"{missing.size} ids not in the catalogue; "
-          f"{int(good.sum())} rows filled of {len(cat)} -> {fcat}", flush=True)
+    print(f"done in {time.time() - t0:.1f} s: {int(tally.ok.sum())}/{n} galaxies; {len(tally.failed)} "
+          f"failed files; {len(dups)} duplicates; {len(tally.no_spec)} without spectra "
+          f"(missing_spectra.txt); {missing.size} ids not in the catalogue; "
+          f"{n_good} rows filled of {n_cat} -> {fcat}", flush=True)
 
 
 if __name__ == "__main__":

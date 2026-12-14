@@ -83,7 +83,7 @@ def same_numbers(kind, iters=40, seed=3):
 
 def full_run(kind, seed, strategy, n_live=1000, num_delete=100, k=32):
     """one toy fit; k: inner steps (production 32)"""
-    import run_fits
+    import sampler
     ll = toy_loglike(kind, D)
     recs = []
     orig = blackjax.nss
@@ -96,8 +96,8 @@ def full_run(kind, seed, strategy, n_live=1000, num_delete=100, k=32):
                         update_strategy=st, **kw)
         blackjax.nss = patched
     try:
-        res = run_fits.run_nss_core(ll, D, n_live, num_delete, k, seed, log_every=10 ** 9,
-                                    strategy="blackjax")
+        res = sampler.run_nss_core(ll, D, n_live, num_delete, k, seed, log_every=10 ** 9,
+                                   strategy="blackjax")
     finally:
         blackjax.nss = orig
     y = (res["u"] - 0.5) / S

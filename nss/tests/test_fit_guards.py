@@ -44,7 +44,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # nss/: the run code, priors/, uncover_test.csv
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
-from run_fits import run_nss_core                                # noqa: E402
+from sampler import run_nss_core                                 # noqa: E402
 
 PY = sys.executable
 SMALL = ["--n-live", "200", "--num-delete", "20", "--n-prior-start", "20000"]

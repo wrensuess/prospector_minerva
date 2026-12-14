@@ -311,21 +311,30 @@ def _rest_products(m):
             "rest_NUVrJ_colors": np.stack([nuv - r0, r0 - J], axis=1)}
 
 
-def process(sp, path, redo=False, priors=None):
-    """Spectra for one galaxy, written into its _post.h5 through a temporary copy (fsync, then
-    rename). Returns a message with the time spent reading, computing, copying the file, writing,
-    fsyncing and renaming, so a job's log shows where the time goes."""
-    import h5py
-    t0 = time.time()
-    for stale in glob.glob(path + ".spectra_tmp.*"):          # left by a killed earlier run
+def _remove_stale_copies(path):
+    """Temporary copies left by a killed earlier run."""
+    for stale in glob.glob(path + ".spectra_tmp.*"):
         os.remove(stale)
+
+
+def _has_spectra(path):
+    import h5py
     with h5py.File(path, "r") as f:
-        if str(f.attrs.get("spectra", "")).startswith(DONE) and not redo:
-            return "skipped"
+        return str(f.attrs.get("spectra", "")).startswith(DONE)
+
+
+def _check_fixed(sp, path, priors):
+    """Refuse a galaxy whose prior fixes other values than this process's SpecModel."""
     fx = fit_fixed(path, priors)
     if fx != sp.fixed:
         raise ValueError(f"the fit's prior fixes {fx}, this process's SpecModel {sp.fixed}: "
                          "run generate_spectra.py separately for these galaxies")
+
+
+def read_galaxy(sp, path):
+    """What the spectra need from a _post.h5: percentiles, the draws' free inputs and logmass,
+    the best fit's, the bands, which were fitted and mu."""
+    import h5py
     with h5py.File(path, "r") as f:
         percents = f.attrs["percents"][()]
         dg = f["draws"]
@@ -344,60 +353,80 @@ def process(sp, path, redo=False, priors=None):
         bands = [x.decode() if isinstance(x, bytes) else str(x) for x in f["obs/bands"][()]]
         valid = f["obs/valid"][()].astype(bool)
         mu = float(f["obs"].attrs["mu"])
-    t_read = time.time()
-    allv = {n: np.concatenate([vals[n], best[n]]) for n in sp.free}
+    return dict(percents=percents, vals=vals, lm=lm, best=best, lm_best=lm_best, bands=bands,
+                valid=valid, mu=mu)
+
+
+def compute_spectra(sp, g):
+    """Spectra, rest-frame magnitudes and the photometry check of the draws (rows :K) and the
+    best fit (row K), and their percentiles."""
+    allv = {n: np.concatenate([g["vals"][n], g["best"][n]]) for n in sp.free}
+    bands = g["bands"]
     spec, phot = sp.predict(allv, bands)                       # per 1e10 Msun formed
     net = sp.network(allv, bands)
-    scale = 10.0 ** (np.concatenate([lm, [lm_best]]) - 10.0) * mu
+    scale = 10.0 ** (np.concatenate([g["lm"], [g["lm_best"]]]) - 10.0) * g["mu"]
     spec_obs = spec * scale[:, None].astype(np.float32)
     mags = sp.rest_mags(spec_obs, allv["zred"])
-    K = len(lm)
+    K = len(g["lm"])
     # SpecModel photometry vs the network the fit used, on the fit's valid, non-faint bands
     with np.errstate(divide="ignore", invalid="ignore"):
         dm = -2.5 * np.log10(phot / net)
-    bright = (net > 1e-3 * net.max(axis=1, keepdims=True)) & valid[None, :] & np.isfinite(dm)
+    bright = (net > 1e-3 * net.max(axis=1, keepdims=True)) & g["valid"][None, :] & np.isfinite(dm)
     dm_band = np.array([np.median(dm[:K, j][bright[:K, j]]) if bright[:K, j].any() else np.nan
                         for j in range(len(bands))])
     allb = dm[:K][bright[:K]]
     rp = _rest_products(mags[:K])
     rb = _rest_products(mags[K:])
-    spec_perc = np.percentile(spec_obs[:K], percents, axis=0).T.astype(np.float32)
-    rest_perc = {k: np.percentile(v, percents, axis=0).T for k, v in rp.items()}
-    t_compute = time.time()
+    spec_perc = np.percentile(spec_obs[:K], g["percents"], axis=0).T.astype(np.float32)
+    rest_perc = {k: np.percentile(v, g["percents"], axis=0).T for k, v in rp.items()}
+    return dict(K=K, allv=allv, spec_obs=spec_obs, mags=mags, dm_band=dm_band, allb=allb,
+                rp=rp, rb=rb, spec_perc=spec_perc, rest_perc=rest_perc)
+
+
+def _write_spectra(f, sp, c):
+    """Replace the spectra products in an open _post.h5 (r+)."""
+    K, rp, allb = c["K"], c["rp"], c["allb"]
+    for k in ("spectra",):
+        if k in f:
+            del f[k]
+    for k in list(rp) + [k + "_map" for k in rp]:
+        if f"percentiles/{k}" in f:
+            del f[f"percentiles/{k}"]
+    if "draws/rest_mags" in f:
+        del f["draws/rest_mags"]
+    g = f.create_group("spectra")
+    g.create_dataset("wavelength_rest", data=sp.wave, compression="gzip", shuffle=True)
+    g.create_dataset("percentiles", data=c["spec_perc"], compression="gzip", shuffle=True)
+    g.create_dataset("bestfit", data=c["spec_obs"][K], compression="gzip", shuffle=True)
+    g["bestfit"].attrs["zred"] = float(c["allv"]["zred"][K])
+    g["percentiles"].attrs["units"] = ("observed f_nu, maggies (magnified), per rest-frame "
+                                       "pixel: lambda_obs = wavelength_rest x (1 + z) per draw")
+    g.create_dataset("phot_check_dmag", data=c["dm_band"])
+    g.attrs.update({"phot_check_median": float(np.median(allb)) if allb.size else np.nan,
+                    "phot_check_sigma": float(0.5 * np.subtract(*np.percentile(allb, [84, 16])))
+                    if allb.size else np.nan,
+                    "phot_check_note": "m(SpecModel) - m(network), fit's valid non-faint bands",
+                    "config": json.dumps(sp.config, default=str)})
+    d = f["draws"].create_dataset("rest_mags", data=c["mags"][:K].astype(np.float32))
+    d.attrs["names"] = json.dumps(REST_FILTERS)
+    pg = f["percentiles"]
+    for k, v in rp.items():
+        pg.create_dataset(k, data=c["rest_perc"][k])
+        pg.create_dataset(k + "_map", data=c["rb"][k][0])
+    f.attrs["spectra"] = (f"{DONE} {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}: "
+                          f"E-FSPS SpecModel, {sp.config['library']}, cosmo {sp.cosmo}")
+
+
+def write_spectra(path, sp, c):
+    """Add the spectra to path through a temporary copy: copy, write, fsync, rename; a killed
+    run leaves the old file intact. Returns the times at the end of each step."""
+    import h5py
     tmp = f"{path}.spectra_tmp.{os.getpid()}"
     shutil.copy2(path, tmp)
     t_copy = time.time()
     try:
         with h5py.File(tmp, "r+") as f:
-            for k in ("spectra",):
-                if k in f:
-                    del f[k]
-            for k in list(rp) + [k + "_map" for k in rp]:
-                if f"percentiles/{k}" in f:
-                    del f[f"percentiles/{k}"]
-            if "draws/rest_mags" in f:
-                del f["draws/rest_mags"]
-            g = f.create_group("spectra")
-            g.create_dataset("wavelength_rest", data=sp.wave, compression="gzip", shuffle=True)
-            g.create_dataset("percentiles", data=spec_perc, compression="gzip", shuffle=True)
-            g.create_dataset("bestfit", data=spec_obs[K], compression="gzip", shuffle=True)
-            g["bestfit"].attrs["zred"] = float(allv["zred"][K])
-            g["percentiles"].attrs["units"] = ("observed f_nu, maggies (magnified), per rest-frame "
-                                               "pixel: lambda_obs = wavelength_rest x (1 + z) per draw")
-            g.create_dataset("phot_check_dmag", data=dm_band)
-            g.attrs.update({"phot_check_median": float(np.median(allb)) if allb.size else np.nan,
-                            "phot_check_sigma": float(0.5 * np.subtract(*np.percentile(allb, [84, 16])))
-                            if allb.size else np.nan,
-                            "phot_check_note": "m(SpecModel) - m(network), fit's valid non-faint bands",
-                            "config": json.dumps(sp.config, default=str)})
-            d = f["draws"].create_dataset("rest_mags", data=mags[:K].astype(np.float32))
-            d.attrs["names"] = json.dumps(REST_FILTERS)
-            pg = f["percentiles"]
-            for k, v in rp.items():
-                pg.create_dataset(k, data=rest_perc[k])
-                pg.create_dataset(k + "_map", data=rb[k][0])
-            f.attrs["spectra"] = (f"{DONE} {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}: "
-                                  f"E-FSPS SpecModel, {sp.config['library']}, cosmo {sp.cosmo}")
+            _write_spectra(f, sp, c)
         t_write = time.time()
         fd = os.open(tmp, os.O_RDONLY)                         # on disk before it becomes real
         try:
@@ -410,9 +439,63 @@ def process(sp, path, redo=False, priors=None):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+    return t_copy, t_write, t_fsync, t_end
+
+
+def process(sp, path, redo=False, priors=None):
+    """Spectra for one galaxy, written into its _post.h5 through a temporary copy (fsync, then
+    rename). Returns a message with the time spent reading, computing, copying the file, writing,
+    fsyncing and renaming, so a job's log shows where the time goes."""
+    t0 = time.time()
+    _remove_stale_copies(path)
+    if _has_spectra(path) and not redo:
+        return "skipped"
+    _check_fixed(sp, path, priors)
+    g = read_galaxy(sp, path)
+    t_read = time.time()
+    c = compute_spectra(sp, g)
+    t_compute = time.time()
+    t_copy, t_write, t_fsync, t_end = write_spectra(path, sp, c)
+    allb = c["allb"]
     times = (f"read {t_read - t0:.2f} s, compute {t_compute - t_read:.2f} s, copy {t_copy - t_compute:.2f} s, "
              f"write {t_write - t_copy:.2f} s, fsync {t_fsync - t_write:.2f} s, rename {t_end - t_fsync:.3f} s")
     return (f"done (phot check {np.median(allb):+.3f} mag; {times})" if allb.size else f"done ({times})")
+
+
+# ------------------------------------------------------------------ many galaxies
+def new_spectra(args, fixed):
+    """The SpecModel of this process, for fits that hold `fixed` fixed."""
+    return Spectra(args.libdir, fixed=fixed, batch=args.batch, cosmo=args.cosmo,
+                   fast_lines=not args.no_fast_lines)
+
+
+def _append_line(path, line, sync=False):
+    with open(path, "a") as fh:
+        fh.write(line + "\n")
+        if sync:
+            fh.flush()
+            os.fsync(fh.fileno())
+
+
+def spectra_one(sp, path, args, tally, process_fn):
+    """One galaxy: note it as started (--progress, on disk first), compute its spectra and print
+    its line. A failure is printed and counted in tally, never raised."""
+    t = time.time()
+    if args.progress:
+        _append_line(args.progress, path, sync=True)
+    try:
+        r = process_fn(sp, path, redo=args.redo, priors=args.priors)
+        tally["skip"] += r == "skipped"
+        tally["ok"] += r != "skipped"
+        print(f"  {os.path.basename(path)}: {r} [{time.time() - t:.1f} s]", flush=True)
+    except Exception as e:
+        tally["fail"] += 1
+        print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
+
+
+def _report(tally, t0):
+    print(f"generate_spectra: {tally['ok']} done, {tally['skip']} already had spectra, "
+          f"{tally['fail']} failed, {time.time() - t0:.0f} s in all", flush=True)
 
 
 # ------------------------------------------------------------------ queue mode (job script)
@@ -449,6 +532,25 @@ def _take_slot(qdir, n):
     return None
 
 
+def _before_deadline(args):
+    """Before --wait-until (always, without one)."""
+    return time.time() < (getattr(args, "wait_until", None) or float("inf"))
+
+
+def _claim(args, taken, name):
+    """Take one queue file by an atomic rename (None if another drain took it first); its
+    _post.h5 path, noted in --claimed."""
+    mine = os.path.join(taken, f"{name}.{os.getpid()}")
+    try:
+        os.rename(os.path.join(args.queue, name), mine)
+    except FileNotFoundError:
+        return None
+    path = open(mine).read().strip()
+    if args.claimed:
+        _append_line(args.claimed, path)
+    return path
+
+
 def drain(args, process_fn=None, make_model=None):
     """--queue mode, as tasklist_layout.sbatch runs it inside the fits' pool: take galaxies from
     the queue folder (one file per galaxy, holding its _post.h5 path; claimed by an atomic
@@ -458,62 +560,41 @@ def drain(args, process_fn=None, make_model=None):
     waited on while fits of the pass are still running. Each claimed path goes to --claimed,
     each started one to --progress (the job charges failures only to started galaxies)."""
     process_fn = process_fn or process
-    make_model = make_model or (lambda fixed: Spectra(args.libdir, fixed=fixed, batch=args.batch,
-                                                      cosmo=args.cosmo, fast_lines=not args.no_fast_lines))
+    make_model = make_model or (lambda fixed: new_spectra(args, fixed))
     q, taken = args.queue, os.path.join(args.queue, ".taken")
     os.makedirs(taken, exist_ok=True)
     slot = sp = None
-    n_ok = n_skip = n_fail = 0
+    tally = {"ok": 0, "skip": 0, "fail": 0}
     t0 = time.time()
     while True:
         names = sorted(n for n in os.listdir(q) if not n.startswith("."))
         if not names:
-            if args.wait_pass and _pass_running(args.wait_pass) and \
-                    time.time() < (getattr(args, "wait_until", None) or float("inf")):
+            if args.wait_pass and _pass_running(args.wait_pass) and _before_deadline(args):
                 time.sleep(POLL_S)
                 continue
             break
         if slot is None:
             slot = _take_slot(q, args.slots)
             if slot is None:
-                if not args.wait_pass or time.time() >= (getattr(args, "wait_until", None) or float("inf")):
+                if not args.wait_pass or not _before_deadline(args):
                     print(f"generate_spectra: all {args.slots} spectra slots busy; {len(names)} galaxies "
                           "left for the next drain", flush=True)
                     break
                 time.sleep(POLL_S)
             continue
-        mine = os.path.join(taken, f"{names[0]}.{os.getpid()}")
-        try:
-            os.rename(os.path.join(q, names[0]), mine)
-        except FileNotFoundError:
+        path = _claim(args, taken, names[0])
+        if path is None:
             continue                                   # another drain took it
-        path = open(mine).read().strip()
-        if args.claimed:
-            with open(args.claimed, "a") as fh:
-                fh.write(path + "\n")
         if sp is None:
             fixed0 = fit_fixed(path, args.priors)      # a failure here: no galaxy was started
             sp = make_model(fixed0)
             print(f"generate_spectra: SpecModel ready in {time.time() - t0:.1f} s", flush=True)
-        t = time.time()
-        if args.progress:
-            with open(args.progress, "a") as fh:
-                fh.write(path + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-        try:
-            r = process_fn(sp, path, redo=args.redo, priors=args.priors)
-            n_skip += r == "skipped"
-            n_ok += r != "skipped"
-            print(f"  {os.path.basename(path)}: {r} [{time.time() - t:.1f} s]", flush=True)
-        except Exception as e:
-            n_fail += 1
-            print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
-    print(f"generate_spectra: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
-          f"{time.time() - t0:.0f} s in all", flush=True)
+        spectra_one(sp, path, args, tally, process_fn)
+    _report(tally, t0)
 
 
-def main():
+# ------------------------------------------------------------------ files given (command line)
+def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--libdir", default=os.environ.get("EFSPS_LIB"))
     p.add_argument("--files", nargs="*", default=[])
@@ -541,14 +622,13 @@ def main():
     p.add_argument("--wait-until", type=float, default=None, metavar="EPOCH",
                    help="with --wait-pass: stop waiting at this time (s since 1970) even if some "
                         "task of the pass never marks its end")
-    args = p.parse_args()
-    if args.make_slim:
-        make_slim(*args.make_slim)
-        return
-    if args.queue:
-        if not args.libdir:
-            raise SystemExit("give --libdir or set EFSPS_LIB")
-        return drain(args)
+    return p.parse_args()
+
+
+def files_to_do(args):
+    """The existing files of --files, --list and --dir (once each, temporary copies of a
+    killed run removed), without those that already have spectra unless --redo; and how many
+    files were given."""
     files = list(args.files)
     if args.list:
         files += [l.strip() for l in open(args.list) if l.strip()]
@@ -556,9 +636,8 @@ def main():
         files += sorted(glob.glob(os.path.join(args.dir, "**", "*_post.h5"), recursive=True))
     files = [f for f in dict.fromkeys(files) if os.path.exists(f)]
     n_given = len(files)
-    for f in files:                         # temporary copies left by a killed run
-        for stale in glob.glob(f + ".spectra_tmp.*"):
-            os.remove(stale)
+    for f in files:
+        _remove_stale_copies(f)
     if not args.redo:                       # don't load SpecModel for galaxies already done
         import h5py
         todo = []
@@ -571,52 +650,58 @@ def main():
                 pass                        # unreadable: let process() report it
             todo.append(f)
         files = todo
+    return files, n_given
+
+
+def _first_fixed(files, priors):
+    """SpecModel's fixed values from the fits' own prior: the first file whose prior can be
+    read (process() refuses any galaxy whose prior fixes other values). (None, why) if none."""
+    fixed0, why = None, ""
+    for f in files:
+        try:
+            fixed0 = fit_fixed(f, priors)
+            break
+        except Exception as e:
+            why = repr(e)
+    return fixed0, why
+
+
+def _fail_all(files, progress, why):
+    for path in files:
+        if progress:
+            _append_line(progress, path)
+        print(f"  {os.path.basename(path)}: FAILED no usable stored prior: {why}", flush=True)
+    print(f"generate_spectra: 0 done, {len(files)} failed (no prior to configure SpecModel)", flush=True)
+
+
+def main():
+    args = parse_args()
+    if args.make_slim:
+        make_slim(*args.make_slim)
+        return
+    if args.queue:
+        if not args.libdir:
+            raise SystemExit("give --libdir or set EFSPS_LIB")
+        return drain(args)
+    files, n_given = files_to_do(args)
     if not files:
         print(f"generate_spectra: nothing to do ({n_given} files, all with spectra or none found)", flush=True)
         return
     if not args.libdir:
         raise SystemExit("give --libdir or set EFSPS_LIB")
     t0 = time.time()
-    # SpecModel's fixed values come from the fits' own prior (the first file whose prior can be
-    # read; process() refuses any galaxy whose prior fixes other values)
-    fixed0, why = None, ""
-    for f in files:
-        try:
-            fixed0 = fit_fixed(f, args.priors)
-            break
-        except Exception as e:
-            why = repr(e)
+    fixed0, why = _first_fixed(files, args.priors)
     if fixed0 is None:
-        for path in files:
-            if args.progress:
-                with open(args.progress, "a") as fh:
-                    fh.write(path + "\n")
-            print(f"  {os.path.basename(path)}: FAILED no usable stored prior: {why}", flush=True)
-        print(f"generate_spectra: 0 done, {len(files)} failed (no prior to configure SpecModel)", flush=True)
+        _fail_all(files, args.progress, why)
         return
-    sp = Spectra(args.libdir, fixed=fixed0, batch=args.batch, cosmo=args.cosmo,
-                 fast_lines=not args.no_fast_lines)
+    sp = new_spectra(args, fixed0)
     print(f"generate_spectra: SpecModel ready in {time.time() - t0:.1f} s ({sp.config['library']}, "
           f"cosmo {sp.cosmo}); {len(files)} files", flush=True)
-    n_ok = n_skip = n_fail = 0
+    tally = {"ok": 0, "skip": 0, "fail": 0}
     for path in files:
-        t = time.time()
-        if args.progress:
-            with open(args.progress, "a") as fh:
-                fh.write(path + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-        try:
-            r = process(sp, path, redo=args.redo, priors=args.priors)
-            n_skip += r == "skipped"
-            n_ok += r != "skipped"
-            print(f"  {os.path.basename(path)}: {r} [{time.time() - t:.1f} s]", flush=True)
-        except Exception as e:
-            n_fail += 1
-            print(f"  {os.path.basename(path)}: FAILED {e!r}\n{traceback.format_exc()}", flush=True)
-    n_skip += n_given - len(files)
-    print(f"generate_spectra: {n_ok} done, {n_skip} already had spectra, {n_fail} failed, "
-          f"{time.time() - t0:.0f} s in all", flush=True)
+        spectra_one(sp, path, args, tally, process)
+    tally["skip"] += n_given - len(files)
+    _report(tally, t0)
 
 
 if __name__ == "__main__":

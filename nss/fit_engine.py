@@ -8,7 +8,7 @@ band list and prior, so here it is an argument (likelihood.PhotArgs) instead of 
 one Engine per process holds the compiled functions:
 
     eng, how = ENGINES.get(model, mass_coord, n_live, num_delete, num_inner_steps, prior_batch)
-    sampler = eng.sampler(phot_args(model))        # what run_fits's loop drives
+    sampler = eng.sampler(phot_args(model))        # what sampler.py's loop drives
     eng.mass_draws(x, seed, phot), eng.theta(x, m)  # mass_coord "marginal"
 
 What the engine is keyed on (EngineRegistry.get): the band list, the resolved prior's sha256,
@@ -45,7 +45,7 @@ No cache is stored for cdf runs, nor for a prior with zred = { fixed = "catalog"
 its own engine: it could never be hit).
 
 The sampler is built in one place, async_update.nss_algorithm, for both this engine and
-run_fits's run_nss_core.
+sampler.run_nss_core.
 """
 import collections
 import gc
@@ -557,7 +557,7 @@ def _pad_rows(a, n=CHUNK):
 
 
 class EngineSampler:
-    """What run_fits's loop drives, for one galaxy (phot) on an engine."""
+    """What sampler.py's loop drives, for one galaxy (phot) on an engine."""
 
     def __init__(self, engine, phot):
         self.e, self.phot = engine, phot

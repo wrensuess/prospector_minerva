@@ -117,7 +117,7 @@ exactly is refused with a message naming the line.
 See what a file means, after the emulator's range is applied:
 
 ```bash
-python fit_config.py show priors/production.toml --plot prior.png
+python show_prior.py priors/production.toml --plot prior.png
 ```
 
 ### The production prior in words
@@ -193,7 +193,7 @@ Copy the file, edit one line, check it, fit with it:
 
 ```bash
 cp priors/production.toml priors/mytest.toml
-python fit_config.py show priors/mytest.toml --diff priors/production.toml
+python show_prior.py priors/mytest.toml --diff priors/production.toml
 python run_fits.py --catalog <catalogue.fits> --id <id> --priors priors/mytest.toml
 ```
 
@@ -316,7 +316,7 @@ the second run used at most 28.6 GB, and a test with worker processes and spectr
 
 The fit JSON holds everything needed: catalogue path, id, bands used, seed, sampler settings,
 the complete prior with its sha256, the commits of this code and efsps-photfit, the emulator's
-md5 and the library versions. Two fits agree if those agree. `fit_config.py show FILE` prints a
+md5 and the library versions. Two fits agree if those agree. `show_prior.py FILE` prints a
 prior file's sha256 to compare with the one in a JSON.
 
 ## 7. Tests
@@ -327,9 +327,9 @@ use the private MINERVA catalogue subsets read them from `$NSS_PRIVATE/catalogs`
 
 | Changed | Run |
 |---|---|
-| a prior file or `fit_config.py` | `tests/test_fit_config.py`, `tests/test_priors_nss.py`, `tests/test_jax_prior_transform.py` |
+| a prior file, `fit_config.py` or `show_prior.py` | `tests/test_fit_config.py`, `tests/test_priors_nss.py`, `tests/test_jax_prior_transform.py` |
 | the likelihood or emulator | `tests/test_jax_loglike.py`, `tests/test_mass_integrated_likelihood.py` |
-| the sampler (`run_fits.py`, `async_update.py`) | `tests/test_run_fits.py`, `tests/test_async_update.py`, `tests/test_lockstep_wiring.py`, `tests/test_fit_guards.py` |
+| the sampler (`sampler.py`, `async_update.py`) | `tests/test_run_fits.py`, `tests/test_async_update.py`, `tests/test_lockstep_wiring.py`, `tests/test_fit_guards.py` |
 | the dust cap | `tests/test_dust_prior.py` |
 | postprocessing, spectra, catalogue | `tests/test_postprocess.py`, `tests/test_generate_spectra.py`, `tests/test_refusals_and_records.py` |
 | the stored posterior or a new prior on finished fits (`posterior_store.py`, `reweight.py`) | `tests/test_posterior_store.py`, `tests/test_reweight.py` |

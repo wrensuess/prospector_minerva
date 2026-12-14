@@ -1,6 +1,6 @@
 # Legacy: the production prior of 2026-11-13 to 2026-11-16, before the A_V cap's node at
 # log M 7 (the weekend runs of 2026-11-13: specz1k_pp, dust48_pp, conv21_pp). Not for new fits.
-#   python fit_config.py show priors/prod_20261113.toml --diff priors/production.toml
+#   python show_prior.py priors/prod_20261113.toml --diff priors/production.toml
 
 [redshift]
 zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15

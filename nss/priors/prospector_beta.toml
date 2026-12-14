@@ -1,7 +1,7 @@
 # CANDIDATE, not adopted (M5 stage 2): Prospector-beta's own redshift prior, as Wang et al. 2023
 # ship it: the n(z) table made from the Leja+20 mass function held at z 3, counted above their
 # mass-completeness limit. With the production Leja+20 mass prior. Only zred differs from production.
-#   python fit_config.py show priors/prospector_beta.toml --diff priors/production.toml [--plot p.png]
+#   python show_prior.py priors/prospector_beta.toml --diff priors/production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "number_density", bounds = [0.001, 15.0] }  # emulator range is 0.01–15

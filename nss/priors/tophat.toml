@@ -1,6 +1,6 @@
 # CANDIDATE, not adopted: production.toml with a top-hat mass prior, flat in log10 M on
 # [6, 12.5] at every z. Only logmass differs from production.
-#   python fit_config.py show priors/tophat.toml --diff priors/production.toml [--plot p.png]
+#   python show_prior.py priors/tophat.toml --diff priors/production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
