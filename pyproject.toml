@@ -1,0 +1,29 @@
+# The NSS fitting code for MINERVA as a package. Nothing needs installing: from this folder,
+# `python -m minerva_nss.fit.run_fits ...` runs a fit. `pip install -e . --no-deps` (in the nss
+# environment) also adds the short commands below. The libraries come from the environment
+# (blanca/requirements_nss.txt) and efsps-photfit from $EFSPS_PARENT, so none are listed here.
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minerva_nss"
+version = "0.1.0"
+description = "SED fitting of MINERVA galaxies: nested slice sampling with the E-FSPS emulator"
+requires-python = ">=3.11"
+
+[project.scripts]
+nss-fit = "minerva_nss.fit.run_fits:main"
+nss-show-prior = "minerva_nss.priors.show_prior:main"
+nss-status = "minerva_nss.production_run.pipeline_status:main"
+nss-spectra = "minerva_nss.products.generate_spectra:main"
+nss-catalog = "minerva_nss.products.make_catalog:main"
+nss-reweight = "minerva_nss.products.reweight:main"
+nss-check-setup = "minerva_nss.production_run.check_setup:main"
+
+[tool.setuptools.packages.find]
+include = ["minerva_nss*"]
+namespaces = true      # data/ and prior_files/ hold no code and have no __init__.py
+
+[tool.setuptools.package-data]
+"*" = ["*.csv", "*.npz", "*.toml"]
