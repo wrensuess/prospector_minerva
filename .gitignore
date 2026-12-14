@@ -1,3 +1,19 @@
 .DS_Store
 __pycache*
+*.pyc
+# Bundles made by blanca/make_bundle.sh
 /bundles/
+# Large results stay out of git (they live on Blanca / the analysis machine)
+blanca_runs/
+nautilus/
+smoke/
+# Local fit outputs and logs (the old tracked ones are in git history; the reference fits the
+# tests read are in tests/)
+results/
+logs/
+# Unreleased MINERVA photometry: private handoff folder only ($NSS_PRIVATE/catalogs), never this
+# public repo; ignored in every folder
+minerva_*.fits
+*.fits
+# What an install makes
+*.egg-info/
