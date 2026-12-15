@@ -5,8 +5,10 @@
     hold a value many samples share; kish_ess is (sum w)^2 / sum w^2.
  2. write_atomic writes bytes and text, leaves no temporary file, and keeps the old file when the
     write fails; retry retries OSError, passes FileNotFoundError through, raises the last error.
- 3. fit_stem / parse_stem round-trip, with a prior tag that has "_" in it.
- 4. unfinished_stems: fits of a pass with no .rc and no .skip, from w.fit and w.post.
+ 3. fit_stem / parse_stem round-trip, with a prior tag that has "_" in it, with and without a
+    band set; a prior name ending in a band set's name is refused.
+ 4. unfinished_stems: fits of a pass with no .rc and no .skip, from w.fit and w.post, with lines of
+    4 fields (names without a band set) and 5 fields (CATALOG ID PRIOR SEED BANDSET).
  5. utils imports neither JAX nor efsps (pipeline_status.py runs where they are not installed).
 
     python tests/test_utils.py        -> ends RESULT: PASS or RESULT: FAIL
@@ -116,8 +118,28 @@ check("2e retry: the last error is raised after len(waits) + 1 tries", last is n
 s = U.fit_stem("1197855", "cosmos2020_flat_below_1e9", 3)
 check("3a fit_stem / parse_stem round trip (a prior tag with '_')",
       s == "1197855_cosmos2020_flat_below_1e9_seed3"
-      and U.parse_stem(s) == ("1197855", "cosmos2020_flat_below_1e9", 3)
+      and U.parse_stem(s) == ("1197855", "cosmos2020_flat_below_1e9", 3, None)
       and U.parse_stem("not_a_fit") is None)
+names = {b: U.fit_stem("310145", "production", 0, b) for b in U.BAND_SET_NAMES}
+check("3b with a band set: <id>_<prior>_<band set>_seed<S>, parsed back for every band set",
+      names == {"bb": "310145_production_bb_seed0", "bb_mb": "310145_production_bb_mb_seed0",
+                "bb_mb_miri": "310145_production_bb_mb_miri_seed0"}
+      and all(U.parse_stem(n) == ("310145", "production", 0, b) for b, n in names.items())
+      and U.parse_stem("7_a_b_bb_mb_seed-1") == ("7", "a_b", -1, "bb_mb"), str(names))
+bad = []
+for prior in ("x_bb", "x_bb_mb", "x_bb_mb_miri"):
+    try:
+        U.fit_stem("1", prior, 0, "bb")
+        bad.append(prior)
+    except ValueError:
+        pass
+try:
+    U.fit_stem("1", "production", 0, "uv")
+    bad.append("band set uv")
+except ValueError:
+    pass
+check("3c a prior name ending in a band set's name, and an unknown band set, are refused",
+      not bad, str(bad))
 
 # 4. a pass's unfinished fits ----------------------------------------------------------------
 pd = os.path.join(tmp, "pass")
@@ -125,12 +147,14 @@ os.makedirs(pd)
 with open(os.path.join(pd, "w.fit"), "w") as fh:
     fh.write("c.fits 1 production 0\nc.fits 2 production 0\nc.fits 3 production 0\n")
 with open(os.path.join(pd, "w.post"), "w") as fh:
-    fh.write("c.fits 4 production 0\n")
+    fh.write("c.fits 4 production 0\nc.fits 5 production 0 bb_mb\nc.fits 6 production 0 bb\n")
 open(os.path.join(pd, "1_production_seed0.rc"), "w").write("0\n")
+open(os.path.join(pd, "6_production_bb_seed0.rc"), "w").write("0\n")
 open(os.path.join(pd, "2_production_seed0.skip"), "w").close()
 check("4a unfinished_stems: no .rc and no .skip, from both lists",
-      U.unfinished_stems(pd) == {"3_production_seed0", "4_production_seed0"}
-      and U.unfinished_stems(pd, ("w.post",)) == {"4_production_seed0"}
+      U.unfinished_stems(pd) == {"3_production_seed0", "4_production_seed0",
+                                 "5_production_bb_mb_seed0"}
+      and U.unfinished_stems(pd, ("w.post",)) == {"4_production_seed0", "5_production_bb_mb_seed0"}
       and U.unfinished_stems(os.path.join(tmp, "nope")) == set())
 
 # 5. no JAX, no efsps ------------------------------------------------------------------------

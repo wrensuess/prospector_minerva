@@ -1,6 +1,7 @@
 """Stands in for `python -u -m minerva_nss.fit.run_fits ...` in the local rehearsal (rehearse.py): sleeps a few
 seconds (FAKE_FIT_S, default 3-6 s by id), then writes the files run_fits.py writes, in its order
-(draws, full .npz unless --no-full-npz, _post.h5, the json last and atomically). Id 9999999 is
+(draws, the full .npz unless --no-full-npz is the last of --full-npz / --no-full-npz given,
+_post.h5, the json last and atomically). Id 9999999 is
 "not in the catalogue": a bad_input json, as run_fits.py writes; the id in FAKE_FIT_RAISE_ID raises. For `-m minerva_nss.products.postprocess ...` (a
 postprocessing rerun from the full .npz): a new _post.h5, and the json records the rerun.
 
@@ -11,7 +12,15 @@ Q/.taken (items of the catalogue and prior it fitted last first), notes each in 
 skips (PD/<stem>.skip) any it claims after --latest-start, fits the others as above with stdout
 and stderr of each fit sent to OUTDIR/<stem>.log (affinity line first, a peak-memory line last),
 queues each fitted galaxy for spectra in QS, writes PD/<stem>.rc after each fit, prints one line
-per fit, and exits 0 after M fits or when the queue is empty."""
+per fit, and exits 0 after M fits or when the queue is empty.
+
+With --manifest FILE among the per-fit options (the job script always gives it), as run_fits.py: a
+queue item must be named as its fit's files, <ID>_<PRIOR>_<BANDSET>_seed<SEED> with the
+manifest's band set, and its catalogue, prior and seed must be the manifest's, else the fit is
+refused (rc 1, the worker goes on); every json records the manifest ({"sha256", "run"}),
+photometry.band_set and prior.file_sha256 (here the manifest's hash of that prior file: a real fit
+refuses a prior file that hashes otherwise, so it records the same)."""
+import json
 import os
 import sys
 import time
@@ -24,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_outputs as FO                                        # noqa: E402
 from minerva_nss.products import posterior_store                 # noqa: E402 (via fake_outputs' path)
+from minerva_nss.utils import fit_tag                            # noqa: E402
 
 argv = sys.argv[1:]
 script = [a for a in argv if a in ("minerva_nss.fit.run_fits", "minerva_nss.products.postprocess")][0]
@@ -35,14 +45,46 @@ def opt(name, default=None, args=None):
     return args[args.index(name) + 1] if name in args else default
 
 
-def fit(catalog, gid, tag, out, args):
+def records(man, prior):
+    """What run_fits.py records of the manifest, band set and prior file in a fit's json."""
+    if man is None:
+        return {}
+    d = man["defines"]
+    p = d["priors"].get(prior) or {}
+    return {"manifest": {"sha256": man["sha256"], "run": d["run"]},
+            "photometry": {"band_set": d["band_set"]["name"]},
+            "prior": {"file": p.get("file"), "file_sha256": p.get("sha256")}}
+
+
+def manifest_refusal(man, catalog, prior, seed):
+    """Why run_fits.py --manifest would refuse this fit (its catalogue, prior or seed), or None."""
+    d = man["defines"]
+    why = [w for w, bad in ((f"catalogue {catalog} is not in the manifest",
+                             catalog not in [c["path"] for c in d["catalogs"]]),
+                            (f"prior {prior} is not in the manifest", prior not in d["priors"]),
+                            (f"seed {seed}, the seed rule's {d['seed']['seed']}",
+                             int(seed) != d["seed"]["seed"])) if bad]
+    return "; ".join(why) or None
+
+
+def full_npz(args, man):
+    """Whether run_fits.py would write the full .npz: the last of --full-npz / --no-full-npz
+    given, else the manifest's products, else yes."""
+    flags = [a for a in args if a in ("--full-npz", "--no-full-npz")]
+    if flags:
+        return flags[-1] == "--full-npz"
+    return bool(man["defines"]["products"]["full_npz"]) if man else True
+
+
+def fit(catalog, gid, tag, out, args, man=None, prior=None):
     """One fake fit, as `run_fits.py --catalog ... --id ... --tag ... --out ...` writes it."""
     os.makedirs(out, exist_ok=True)
     stem = os.path.join(out, f"{gid}_{tag}")
     print(f"[{gid}] fake fit (rehearsal), tag {tag}", flush=True)
+    rec = records(man, prior)
     if gid == "9999999":
-        FO.write_json(stem + ".json", {"status": "bad_input", "reason": f"{catalog}: object {gid} not found.",
-                                       "id": gid, "tag": tag})
+        FO.write_json(stem + ".json", dict(rec, status="bad_input", reason=f"{catalog}: object {gid} not found.",
+                                           id=gid, tag=tag))
         print(f"[{gid}] BAD INPUT (not retried)", flush=True)
         return "bad_input"
     if gid == os.environ.get("FAKE_FIT_RAISE_ID"):              # a fit that crashes (worker test)
@@ -53,12 +95,12 @@ def fit(catalog, gid, tag, out, args):
     # the stored posterior, in run_fits.py's format (posterior_store.py): 4000 points of 3 fake columns
     posterior_store.write_store(stem + "_draws.npz", posterior_store.build_store(
         np.ones((4000, 3)), np.ones(4000), np.zeros(4000), ["a", "b", "c"], 4000), logz, 0.1)
-    if "--no-full-npz" not in args:
+    if full_npz(args, man):
         np.savez_compressed(stem + ".npz", u=np.zeros((3, 2)), theta=np.zeros((3, 2)), logl=np.zeros(3),
                             w=np.ones(3), logz_draws=np.zeros(3), names=np.array(["a", "b"]))
     FO.write_post(stem + "_post.h5", logz)
-    FO.write_json(stem + ".json", {"status": "ok", "id": gid, "tag": tag, "logZ": logz, "logZ_err": 0.1,
-                                   "postprocess": {"postprocess_s": 0.01, "file": os.path.basename(stem) + "_post.h5"}})
+    FO.write_json(stem + ".json", dict(rec, status="ok", id=gid, tag=tag, logZ=logz, logZ_err=0.1,
+                                       postprocess={"postprocess_s": 0.01, "file": os.path.basename(stem) + "_post.h5"}))
     print(f"[{gid}] done, status ok: logZ {logz:.2f} after {dt:.1f} s", flush=True)
     return "ok"
 
@@ -93,6 +135,8 @@ def worker():
         else:
             per_fit.append(argv[i])
             i += 1
+    man = json.load(open(opt("--manifest", args=per_fit))) if "--manifest" in per_fit else None
+    band_set = man["defines"]["band_set"]["name"] if man else None
     taken = os.path.join(q, ".taken")
     os.makedirs(taken, exist_ok=True)
     engine, started, t_w = None, 0, time.time()
@@ -142,7 +186,14 @@ def worker():
         status = "error"
         try:
             print(affinity_line(), flush=True)
-            status = fit(cat, gid, f"{prior}_seed{seed}", out, per_fit)
+            tag = fit_tag(prior, seed, band_set)
+            if f"{gid}_{tag}" != stem:
+                raise SystemExit(f"REFUSED: queue item {stem} is not named as its fit's files "
+                                 f"({gid}_{tag}, band set {band_set})")
+            why = manifest_refusal(man, cat, prior, seed) if man else None
+            if why:
+                raise SystemExit(f"REFUSED (manifest): {why}")
+            status = fit(cat, gid, tag, out, per_fit, man, prior)
             rc = 0
         except SystemExit as e:
             traceback.print_exc()
@@ -179,7 +230,6 @@ def worker():
 if "--worker" in argv:
     worker()
 if script == "minerva_nss.products.postprocess":
-    import json
     js = json.load(open(opt("--json")))
     time.sleep(1.0)
     FO.write_post(opt("--out"), js["logZ"])

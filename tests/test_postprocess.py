@@ -37,6 +37,7 @@ from efsps_photfit.fit import weighted_quantiles, derived_quantities   # noqa: E
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 from efsps_photfit.sfh import agebins_batch                    # noqa: E402
 from minerva_nss.fit.read_photometry import read_photometry   # noqa: E402
+from minerva_nss.products.postprocess import fit_bands   # noqa: E402
 from minerva_nss.fit.build_model import build                 # noqa: E402
 
 p = argparse.ArgumentParser()
@@ -58,8 +59,9 @@ def check(name, ok, detail):
 
 
 from minerva_nss.priors import read_prior_file   # noqa: E402
-phot = read_photometry(args.catalog, [args.id])[0]
 summ = json.load(open(args.stem + ".json"))
+band_set, bands = fit_bands(args.catalog, summ.get("photometry") or {})   # the fit's own bands
+phot = read_photometry(args.catalog, [args.id], band_set=band_set, bands=bands)[0]
 cfg = read_prior_file.config_for_fit(summ, args.priors, what=args.stem + ".json",   # the fit's own prior
                                 catalog=args.catalog, gid=args.id)
 model = build(phot, priors=cfg)

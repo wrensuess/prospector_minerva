@@ -71,13 +71,13 @@ import re
 import warnings
 from dataclasses import dataclass
 
-from minerva_nss.utils import EFSPS_PARENT, PRIOR_FILES_DIR, ROOT_DIR, add_efsps_to_path
+from minerva_nss.utils import EMULATOR_PATH, PRIOR_FILES_DIR, ROOT_DIR, add_efsps_to_path
 add_efsps_to_path()
 from efsps_photfit import config as C                                       # noqa: E402
 from minerva_nss.priors.apply_priors import AV_PER_DUST2                         # noqa: E402
 from minerva_nss.priors.mass_and_redshift_priors import BREAKS, MASS_FUNCTIONS   # noqa: E402
 
-EMULATOR = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
+EMULATOR = EMULATOR_PATH
 DEFAULT_PRIORS = os.path.join(PRIOR_FILES_DIR, "production.toml")
 #: the mass prior's CDF grid step, dex (a code constant, recorded with every fit)
 MASS_GRID_STEP = 0.01

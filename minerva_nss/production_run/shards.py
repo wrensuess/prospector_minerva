@@ -3,7 +3,7 @@ finished fits plus a small JSON index next to it. Written by pipeline_status.py 
 job's packer), read by pipeline_status.py (status), make_catalog.py and anyone with `tar`.
 
     RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar        the fits' files, as tar members named
-                                                        <PRIOR>/<ID>_<PRIOR>_seed<S><suffix>
+                                                        <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S><suffix>
                                                         (suffix .json, _post.h5, .log, ...):
                                                         `tar -xf` gives the per-file layout back
     RESULTS_ROOT/<RUN>/shards/<first>-<last>.idx.json   which fits are in it, their state, and
@@ -21,8 +21,12 @@ the rename leaves the old index, i.e. the fits of that append are simply not the
 
 Index (JSON): {"format", "name", "length" (committed bytes), "appends", "updated_utc",
 "fits": {stem: {"state": "DONE" | "BAD_INPUT", "spectra": bool, "prior", "logZ", "reason",
-"job", "packed_utc", "m": {suffix: [offset, size, crc32]}, "prev": the entry it replaced}},
-"extra": {member: [offset, size, crc32]}}. A fit packed again (e.g. spectra added later) gets a
+"manifest", "prior_sha256", "band_set", "job", "packed_utc", "m": {suffix: [offset, size, crc32]},
+"prev": the entry it replaced}},
+"extra": {member: [offset, size, crc32]}}. manifest, prior_sha256 and band_set come from the fit's
+json (fit_record): the sha256 of the run manifest it was made under (None without one), its prior
+file's content hash and its band set, so a fit can be checked against a manifest from its index
+entry alone; an entry written before they existed has none of them (no manifest). A fit packed again (e.g. spectra added later) gets a
 new entry pointing at its new members and keeps the replaced one as "prev" (used if the new one is
 found damaged); tar keeps both copies, `tar -x` (which keeps the last) the newer one.
 
@@ -56,6 +60,19 @@ END_MARKER = b"\0" * (2 * BLOCK)
 SUFFIXES = ("_postprocess.log", "_draws.npz", "_post.h5", ".json", ".log")
 PREV_LOG = re.compile(r"\.log\.prev\d+$")
 NAME_RE = re.compile(r"^(\d+)-(\d+)$")
+
+
+#: the keys of an index entry that describe the fit (append copies them from the fit's info)
+ENTRY_KEYS = ("state", "spectra", "prior", "logZ", "reason", "manifest", "prior_sha256", "band_set")
+
+
+def fit_record(js):
+    """The index entry's keys taken from a fit's json (dict): manifest (the run manifest's
+    sha256, or None), prior_sha256 (prior.file_sha256) and band_set (photometry.band_set)."""
+    m = js.get("manifest")
+    return {"manifest": m.get("sha256") if isinstance(m, dict) else (m or None),
+            "prior_sha256": (js.get("prior") or {}).get("file_sha256"),
+            "band_set": (js.get("photometry") or {}).get("band_set")}
 
 
 class ShardError(Exception):
@@ -184,7 +201,8 @@ def committed(idx):
 
 def append(tar_path, idx_path, fits, extras=(), job="", expect=None):
     """Append fits to the shard, crash-safely (module doc). fits: list of
-    (stem, info, files): info = {"state", "spectra", "prior", "logZ", "reason"}, files = list of
+    (stem, info, files): info = {"state", "spectra", "prior", "logZ", "reason", "manifest",
+    "prior_sha256", "band_set"} (ENTRY_KEYS; those absent are left out), files = list of
     (suffix, local path); extras: list of (member name, local path). One fit's files are in memory
     at a time (read, crc32, written). A fit whose files cannot all be read is skipped (and
     returned in "skipped"). expect: committed() of the index this element last wrote or read; if
@@ -252,7 +270,7 @@ def append(tar_path, idx_path, fits, extras=(), job="", expect=None):
         if stem in skipped_names:
             continue
         n_fits += 1
-        e = {k: info[k] for k in ("state", "spectra", "prior", "logZ", "reason") if k in info}
+        e = {k: info[k] for k in ENTRY_KEYS if k in info}
         e.update(job=job, packed_utc=when, m={s: placed[(stem, s)] for s, _ in files})
         old = idx["fits"].get(stem)
         if old is not None:                      # kept: used if the new entry is ever found damaged

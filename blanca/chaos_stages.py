@@ -50,6 +50,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the code folder
+from minerva_nss.utils import fit_stem                                          # noqa: E402
+
 E = os.environ
 L, WORK, RES = E.get("L", ""), E.get("WORK", ""), E.get("RES", "")
 RESTART = int(E.get("RESTART", "0"))
@@ -176,8 +179,8 @@ class Pass:
             try:
                 for line in open(self.p(li)):
                     f = line.split()
-                    if len(f) == 4:
-                        out.append(f"{f[1]}_{f[2]}_seed{f[3]}")
+                    if len(f) in (4, 5):               # CATALOG ID PRIOR SEED [BANDSET]
+                        out.append(fit_stem(f[1], f[2], f[3], f[4] if len(f) == 5 else None))
             except OSError:
                 pass
         return out

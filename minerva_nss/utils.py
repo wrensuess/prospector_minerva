@@ -6,7 +6,9 @@ efsps), so pipeline_status.py and shards.py can use them on a login node.
   weighted_percentiles, weighted_quantiles, kish_ess, WEIGHT_KEEP   posterior summaries
   write_atomic, retry               crash-safe writes and reads that tolerate a flaky filesystem
   git, git_commit                   commit look-up of a checkout
-  fit_stem, parse_stem              the <id>_<prior>_seed<S> name of one fit's files
+  BAND_SET_NAMES                    the band sets a fit can use (read_photometry.py defines them)
+  EMULATOR_PATH                     the emulator file the fits load
+  fit_tag, fit_stem, parse_stem     the <id>_<prior>_<band set>_seed<S> name of one fit's files
   unfinished_stems                  the fits of a running pass that have not ended
 """
 import os
@@ -31,6 +33,8 @@ PRIOR_FILES_DIR = os.path.join(PACKAGE_DIR, "prior_files")
 # ------------------------------------------------------------------ efsps-photfit
 #: the folder holding the efsps_photfit package (a clone of efsps-photfit)
 EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
+#: the emulator file every fit loads (its md5 is recorded with each fit and in a run manifest)
+EMULATOR_PATH = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 
 
 def add_efsps_to_path():
@@ -139,26 +143,56 @@ def git_commit(path):
 
 
 # ------------------------------------------------------------------ fit names
-#: <id>_<prior tag>_seed<S>: the id has no "_" in it; the prior tag may
+#: the band sets (read_photometry.BAND_SETS says which bands each fits), shortest first
+BAND_SET_NAMES = ("bb", "bb_mb", "bb_mb_miri")
+#: <id>_<prior tag>_seed<S>: the id has no "_" in it; the prior tag may, and ends in
+#: _<band set> for a fit made with one
 STEM_RE = re.compile(r"^(?P<id>[^_]+)_(?P<prior>.+)_seed(?P<seed>-?\d+)$")
 
 
-def fit_stem(obj_id, prior, seed):
-    """The base name of one fit's files: <id>_<prior>_seed<seed>."""
-    return f"{obj_id}_{prior}_seed{seed}"
+def split_band_set(prior_tag):
+    """(prior, band set) of the part of a fit's name between id and seed: a trailing
+    _bb, _bb_mb or _bb_mb_miri is the band set; (prior_tag, None) if there is none."""
+    for b in sorted(BAND_SET_NAMES, key=len, reverse=True):
+        if prior_tag.endswith("_" + b) and len(prior_tag) > len(b) + 1:
+            return prior_tag[:-len(b) - 1], b
+    return prior_tag, None
+
+
+def fit_tag(prior, seed, band_set=None):
+    """The part of a fit's name after its id: <prior>_<band set>_seed<seed>, or
+    <prior>_seed<seed> without a band set. A prior name ending in a band set's name is refused
+    (ValueError): names would be ambiguous."""
+    if split_band_set(prior)[1] is not None:
+        raise ValueError(f"prior name {prior!r} ends in a band set's name "
+                         f"({', '.join('_' + b for b in BAND_SET_NAMES)}): fit names would be "
+                         "ambiguous; rename the prior file")
+    if band_set is not None and band_set not in BAND_SET_NAMES:
+        raise ValueError(f"unknown band set {band_set!r}: one of {', '.join(BAND_SET_NAMES)}")
+    return f"{prior}_{band_set}_seed{seed}" if band_set else f"{prior}_seed{seed}"
+
+
+def fit_stem(obj_id, prior, seed, band_set=None):
+    """The base name of one fit's files: <id>_<prior>_<band set>_seed<seed>, or
+    <id>_<prior>_seed<seed> without a band set (fits made before band sets). See fit_tag."""
+    return f"{obj_id}_{fit_tag(prior, seed, band_set)}"
 
 
 def parse_stem(stem):
-    """(id, prior, seed) of a fit's base name, or None if it is not one."""
+    """(id, prior, seed, band set) of a fit's base name (band set None for a name without one),
+    or None if it is not one."""
     m = STEM_RE.match(stem)
-    return (m.group("id"), m.group("prior"), int(m.group("seed"))) if m else None
+    if not m:
+        return None
+    prior, band_set = split_band_set(m.group("prior"))
+    return m.group("id"), prior, int(m.group("seed")), band_set
 
 
 # ------------------------------------------------------------------ a pass of the job script
 def unfinished_stems(pass_dir, lists=("w.fit", "w.post")):
-    """The fits named in a pass folder's task lists (w.fit, w.post: lines CATALOG ID PRIOR SEED)
-    that have not ended: no <stem>.rc and no <stem>.skip in the pass folder. A missing list
-    counts as empty."""
+    """The fits named in a pass folder's task lists (w.fit, w.post: lines CATALOG ID PRIOR SEED
+    BANDSET, or CATALOG ID PRIOR SEED for fits named without a band set) that have not ended:
+    no <stem>.rc and no <stem>.skip in the pass folder. A missing list counts as empty."""
     out = set()
     for k in lists:
         try:
@@ -167,8 +201,8 @@ def unfinished_stems(pass_dir, lists=("w.fit", "w.post")):
         except FileNotFoundError:
             continue
         for f in rows:
-            if len(f) == 4:
-                s = fit_stem(f[1], f[2], f[3])
+            if len(f) in (4, 5):
+                s = fit_stem(f[1], f[2], f[3], f[4] if len(f) == 5 else None)
                 if not (os.path.exists(os.path.join(pass_dir, s + ".rc")) or
                         os.path.exists(os.path.join(pass_dir, s + ".skip"))):
                     out.add(s)

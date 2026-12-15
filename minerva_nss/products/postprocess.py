@@ -435,6 +435,24 @@ def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAW
             "chi2_bestfit": pr["chi2"], "file": os.path.basename(out_path)}
 
 
+#: WFC3/UVIS columns (MINERVA's "u" names) that the photometry reader of fits made before band
+#: sets did not read
+UVIS_UNREAD_BEFORE_BAND_SETS = ("f275wu", "f336wu")
+
+
+def fit_bands(catalog, photometry):
+    """(band set, bands) to read a fit's photometry as the fit read it, from its json's
+    "photometry" block: its band set (bands None: all of them); for a json from before band sets,
+    bb_mb_miri or bb_mb by its include_miri, with exactly the bands the reader of then read (the
+    band set's bands of the catalogue less the UVIS "u" columns), masked ones included."""
+    if photometry.get("band_set"):
+        return photometry["band_set"], None
+    from minerva_nss.fit.read_photometry import catalog_filters
+    band_set = "bb_mb_miri" if photometry.get("include_miri") else "bb_mb"
+    return band_set, [f["emulator_band"] for f in catalog_filters(catalog, band_set)[0]
+                      if f["column"] not in UVIS_UNREAD_BEFORE_BAND_SETS]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--catalog", required=True)
@@ -449,10 +467,11 @@ def main():
                         "made before prior files existed, which store none (their own "
                         "settings.fix_z / z_window are applied); given with a stored prior, it must "
                         "match it or the file it came from")
-    p.add_argument("--include-miri", action="store_true",
-                   help="fit's photometry had MIRI; default: as recorded in the fit's json "
-                        "(photometry.include_miri), so reruns use the fit's own band set")
+    p.add_argument("--include-miri", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args()
+    if args.include_miri:
+        raise SystemExit("REFUSED: --include-miri is no longer an option: the band set comes from "
+                         "the fit's json (use --band-set bb_mb_miri when fitting)")
     from minerva_nss.fit.read_photometry import read_photometry
     from minerva_nss.fit.build_model import build
     stem = args.npz[:-4] if args.npz.endswith(".npz") else args.npz
@@ -461,9 +480,9 @@ def main():
     if summary.get("status", "ok") != "ok":            # run_fits.STATUSES; a json without one is ok
         raise SystemExit(f"{js}: fit status {summary['status']}; only status ok fits are "
                          "postprocessed (the posterior of the others is incomplete)")
-    include_miri = args.include_miri or bool((summary.get("photometry") or {}).get("include_miri"))
-    phot = read_photometry(args.catalog, [args.id], include_miri=include_miri)[0]
     used = summary.get("bands_used")
+    band_set, bands = fit_bands(args.catalog, summary.get("photometry") or {})
+    phot = read_photometry(args.catalog, [args.id], band_set=band_set, bands=bands)[0]
     if used is not None and [b for b, ok in zip(phot.bands, phot.valid) if ok] != list(used):
         raise SystemExit(f"{args.catalog} {args.id}: bands {phot.bands} differ from the fit's "
                          f"bands_used {used}")

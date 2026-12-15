@@ -321,7 +321,7 @@ def main():
     r = subprocess.run([sys.executable, "-m", "minerva_nss.fit.run_fits", "--catalog", bad_cat,
                         "--id", "25665", "--priors", zfile, "--tag", "badz", "--out", tmp],
                        capture_output=True, text=True, cwd=HERE)
-    js = os.path.join(tmp, "25665_badz.json")
+    js = os.path.join(tmp, "25665_badz_bb_mb.json")   # run_fits.py's default band set
     st = json.load(open(js)) if os.path.exists(js) else {}
     check("run_fits.py: invalid catalogue redshift -> status bad_input, exit 0",
           r.returncode == 0 and st.get("status") == "bad_input" and "-99" in st.get("reason", ""),

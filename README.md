@@ -97,17 +97,18 @@ Mac, conda route) and passed; the pip route was not rerun that day. MINERVA phot
 python -m minerva_nss.fit.run_fits --catalog <catalogue.fits> --id <id> --seed 0 --out results --tag test
 ```
 
-That is the production setting; no other option is needed. It reads every band the emulator
-knows, without MIRI. Add `--include-miri` only for the MIRI run (mophongo fluxes, error never
+That is the production setting; no other option is needed. It fits the band set `bb_mb`: the
+HST and JWST wide bands and the JWST medium bands, without MIRI. `--band-set bb` fits the wide
+bands only; `--band-set bb_mb_miri` adds MIRI, only for the MIRI run (mophongo fluxes, error never
 below the aperture error). Add `--priors minerva_nss/prior_files/<name>.toml` to use another prior file.
 
-Outputs in `results/`:
+Outputs in `results/`, named with the band set (here `<id>_test_bb_mb`):
 
 | File | Content |
 |---|---|
-| `<id>_<tag>.json` | summary: `status` (`ok`, or why not), logZ, percentiles of every parameter, bands used, **the full prior and its hash**, code and emulator versions, CPU, timings |
-| `<id>_<tag>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `generate_spectra.py` has run |
-| `<id>_<tag>.npz` | every weighted sample (~14 MB); skip with `--no-full-npz` |
+| `<id>_<tag>_<bandset>.json` | summary: `status` (`ok`, or why not), logZ, percentiles of every parameter, band set and bands used, **the full prior and its hash**, code and emulator versions, CPU, timings |
+| `<id>_<tag>_<bandset>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `generate_spectra.py` has run |
+| `<id>_<tag>_<bandset>.npz` | every weighted sample (~14 MB); skip with `--no-full-npz` |
 | `<id>_<tag>.log` | the fit's log |
 
 Only a fit with `"status": "ok"` is used downstream.
@@ -252,27 +253,36 @@ of §3 makes them. Each array element
 restarts itself after preemption or a time limit and redoes only what is missing, so the same
 three steps apply whatever happens in between:
 
-1. submit the array (`blanca/tasklist_layout.sbatch`, with
-   `RESULTS_ROOT=/scratch/alpine/$USER/nss_results`);
-2. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
-   ~10 s plus the wait for a slot);
-3. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
+1. write the run's manifest (`python -m minerva_nss.production_run.run_manifest write`, seconds):
+   one small JSON that fixes the run name, `RESULTS_ROOT`, the task list, the catalogues, the band
+   set, the sampler and product settings, the prior files, the seed (one for every galaxy of the
+   run), the code commits, the emulator and the library versions;
+2. submit the array (`blanca/tasklist_layout.sbatch`, with `MANIFEST=<the manifest>`): every fit
+   is made under the manifest, and an element whose node, files or settings do not match it
+   stops before any work;
+3. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
+   ~10 s plus the wait for a slot; `run_manifest check` also checks every finished fit against
+   the manifest);
+4. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
+
+The commands are in [`blanca/README.md`](blanca/README.md), "The run manifest".
 
 **Where the results are.** Each element works on its node's own disk and packs its finished
 fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
 (task-list lines first to last), with an index next to it, `<first>-<last>.idx.json`, that
 lists every fit in it. The tar is an ordinary uncompressed tar; inside it each fit has the
-usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5`, `_draws.npz`.
+usual files under `<PRIOR>/`: `<ID>_<PRIOR>_<BANDSET>_seed<S>.json`, `.log`, `_post.h5`,
+`_draws.npz`. The run's manifest is `RESULTS_ROOT/<RUN>/manifest.json`.
 `pipeline_status.py` and `make_catalog.py` read the fits inside the shards directly, so
 nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
-are still read the same way.
+and before manifests (names `<ID>_<PRIOR>_seed<S>`, no band set) are still read the same way.
 
 **Reading a fit's posterior.** `_draws.npz` holds 2,000 weighted points, not equal-weight
 draws, so never take `np.percentile` of its columns. Use the reader:
 
 ```python
 from minerva_nss.products import posterior_store
-d = posterior_store.load_draws("<ID>_<PRIOR>_seed0_draws.npz")
+d = posterior_store.load_draws("<ID>_<PRIOR>_<BANDSET>_seed0_draws.npz")
 d.percentiles("zred")            # 16, 50, 84
 d.prob("zred", 9)                # P(z > 9)
 d.pz(edges)                      # p(z) on your grid
@@ -292,8 +302,8 @@ effective sample size; a few percent, more at z > 4).
 
 ```bash
 tar -tf shards/<first>-<last>.tar | head
-tar -xOf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>.json
-tar -xf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>_post.h5
+tar -xOf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>.json
+tar -xf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>_post.h5
 ```
 
 The first lists the members, the second prints a fit's summary, the third writes its

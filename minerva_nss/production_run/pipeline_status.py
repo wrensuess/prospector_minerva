@@ -2,7 +2,21 @@
 
 Run by blanca/tasklist_layout.sbatch before and after each stage, and by hand to check a run.
 Each task-list line CATALOG ID PRIOR SEED (PRIOR names minerva_nss/prior_files/<PRIOR>.toml) is one fit, with stem
-<PRIOR>/<ID>_<PRIOR>_seed<SEED>, under RES = <RESULTS_ROOT>/<RUN> (default <root>/results/<RUN>).
+<PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<SEED> under a run manifest (BANDSET: the manifest's band set),
+or <PRIOR>/<ID>_<PRIOR>_seed<SEED> for a run made before manifests, under RES =
+<RESULTS_ROOT>/<RUN> (default <root>/results/<RUN>).
+
+The run manifest (run_manifest.py): --manifest FILE; by hand without it, the run folder's own
+RES/manifest.json if there is one (the job script copies it there), else none (an older run: the
+names without a band set, and none of the refusals below). Under a manifest the run is refused
+(exit 19, everything refused listed) if: the task list is not the manifest's (another sha256 or
+line count, or a line naming a catalogue or prior the manifest does not have, or another seed than
+its seed rule's); a prior file's content now hashes differently from the manifest's copy; the run
+folder holds another manifest; or a finished fit (an index entry or a json on disk, under its own
+name, another band set's name or a name without a band set) was made under another manifest or
+none, or with another prior hash or band set: state OTHER_MANIFEST. In a job (--local) the task
+list and prior files are checked by --prepare (the element's start); the job script stops the
+element (exit 9) on exit 19.
 
 Where results are. Each array element packs its finished fits into one shard (shards.py),
 RES/shards/<first>-<last>.tar plus its index <first>-<last>.idx.json; a packed fit is DONE,
@@ -27,6 +41,9 @@ States, from the files alone (nothing a killed process could leave half written 
             Final: never retried, never a failure. Delete the json to retry it.
   GAVE_UP   the stage already failed --max-fails times.
   PACK      job mode only: finished on local disk, not in the shard yet.
+  OTHER_MANIFEST  under a manifest: finished, but made under another manifest or none (see above).
+            Never counted done and never refitted: a run's results all come from one manifest;
+            start a new RUN, or delete those results.
 A json is fitted if it has "status": "ok" and a "logZ", or no "status", a "logZ" and no
 "timed_out": true.
 
@@ -66,10 +83,12 @@ next to a new _post.h5.
     python -m minerva_nss.production_run.pipeline_status ... --record-failures fits PREFIX.fit PREFIX.post
     python -m minerva_nss.production_run.pipeline_status ... --record-failures spectra PREFIX.spec.0 PREFIX.spec.1 ...
     # by hand: the state of a whole run (no --first/--last: every line); read-only
-    python -m minerva_nss.production_run.pipeline_status --root R --run RUN --tasklist T [--results-root D] [--spectra 0] [--list] [--verify]
+    python -m minerva_nss.production_run.pipeline_status --root R --run RUN --tasklist T [--results-root D] [--manifest M] [--spectra 0] [--list] [--verify]
     # in the job script (tasklist_layout.sbatch), on the element's node-local folder L:
-    python -m minerva_nss.production_run.pipeline_status ... --first F --last G --local L --job-ref J --prepare
-    python -m minerva_nss.production_run.pipeline_status ... --first F --last G --local L --job-ref J --pack [--lock-wait S]
+    python -m minerva_nss.production_run.pipeline_status ... --manifest L/manifest.json --first F --last G --local L --job-ref J --prepare
+    python -m minerva_nss.production_run.pipeline_status ... --manifest L/manifest.json --first F --last G --local L --job-ref J --pack [--lock-wait S]
+The work lists' lines (PREFIX.fit, PREFIX.post) are CATALOG ID PRIOR SEED BANDSET under a manifest,
+CATALOG ID PRIOR SEED without one.
 
 Exit status (chosen not to collide with Python's 1 = uncaught exception and 2 = usage error):
    0  every fit DONE or BAD_INPUT (--record-failures: failures recorded normally)
@@ -83,7 +102,11 @@ Exit status (chosen not to collide with Python's 1 = uncaught exception and 2 = 
       written; the job script requeues the element, whose next start repairs and re-reads it)
   17  --prepare: the shared filesystem keeps failing reads (nothing changed; requeue)
   18  --prepare: another shard of the run overlaps this element's lines (CHUNK changed in a run)
-Imports only h5py and shards.py (no numpy, jax or efsps), so it starts fast.
+  19  the run is refused under its manifest (listed; see above): an unusable manifest, a task list
+      or prior file that is not the manifest's, another manifest in the run folder, or fits in
+      state OTHER_MANIFEST
+Imports h5py, shards.py and run_manifest.py (no jax; efsps only to hash prior files under a
+manifest), so it starts fast.
 """
 import argparse
 import ast
@@ -94,12 +117,20 @@ import sys
 import time
 import zipfile
 
+from minerva_nss.production_run import run_manifest as RM
 from minerva_nss.production_run import shards as SH
-from minerva_nss.utils import PACKAGE_DIR, fit_stem, retry, unfinished_stems, write_atomic
+from minerva_nss.utils import (BAND_SET_NAMES, PACKAGE_DIR, fit_stem, parse_stem, retry,
+                               unfinished_stems, write_atomic)
 
 EXIT_DONE, EXIT_WORK_LEFT, EXIT_GAVE_UP, EXIT_BREAKER, EXIT_BAD_TASKLIST = 0, 10, 11, 12, 13
 EXIT_PACK_FAILED, EXIT_PACK_BUSY = 14, 15
-EXIT_PACK_CONFLICT, EXIT_SHARED_IO, EXIT_OVERLAP = 16, 17, 18
+EXIT_PACK_CONFLICT, EXIT_SHARED_IO, EXIT_OVERLAP, EXIT_MANIFEST = 16, 17, 18, 19
+#: a run folder's own copy of its manifest (the job script writes it)
+MANIFEST_NAME = "manifest.json"
+#: Run(manifest=AUTO): by hand, the run folder's own manifest if it has one; in a job, none
+AUTO = "auto"
+#: refused fits and reasons printed, at most
+SHOW_REFUSED = 20
 FAILED_STATUSES = ("timed_out", "capped", "nonfinite")
 READ_WAITS = (0.5, 1.0, 2.0)          # seconds between read attempts of a present file
 H5_TIMEOUT = 60.0                     # s for one look inside a _post.h5 (a damaged file can hang HDF5)
@@ -355,11 +386,12 @@ def read_tasklist(path, first=None, last=None):
 
 class Fit:
     __slots__ = ("line", "stem", "state", "stage", "notes", "reason", "where", "pack_as",
-                 "spectra", "logz")
+                 "spectra", "logz", "record")
 
     def __init__(self, line, stem):
         self.line, self.stem, self.state, self.stage, self.notes, self.reason = line, stem, None, None, [], ""
         self.where, self.pack_as, self.spectra, self.logz = "files", None, False, None
+        self.record = {}                               # shards.fit_record of its json, once read
 
 
 class Run:
@@ -372,10 +404,15 @@ class Run:
     DIR/res/<PRIOR>/, the element's shard index is the copy DIR/index.json (kept by --prepare and
     --pack), fits finished in the per-file layout are in DIR/elsewhere.json, and failure counts
     are read from the mirror DIR/state/. Nothing on the shared filesystem is read then, except by
-    --prepare and --pack."""
+    --prepare and --pack.
+
+    manifest: the run manifest (a path, or a manifest already loaded), None, or AUTO (by hand: the
+    run folder's own RES/manifest.json if there is one; in a job: none). Under a manifest the
+    fits' names carry its band set and finished fits made otherwise are OTHER_MANIFEST (foreign).
+    An unusable manifest raises run_manifest.ManifestError."""
 
     def __init__(self, root, run, tasklist, first=None, last=None, results_root=None, waits=READ_WAITS,
-                 local=None, shard=None, load_shards=True, verify=False):
+                 local=None, shard=None, load_shards=True, verify=False, manifest=AUTO):
         self.root, self.run, self.waits = root, run, waits
         self.res = os.path.join(results_root or os.path.join(root, "results"), run)
         self.state_dir = os.path.join(self.res, ".state")
@@ -391,14 +428,54 @@ class Run:
         self.elsewhere = {}                            # stem -> {"state", "reason"} (job only)
         self.shard_problems = []                       # (shard, what is wrong)
         self.n_shards = 0
+        self.manifest_path = None
+        if manifest == AUTO:
+            own = os.path.join(self.res, MANIFEST_NAME)
+            manifest = own if not local and os.path.exists(own) else None
+        if isinstance(manifest, str):
+            self.manifest_path, manifest = manifest, RM.load(manifest)
+        self.manifest = manifest
+        self.band_set = manifest["defines"]["band_set"]["name"] if manifest else None
         if local:
             self.load_local()
         elif load_shards:
             self.load_shards(verify)
 
     def stem(self, line):
-        cat, i, prior, seed = line
-        return os.path.join(self.files_res, prior, fit_stem(i, prior, seed))
+        cat, i, prior, seed = line[:4]
+        return os.path.join(self.files_res, prior, fit_stem(i, prior, seed, self.band_set))
+
+    def task_line(self, line):
+        """A task line as the work lists write it: CATALOG ID PRIOR SEED, and BANDSET under a
+        manifest."""
+        return " ".join(list(line[:4]) + ([self.band_set] if self.band_set else []))
+
+    def foreign(self, line):
+        """Under a manifest: why this line's fit, finished but not made under the manifest,
+        cannot count (str), or None. Looked for under its own name and under the names of the
+        other band sets and of no band set (fits made before band sets): its shard index entry,
+        what --prepare found in the per-file layout (job), its json on disk."""
+        if self.manifest is None:
+            return None
+        cat, i, prior, seed = line[:4]
+        d = os.path.join(self.files_res, prior)
+        for b in (self.band_set,) + tuple(x for x in (None,) + BAND_SET_NAMES if x != self.band_set):
+            name = fit_stem(i, prior, seed, b)
+            pk = self.packed.get(name)
+            if pk is not None:
+                why = RM.check_fit_record(self.manifest, pk[0])
+                if why:
+                    return f"{name} in shard {pk[1]}: {why}"
+            el = self.elsewhere.get(name)
+            if el is not None and el.get("state") == "OTHER_MANIFEST":
+                return el.get("reason", "")
+            js_path = os.path.join(d, name + ".json")
+            if self.has(js_path):
+                kind, _, js = json_info(js_path, self.waits)
+                why = RM.check_fit_record(self.manifest, js) if kind in ("ok", "bad_input") else None
+                if why:
+                    return f"{name}.json: {why}"
+        return None
 
     # shards --------------------------------------------------------------------------------
     def load_local(self):
@@ -517,6 +594,10 @@ class Run:
         a fit whose node-local files are finished but not yet in the shard is PACK (pack_as says
         DONE or BAD_INPUT)."""
         fit = Fit(line, self.stem(line))
+        why = self.foreign(line)
+        if why:
+            fit.state, fit.reason = "OTHER_MANIFEST", why
+            return fit
         stem = fit.stem
         base = os.path.basename(stem)
         pk = self.packed.get(base)
@@ -543,6 +624,8 @@ class Run:
                 fit.notes.append(f"removed stale {', '.join(gone)}")
         js_path = stem + ".json"
         kind, detail, js = json_info(js_path, self.waits) if self.has(js_path) else ("absent", "", None)
+        if kind in ("ok", "bad_input"):
+            fit.record = SH.fit_record(js)
         if kind == "bad_input":
             fit.state, fit.reason = "BAD_INPUT", detail
             return self._unpacked(fit)
@@ -794,13 +877,14 @@ def record_failures(r, stage, lists, rc_dir=None, breaker_min=5, breaker_frac=0.
 # ------------------------------------------------------------------------- shards (job mode)
 def validate_members(members, tmpdir):
     """A fit's state from its files' bytes (members = {suffix: bytes}), with the same checks as
-    for files on disk: {"state", "spectra", "logZ", "reason"} or None if it is not finished."""
+    for files on disk: {"state", "spectra", "logZ", "reason"} and the json's shards.fit_record
+    (manifest, prior_sha256, band_set), or None if it is not finished."""
     raw = members.get(".json")
     if raw is None:
         return None
     kind, det, js = json_kind(raw)
     if kind == "bad_input":
-        return {"state": "BAD_INPUT", "spectra": False, "reason": det}
+        return dict(SH.fit_record(js), state="BAD_INPUT", spectra=False, reason=det)
     if kind != "ok" or "_post.h5" not in members:
         return None
     os.makedirs(tmpdir, exist_ok=True)
@@ -814,7 +898,7 @@ def validate_members(members, tmpdir):
             os.remove(tmp)
     if st not in ("post", "spectra"):
         return None
-    return {"state": "DONE", "spectra": st == "spectra", "logZ": js.get("logZ")}
+    return dict(SH.fit_record(js), state="DONE", spectra=st == "spectra", logZ=js.get("logZ"))
 
 
 def _extract(tarp, entry, stem, dest):
@@ -860,7 +944,8 @@ def _continue_packed(r, spectra, own, tarp, out):
     r.packed and extracted onto local disk, so their spectra are added. How many."""
     continued = 0
     for s, (e, name) in list(r.packed.items()):
-        if s in own and e.get("state") == "DONE" and spectra and not e.get("spectra"):
+        if s in own and e.get("state") == "DONE" and spectra and not e.get("spectra") \
+                and not (r.manifest and RM.check_fit_record(r.manifest, e)):
             del r.packed[s]
             try:
                 _extract(tarp, e, s, os.path.dirname(r.stem(own[s])))
@@ -872,18 +957,18 @@ def _continue_packed(r, spectra, own, tarp, out):
 
 def _from_file_layout(r, spectra, own, elsewhere):
     """Fits in the per-file layout RES/<PRIOR>/<stem>.* (runs written without shards; read
-    only): finished ones go into elsewhere, SPEC/POST ones are copied to local disk to continue.
-    How many were copied."""
+    only): finished ones (and, under a manifest, those made under another: OTHER_MANIFEST) go
+    into elsewhere, SPEC/POST ones are copied to local disk to continue. How many were copied."""
     continued = 0
     if not any(os.path.isdir(os.path.join(r.res, line[2])) for line in r.lines):
         return continued
     old = Run(r.root, r.run, r.tasklist, r.first, r.last, r.results_root, waits=r.waits,
-              load_shards=False)
+              load_shards=False, manifest=r.manifest)
     for s, line in own.items():
         if s in r.packed or s in elsewhere:
             continue
         f = old.classify(line, spectra=spectra, max_fails=10 ** 9)
-        if f.state in ("DONE", "BAD_INPUT"):
+        if f.state in ("DONE", "BAD_INPUT", "OTHER_MANIFEST"):
             elsewhere[s] = {"state": f.state, "reason": f.reason, "from": "files"}
         elif f.state in ("SPEC", "POST"):
             dest = os.path.dirname(r.stem(line))
@@ -931,6 +1016,14 @@ def _prepare(r, spectra, job_ref, verify, out):
     continued += _from_file_layout(r, spectra, own, elsewhere)
     mirrored = _mirror_state(r, own, job_ref)
     write_atomic(os.path.join(r.local, "elsewhere.json"), json.dumps(elsewhere).encode(), makedirs=True, fsync=False)
+    r.elsewhere = elsewhere
+    foreign = [(line, why) for line in r.lines for why in (r.foreign(line),) if why]
+    if foreign:
+        _list_foreign(foreign, out)
+        out(f"prepare: REFUSED: {len(foreign)} fit(s) of lines {r.first}-{r.last} were made under "
+            f"another manifest (or none), not this run's {r.manifest['sha256']}: results under another "
+            "manifest; start a new RUN or delete them. Nothing is refitted")
+        return EXIT_MANIFEST
     n_spec = sum(1 for e, _ in r.packed.values() if e.get("spectra"))
     out(f"prepare: shard {r.shard}: {len(r.packed)} fit(s) of this element packed ({n_spec} with "
         f"spectra){'; ' + '; '.join(notes) if notes else ''}; {len(elsewhere)} finished elsewhere; "
@@ -988,7 +1081,7 @@ def _fit_files(r, fit, base, line):
         (["_post.h5"] if fit.pack_as == "DONE" else []) + \
         [f".log.prev{k}" for k in range(1, prev.get(base, 0) + 1)]
     files = [(suf, os.path.join(d, base + suf)) for suf in sufs if base + suf in names]
-    info = {"state": fit.pack_as, "spectra": fit.spectra, "prior": line[2], "logZ": fit.logz}
+    info = dict(fit.record, state=fit.pack_as, spectra=fit.spectra, prior=line[2], logZ=fit.logz)
     if fit.reason:
         info["reason"] = fit.reason
     return base, info, files
@@ -1102,6 +1195,56 @@ def pack(r, spectra, job_ref="", lock_wait=600.0, max_fails=3, out=print):
 
 
 
+# ------------------------------------------------------------------------- the run manifest
+def manifest_refusals(r):
+    """[reasons] the run cannot go on under its manifest r.manifest: the task list is not the
+    manifest's (sha256, line count, a line's catalogue, prior or seed), a prior file's content
+    hashes differently from the manifest's copy, or (by hand) the run folder holds another
+    manifest."""
+    out = RM.check_tasklist(r.manifest, r.tasklist) + RM.check_prior_files(r.manifest)
+    own = os.path.join(r.res, MANIFEST_NAME)
+    if not r.local and r.manifest_path != own and os.path.exists(own):
+        try:
+            other = RM.load(own)["sha256"]
+        except RM.ManifestError as e:
+            other = f"unusable: {e}"
+        if other != r.manifest["sha256"]:
+            out.append(f"the run folder holds another manifest ({own}, sha256 {other}), not "
+                       f"{r.manifest_path or 'the one given'} ({r.manifest['sha256']})")
+    return out
+
+
+def _list_foreign(foreign, out=print):
+    """The fits made under another manifest: [(task line, reason)], the first SHOW_REFUSED."""
+    for line, why in foreign[:SHOW_REFUSED]:
+        out(f"  OTHER_MANIFEST {' '.join(line[:4])}: {why}")
+    if len(foreign) > SHOW_REFUSED:
+        out(f"  ... and {len(foreign) - SHOW_REFUSED} more")
+
+
+def fit_records(res, waits=READ_WAITS):
+    """The finished fits of a run folder as run_manifest.check_fit_records takes them:
+    ({name: shard index entry or fit json}, [(shard, what is wrong)]): every entry of every
+    shard index in RES/shards, and every fitted or bad_input json of the per-file layout
+    RES/<PRIOR>/ that is not in a shard."""
+    fits, problems, _ = SH.read_fits(SH.shard_dir(res))
+    recs = {f"{name} (shard {sh})": e for name, (e, sh) in fits.items()}
+    try:
+        folders = sorted(os.listdir(res))
+    except FileNotFoundError:
+        folders = []
+    for d in folders:
+        p = os.path.join(res, d)
+        if d.startswith(".") or d == os.path.basename(SH.shard_dir(res)) or not os.path.isdir(p):
+            continue
+        for n in sorted(os.listdir(p)):
+            if n.endswith(".json") and n[:-5] not in fits and parse_stem(n[:-5]):
+                kind, _, js = json_info(os.path.join(p, n), waits)
+                if kind in ("ok", "bad_input"):
+                    recs[f"{d}/{n}"] = js
+    return recs, problems
+
+
 # ------------------------------------------------------------------------- main
 def _parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -1134,13 +1277,18 @@ def _parser():
     p.add_argument("--prepare", action="store_true", help="job start (with --local): see prepare()")
     p.add_argument("--pack", action="store_true", help="job (with --local): see pack()")
     p.add_argument("--lock-wait", type=float, default=600.0, help="--pack: s to wait for another packer")
+    p.add_argument("--manifest", default=None,
+                   help="the run manifest (run_manifest.py); by hand, default: the run folder's own "
+                        "RESULTS_ROOT/RUN/manifest.json if there is one (else none: a run made "
+                        "before manifests)")
     return p
 
 
 def _classify_all(r, a):
     """Every fit's state: {state: [Fit]}, and the notes split into stale files removed and the
     rest [(Fit, note)]; with --list, one line per fit."""
-    keys = ("DONE", "FIT", "POST", "SPEC", "BAD_INPUT", "GAVE_UP") + (("PACK",) if r.local else ())
+    keys = ("DONE", "FIT", "POST", "SPEC", "BAD_INPUT", "GAVE_UP") + (("PACK",) if r.local else ()) \
+        + (("OTHER_MANIFEST",) if r.manifest else ())
     counts = {k: [] for k in keys}
     cleaned, damaged = [], []
     for line in r.lines:
@@ -1174,6 +1322,11 @@ def _report(r, counts, cleaned, damaged):
         print(f"  ... and {len(serious) - 20} more damaged files")
     for f in counts["BAD_INPUT"]:
         print(f"  BAD_INPUT {' '.join(f.line)}: {f.reason} (final; not retried)")
+    if counts.get("OTHER_MANIFEST"):
+        _list_foreign([(f.line, f.reason) for f in counts["OTHER_MANIFEST"]])
+        print(f"!! {len(counts['OTHER_MANIFEST'])} fit(s) made under another manifest (or none), not "
+              f"this run's {r.manifest['sha256']}: never counted done, never refitted. Results under "
+              "another manifest: start a new RUN, or delete them")
     for f in counts["GAVE_UP"]:
         hist = r.fails(f.stem).get("history", [])
         print(f"  GAVE UP {' '.join(f.line)}: {hist[-1] if hist else ''} "
@@ -1186,7 +1339,7 @@ def _write_fit_lists(r, a, counts):
     spectra); with --clean, the stale outputs of the fits to be redone go."""
     for k, key in (("fit", "FIT"), ("post", "POST")):
         with open(f"{a.write}.{k}", "w") as fh:
-            fh.writelines(" ".join(f.line) + "\n" for f in counts[key])
+            fh.writelines(r.task_line(f.line) + "\n" for f in counts[key])
     with open(f"{a.write}.spec", "w") as fh:
         fh.writelines(f.stem + "_post.h5\n" for f in counts["SPEC"])
     if a.clean:
@@ -1216,11 +1369,26 @@ def main(argv=None):
         p.error("--prepare and --pack need --local, --first and --last")
     try:
         r = Run(a.root, a.run, a.tasklist, a.first, a.last, a.results_root, local=a.local,
-                verify=a.verify)
+                verify=a.verify, manifest=a.manifest or AUTO)
     except TaskListError as e:
         print(f"pipeline_status: MALFORMED TASK LIST: {e}")
         return EXIT_BAD_TASKLIST
+    except RM.ManifestError as e:
+        print(f"pipeline_status: MANIFEST REFUSED: {e}")
+        return EXIT_MANIFEST
+    refused = []
+    if r.manifest is not None and (a.prepare or not a.local):    # by hand, and a job's start
+        if not a.local:
+            print(f"pipeline_status: manifest {r.manifest_path} (run {r.manifest['defines']['run']}, "
+                  f"band set {r.band_set}, sha256 {r.manifest['sha256']})")
+        refused = manifest_refusals(r)
+        for why in refused[:SHOW_REFUSED]:
+            print(f"  REFUSED (manifest): {why}")
     if a.prepare:
+        if refused:
+            print(f"prepare: REFUSED: the run is not its manifest's ({len(refused)} reason(s) above); "
+                  "nothing ran")
+            return EXIT_MANIFEST
         return prepare(r, bool(a.spectra), a.job_ref)
     if a.pack:
         return pack(r, bool(a.spectra), a.job_ref, a.lock_wait, a.max_fails)
@@ -1238,6 +1406,12 @@ def main(argv=None):
             _write_fit_lists(r, a, counts)
         else:
             _write_spectra_lists(a, counts)
+    if refused or counts.get("OTHER_MANIFEST"):
+        print(f"pipeline_status: REFUSED under the manifest (exit {EXIT_MANIFEST}): "
+              + "; ".join(([f"{len(refused)} refusal(s)"] if refused else [])
+                          + ([f"{len(counts['OTHER_MANIFEST'])} OTHER_MANIFEST fit(s)"]
+                             if counts.get("OTHER_MANIFEST") else [])))
+        return EXIT_MANIFEST
     if counts["FIT"] or counts["POST"] or counts["SPEC"] or counts.get("PACK"):
         return EXIT_WORK_LEFT
     return EXIT_GAVE_UP if counts["GAVE_UP"] else EXIT_DONE
