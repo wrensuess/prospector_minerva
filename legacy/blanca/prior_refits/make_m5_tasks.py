@@ -2,10 +2,10 @@
 Prospector-beta check. Task lines are CATALOG ID PRIOR SEED (blanca/tasklist_layout.sbatch); PRIOR names a file in
 minerva_nss/prior_files/.
 
-    python blanca/runs/prior_refits/make_m5_tasks.py stage2     [--private DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py stage3     [--private DIR] [--minerva DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py miri       [--catalogs DIR] [--tasks DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py refit57-pb [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py stage2     [--private DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py stage3     [--private DIR] [--minerva DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py miri       [--catalogs DIR] [--tasks DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py refit57-pb [--out FILE]
 
 Locations (no absolute paths here): the private folder comes from --private or $NSS_PRIVATE (the folder holding
 benchmark/v45/); the MINERVA survey folder from --minerva or $MINERVA_SURVEYS (the folder holding UDS/, COSMOS/,
@@ -54,7 +54,7 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "benchmark"))   # make_benchmark_sample.py
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "blanca", "runs", "benchmark"))   # make_benchmark_sample.py
 import make_benchmark_sample as MB  # noqa: E402  (band lists and the reader's valid-flux rule)
 
 PRIORS = ['production', 'leja20_flat_below_1e9', 'leja20_flat_below_knee', 'leja20_counts', 'tophat']

@@ -215,8 +215,7 @@ def apply_nss_priors(model, cfg):
         shaped = mass_prior_for(m_lo, m_hi, cfg.mass_grid_points, mf, fb)
         if shaped is not None:
             model.mprior = shaped
-        tag = "" if fb is None else "_flat_below_" + (fb if isinstance(fb, str) else f"{fb:g}")
-        over["logmass"] = ("mass_function_" + mf + tag, (m_lo, m_hi))
+        over["logmass"] = (cfg.mass_prior_tag, (m_lo, m_hi))
 
     # the redshift prior
     if "zred" in model.col:

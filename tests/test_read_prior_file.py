@@ -1,7 +1,7 @@
 """Tests of read_prior_file.py (prior files) and show_prior.py.
 
- 1. the shipped prior files load; their hashes (production's unchanged); show_prior.py's show and
-    diff run;
+ 1. the shipped prior files load; their hashes (production's, and the previous production's,
+    prod_20261116.toml, unchanged); show_prior.py's show and diff run;
  2. the hash ignores comments, whitespace, section and key order and 0 vs 0.0, changes when any
     number changes; stored records round-trip (from_record); a tampered record, or one made
     with other code constants, is refused;
@@ -21,7 +21,8 @@
     refuses a fixed-z fit; a fit made with another emulator file (md5) is not rebuilt;
  5. efsps_original.toml through build_model.build gives efsps's own FitModel transform BITWISE
     (free z and fixed z);
- 6. production.toml reproduces the stored reference made by the code before prior files
+ 6. prod_20261116.toml (the production prior until production.toml's Leja+20 flat below 10^9)
+    reproduces the stored reference made by the code before prior files
     (test_data/prior_ref_production_652a242.npz, commit 652a242 with its default flags;
     test_data/make_prior_ref_652a242.py): numpy and JAX transforms, JAX log L and MassMarginal's
     log g bitwise; MassMarginal's log L' with the A_V cap within 1e-12 relative (the cap's
@@ -60,6 +61,7 @@ from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR   # noqa: E402
 
 PRIORS = PRIOR_FILES_DIR
 PROD_FILE = os.path.join(PRIORS, "production.toml")
+PREV_FILE = os.path.join(PRIORS, "prod_20261116.toml")     # the previous production prior
 REF = os.path.join(HERE, "tests", "test_data", "prior_ref_production_652a242.npz")
 UNCOVER = os.path.join(DATA_DIR, "uncover_test.csv")
 FAILS = []
@@ -126,17 +128,22 @@ def main():
         check(f"{f}.toml loads", True, f"{c.summary_line()}; sha256 {c.sha256}")
     P = cfgs["production"]
     check("production.toml content hash unchanged",
-          P.sha256 == "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716", P.sha256)
-    check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes",
-          len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0])
+          P.sha256 == "85fa963178a46214a3b7437227d2efa4a8c23874fe2b4be6ee9a25fbc23c508c", P.sha256)
+    check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes, Leja+20 flat below 10^9",
+          len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0]
+          and P.mass_function == "leja20" and P.flat_below == 9.0)
+    PREV = cfgs["prod_20261116"]
+    check("prod_20261116.toml content hash unchanged",
+          PREV.sha256 == "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716", PREV.sha256)
     lines = []
     show_prior.show(P, out=lines.append)
     check("show prints every entry, by section", all(any(l.strip().startswith(n) for l in lines)
                                                     for n in FC.SECTION_OF) and
           all(any(l.strip() == f"[{s}]" for l in lines) for s in FC.SECTIONS) and any("dust2 max" in l for l in lines))
-    lines = []
-    nd = show_prior.diff(cfgs["prod_20261113"], P, out=lines.append)
-    check("diff prod_20261113 vs production: only av_cap", nd == 1 and any("av_cap" in l for l in lines))
+    for a_, b_, what in (("prod_20261113", "prod_20261116", "av_cap"), ("prod_20261116", "production", "logmass")):
+        lines = []
+        nd = show_prior.diff(cfgs[a_], cfgs[b_], out=lines.append)
+        check(f"diff {a_} vs {b_}: only {what}", nd == 1 and any(what in l for l in lines))
 
     # ---- 2. hash -------------------------------------------------------------------------
     print("2. hash")
@@ -233,8 +240,7 @@ def main():
     refused("fixed logmass", sub_line(text, "logmass", "logmass = { fixed = 10.0 }"), "logmass", "free")
     refused("fixed logzsol", sub_line(text, "logzsol", "logzsol = { fixed = 0.0 }"), "logzsol", "MassMarginal")
     refused("fixed SFH ratios", sub_line(text, "logsfr_ratios", "logsfr_ratios = { fixed = 0.0 }"), "logsfr_ratios", "MassMarginal")
-    tophat_text = text.replace('logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20" }',
-                               'logmass = { prior = "uniform", bounds = [6.0, 12.5] }')
+    tophat_text = sub_line(text, "logmass", 'logmass = { prior = "uniform", bounds = [6.0, 12.5] }')
     refused("number_density with the top-hat mass prior",
             sub_line(tophat_text, "zred", 'zred = { prior = "number_density", bounds = [0.001, 15.0] }'),
             "number_density", "mass_function")
@@ -412,12 +418,13 @@ def main():
     lu["fagn_prior"] = "loguniform"
     del lu["nss_prior_overrides"]["fagn"]
     OLD13 = os.path.join(PRIORS, "prod_20261113.toml")
-    for lab, summ, pf, needle in (("an old production fit, production.toml", old, PROD_FILE, None),
+    for lab, summ, pf, needle in (("an old production fit, prod_20261116.toml", old, PREV_FILE, None),
+                                  ("an old production fit, production.toml", old, PROD_FILE, "nss_prior_overrides"),
                                   ("an old two-node fit, prod_20261113.toml", two, OLD13, None),
-                                  ("an old two-node fit, production.toml", two, PROD_FILE, "dust_prior_cfg"),
+                                  ("an old two-node fit, prod_20261116.toml", two, PREV_FILE, "dust_prior_cfg"),
                                   ("an old three-node fit, prod_20261113.toml", old, OLD13, "dust_prior_cfg"),
-                                  ("an old fit with no A_V cap, production.toml", nocap, PROD_FILE, "dust_prior"),
-                                  ("an old log-uniform fagn fit, production.toml", lu, PROD_FILE, "fagn_prior"),
+                                  ("an old fit with no A_V cap, prod_20261116.toml", nocap, PREV_FILE, "dust_prior"),
+                                  ("an old log-uniform fagn fit, prod_20261116.toml", lu, PREV_FILE, "fagn_prior"),
                                   ("an old fit with efsps's own priors, efsps_original.toml", nocap,
                                    os.path.join(PRIORS, "efsps_original.toml"), "fagn_prior")):
         with warnings.catch_warnings(record=True) as wl:
@@ -479,17 +486,17 @@ def main():
         check(f"efsps_original, {lab}: {u.shape[0]} draws bitwise", me.free == raw.free and np.array_equal(a1, b1),
               f"max |d| {np.max(np.abs(a1 - b1)):.1e}")
 
-    print("6. production.toml vs the stored reference of the code before prior files (652a242)")
+    print("6. prod_20261116.toml vs the stored reference of the code before prior files (652a242)")
     ref = np.load(REF)
     worst = {}
     for lab, fzv in (("free", None), ("z0.1", 0.1), ("z2", 2.0), ("z6", 6.0), ("z10.5", 10.5)):
-        m = use_tabulated_mass_prior(build(phot, fzv, None, priors=P))
+        m = use_tabulated_mass_prior(build(phot, fzv, None, priors=PREV))
         u = ref[lab + "_u"]
         ok_names = list(m.free) == list(ref[lab + "_names"])
         got = {"th_np": m.prior_transform(u),
                "th_jx": np.asarray(JaxPriorTransform(m).batch(jnp.asarray(u))),
                "ll_jx": np.asarray(JaxLogLike(m).batch(jnp.asarray(u)))}
-        mm = MassMarginal(m, dust_cap=capd)
+        mm = MassMarginal(m, dust_cap=PREV.dust_cap())
         x, _ = mm.x_from_u(u)
         lp, ll = mm.batch_both(jnp.asarray(x))
         got["mm_logg"], got["mm_ll"] = np.asarray(lp), np.asarray(ll)

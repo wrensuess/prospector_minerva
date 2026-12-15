@@ -1,4 +1,4 @@
-# CANDIDATE, not adopted (M5 mass/redshift prior test): the Leja+20 mass prior made flat in
+# CANDIDATE, not adopted: the Leja+20 mass prior made flat in
 # log M below Leja+20's completeness limit, and redshift weighted by the number of galaxies at
 # each z (zred "galaxy_counts"). Only zred and logmass differ from production.
 #   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/leja20_counts_flat_below_completeness.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]

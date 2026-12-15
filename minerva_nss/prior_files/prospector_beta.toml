@@ -1,6 +1,7 @@
-# CANDIDATE, not adopted (M5 stage 2): Prospector-beta's own redshift prior, as Wang et al. 2023
+# CANDIDATE, not adopted: Prospector-beta's own redshift prior, as Wang et al. 2023
 # ship it: the n(z) table made from the Leja+20 mass function held at z 3, counted above their
-# mass-completeness limit. With the production Leja+20 mass prior. Only zred differs from production.
+# mass-completeness limit. With the Leja+20 mass prior at every mass. zred and logmass differ from
+# production.
 #   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/prospector_beta.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
 
 [redshift]

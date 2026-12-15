@@ -32,13 +32,16 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   run files were cleaned up (the O11 thread; `32b113d`, `34b197c`, `d485c1c`): plain names,
   one job per file, shared helpers written once, and what a review found that could go wrong
   fixed. The same day the run code became the package `minerva_nss/` at the repository
-  root, with the old pipeline's files in `legacy/old_pipeline/` (`02dafd5`; §4, last entry;
-  HANDOFF §4). A fit computes what it did through all three.
-- **Being worked on:** the production mass prior is, for now, Leja+20 made flat below 10⁹
-  (Wren, 2026-12-14; §3.5); it is not yet the content of the production prior file. A
-  close-pair photo-z test for the faint end (Z5 thread; §3.5).
-- **Open:** photo-z still trails eazy (on the stage-2 set 10.3% outliers, 8.7% with a mass
-  prior flat at low mass, eazy 6.3%; §2.4); the split between two redshift solutions moves
+  root, with the old pipeline's files in `legacy/old_pipeline/` (`02dafd5`; §4, 'NSS replaces the fit method…';
+  HANDOFF §4). A fit computes what it did through all three. On 2026-12-15 the production
+  prior file took the mass prior Wren chose, with a fix to the mass integral where the
+  photometry prefers no galaxy (`80bb719`, `7c284b4`; §2.1, §3.5; §4, the three entries from 'The production prior file…'),
+  and the close-pair photo-z test was added (`4a1ded1`; §3.5).
+- **Being worked on:** the run manifest with the band sets and the seed rule (O1 thread)
+  and the compact per-fit file (P2 thread), each built and tested on the Mac on its own
+  branch, not merged (§3.9).
+- **Open:** photo-z still trails eazy (on the stage-2 set 8.7% outliers with the production
+  prior, eazy 6.3%; §2.4); the split between two redshift solutions moves
   from seed to seed by more than any quoted error (§3.2); a narrow solution is found by only
   some seeds in a few galaxies, with no sign of it in a single fit and no fix for now (§3.4);
   NSS reads high at z ≥ 9 until Joel's retrained emulator, which carries the damping wing,
@@ -148,7 +151,26 @@ Tests on the package move (Mac, 2026-12-14; the O11 thread, then the coordinator
   pass, `check_setup` passes and the smoke fit of HANDOFF §3 runs.
 - Not run on Blanca: CURC is down. The comparison is prepared (§3.3).
 
+Tests on the production prior change (Mac, 2026-12-15; the merged tree, by the coordinator):
+- `check_setup` and twelve tests pass: `test_read_prior_file`, `test_apply_priors`,
+  `test_mass_prior_kinds`, `test_reweight`, `test_mass_integrated_likelihood`,
+  `test_dust_prior`, `test_compile_once`, `test_utils`, `test_pipeline_status`,
+  `test_refusals_and_records`, the re-weighting study's test and the test of the retired
+  task lists' builder; `studies/test_close_pairs.py` passes its 24 checks.
+- UNCOVER 58858 at the same seed (200 live points): under `prod_20261116.toml` the fit is
+  identical to the fit before the change (log Z 456.9756, every stored array); under the
+  production prior it is identical on the thread's commit and on the merged tree (log Z
+  458.4519).
+- In the mass-integral test the bound-peaked check judges nothing on its default galaxy
+  (0 of 4,262 such points within 40 nats of the best fit; §3.11); the faint cases move
+  log Z by 5e-5 and 8e-5 nats.
+
 ## 2. Current settings and numbers
+
+The measurements in §2.2–§2.6 and §3.1–§3.4 were made with the production prior of their
+time, Leja+20 at every mass (now `prod_20261116.toml`), unless a row names another prior.
+Where priors are compared, that one is called "Leja+20 at every mass" and "production" is
+today's (§2.1).
 
 ### 2.1 Production settings
 
@@ -159,8 +181,8 @@ Tests on the package move (Mac, 2026-12-14; the O11 thread, then the coordinator
 | Start | the best 1000 of 10⁶ prior draws; positions of those plus the next 10,000 are stored (`--keep-discards`); the other 989,000 are represented by 10,000 of them picked in proportion to their weight (`--resample-dropped`) |
 | Stored posterior | 2,000 weighted points per fit (`--save-draws 2000`), each kept with chance ∝ weight^0.7 so that low-weight tails survive for re-weighting; all parameters, log L and a weight; 0.12 MB (Wren chose both numbers, 2026-12-09; §2.6). Read it only with `posterior_store.load_draws` |
 | Stellar mass | integrated out of the likelihood on a tabulated mass prior, then drawn back for every posterior sample |
-| Prior file | `minerva_nss/prior_files/production.toml` |
-| Redshift and mass priors | z uniform on [0.001, 15] (the emulator covers 0.01–15); Leja+20 mass function held at its z = 0.2 and z = 3 forms; log M 6–12.5. To change: the mass function made flat below 10⁹ (Wren, 2026-12-14; §3.5), not yet in the file |
+| Prior file | `minerva_nss/prior_files/production.toml` (sha256 `85fa9631…`) |
+| Redshift and mass priors | z uniform on [0.001, 15] (the emulator covers 0.01–15); the Leja+20 mass function, held at its z = 0.2 and z = 3 forms, above 10⁹ M☉ and flat in log M below it (formed mass; Wren, 2026-12-14, for now; §3.5); log M 6–12.5. With the A_V cap, the prior on log M a fit uses is not flat below 10⁹ (§3.5) |
 | Dust and AGN priors | dust2 flat below a low-mass A_V cap (0.5 mag at log M ≤ 7, 1 mag at 8, none from 9); dust emission as production; AGN fraction flat in log up to 0.1, then a 0.25-dex half-Gaussian tail |
 | SFH and nebular | 10 SFH bins, ratios clipped to ±4; nebular parameters free |
 | Guards | at most 5000 iterations and 5400 s of sampling; each fit ends with a status (ok, timed_out, capped, nonfinite, bad_input) |
@@ -224,7 +246,7 @@ agree by eye at 32. One two-solution galaxy shows seed noise larger than this (�
 
 Z1: every DJA v4.5 grade-3 spec-z on a `use_phot = 1` MINERVA source in UDS, COSMOS and EGS
 (9,642 galaxies; 335 at z ≥ 7, 42 at z ≥ 9, 8 at z > 11), split by id hash into a tuning half
-and a confirmation half. Fitted at the production setting without MIRI (9,642) and with MIRI
+and a confirmation half. Fitted at the production setting of the time (mass prior: Leja+20 at every mass) without MIRI (9,642) and with MIRI
 (6,871 with a usable MIRI band; "combined" takes the MIRI fit where it exists). eazy's run
 used no magnitude prior and fitted MIRI, so it compares with NSS combined. **All numbers come
 from Z1's stored draws, made before the stored-draw fixes (§3.1); the last row has the 1,223
@@ -254,15 +276,15 @@ from all 4,362. Checked by the coordinator from the fit files.
 
 | Prior | Outliers | σ_NMAD | Real z ≥ 9 missed, of 38 | Wrong photo-z ≥ 9 picks (confidently wrong) | Faint true z < 1 missed, of 75 |
 |---|---|---|---|---|---|
-| production (the UNCOVER prior: z uniform, Leja+20 normalised at each z) | 10.26% | 0.0165 | 4 | 15 of 51 (3) | 3 |
-| Leja+20, flat below 10⁹ | 8.72% | 0.0166 | 3 | 18 of 57 (6) | 5 |
+| Leja+20 at every mass (the UNCOVER prior: z uniform, Leja+20 normalised at each z; production until 2026-12-15) | 10.26% | 0.0165 | 4 | 15 of 51 (3) | 3 |
+| **production:** Leja+20, flat below 10⁹ | 8.72% | 0.0166 | 3 | 18 of 57 (6) | 5 |
 | Leja+20, flat below the knee | 8.67% | 0.0165 | 3 | 21 of 61 (7) | 7 |
 | uniform log M (`tophat.toml`) | 8.72% | 0.0165 | 2 | 20 of 61 (7) | 7 |
 | Leja+20 × galaxy counts in z | 10.67% | 0.0167 | 5 | 8 of 44 (2) | 1 |
-| production + the n(z) table of Wang+23 (the full Prospector-β prior; the counts fits re-weighted) | 11.63% | 0.0171 | 5 | 6 of 40 (2) | 3 |
+| Leja+20 at every mass + the n(z) table of Wang+23 (the full Prospector-β prior; the counts fits re-weighted) | 11.63% | 0.0171 | 5 | 6 of 40 (2) | 3 |
 | eazy (no prior; MIRI where it has it; 4,151 have a fit) | 6.34% | 0.0135 | 4 | 5 of 37 | 7 of 74 |
 
-- **Seed noise:** production at seed 0 against seed 1 flips 10 of 1,000 random z < 7 galaxies
+- **Seed noise:** Leja+20 at every mass at seed 0 against seed 1 flips 10 of 1,000 random z < 7 galaxies
   and 4 of 134 at z ≥ 7, so 2σ on a change in the number of outliers is 13 galaxies (0.32
   points). The flat priors' 64–66 fewer outliers and the n(z) table's 57 more are far outside
   it; the counts prior's 17 more is just outside.
@@ -274,10 +296,10 @@ from all 4,362. Checked by the coordinator from the fit files.
   as the second peak.
 - **Typical z ≥ 9 failures, the same under every prior:** missed z ≥ 9 galaxies are fitted as
   low-mass, mostly low-dust galaxies at z 1.5–3.5; wrong z ≥ 9 picks are real z 6.7–8.5
-  galaxies placed at z 9–12 (14 of production's 15). The flat priors add 1 to 3 interlopers
+  galaxies placed at z 9–12 (14 of the 15 under Leja+20 at every mass). The flat priors add 1 to 3 interlopers
   from z 2–3.5.
 - **MIRI** (uniform log M refitted with MIRI, job 30200034; 3,101 pairs): 8.2% with, 8.3%
-  without (50 fixed, 47 broken); re-weighted to production 9.3% and 9.5%. No net gain, and
+  without (50 fixed, 47 broken); re-weighted to Leja+20 at every mass 9.3% and 9.5%. No net gain, and
   the ranking of the priors is the same.
 - **Re-weighting had predicted the refits:** outliers refitted against predicted 10.26/10.43,
   8.72/8.79, 8.67/8.74, 8.72/8.77 and 10.67/10.81; the per-galaxy outlier status agrees for
@@ -289,10 +311,10 @@ from all 4,362. Checked by the coordinator from the fit files.
 spec-z, weighted to the 710,166-galaxy catalogue (job 30199983, 8,375 fits). There is no truth
 here: it measures how much the prior decides.
 
-| Prior | Photo-z moved by > 0.15 (1 + z) against production | Share at photo-z > 7 | Disagrees with eazy by > 0.15 (1 + z) |
+| Prior | Photo-z moved by > 0.15 (1 + z) against Leja+20 at every mass | Share at photo-z > 7 | Disagrees with eazy by > 0.15 (1 + z) |
 |---|---|---|---|
-| production | 0.4% (another seed) | 1.7% | 48.0% |
-| Leja+20, flat below 10⁹ | 31% | 3.5% | 43.8% |
+| Leja+20 at every mass | 0.4% (another seed) | 1.7% | 48.0% |
+| **production:** Leja+20, flat below 10⁹ | 31% | 3.5% | 43.8% |
 | Leja+20, flat below the knee | 32–33% | 5.2% | 43.7% |
 | uniform log M | 33% | 5.1% | 44.0% |
 | Leja+20 × galaxy counts in z | 15–16% | 0.8% | 49.7% |
@@ -301,7 +323,7 @@ here: it measures how much the prior decides.
   F444W = 27. "Moved" is ±1.4 points; the range is the M5 thread's version (median of the
   stored draws) against the coordinator's (stored medians).
 - **Against eazy** (1,561 of the 1,611 have an eazy redshift; ±1.5 points, the difference
-  between flat below 10⁹ and production −4.2 ± 1.3): the flat priors agree more at eazy z > 1
+  between flat below 10⁹ and Leja+20 at every mass −4.2 ± 1.3): the flat priors agree more at eazy z > 1
   and less at z < 1 (39% disagreeing rises to 51%). eazy puts 4.9% of the catalogue at z > 7;
   of flat below 10⁹'s 3.6% eazy also has 2.3 at z > 7, of the other two flat priors' 5.1–5.2%
   only 2.5.
@@ -314,13 +336,13 @@ here: it measures how much the prior decides.
   with Tacchella+18 above z 3 finds only 18 of 38 real z ≥ 9 galaxies. COSMOS2020 instead of
   Leja+20 gives the same numbers in every row; with galaxy counts in z it loses real z ≥ 9
   galaxies (24–26 of 38).
-- Re-weighted to the full catalogue's F444W distribution: 23.2% (production), 18.4% (uniform
+- Re-weighted to the full catalogue's F444W distribution: 23.2% (Leja+20 at every mass), 18.4% (uniform
   log M), 11.9% (eazy). The spec-z sample has only 28 galaxies at F444W > 28 and z < 1.5.
 - Other levers: NSS's own per-band zero points about 1 point (most of the σ_NMAD gain); a
   2–3% error floor 0.3–0.6.
 - An earlier Blanca refit of 57 chosen galaxies × 12 priors (job 30174552, 741 fits): each
-  prior's own fit matches the production fit re-weighted to it as closely as two production
-  seeds match (median gap between redshift CDFs 0.04 against 0.044).
+  prior's own fit matches the fit under Leja+20 at every mass re-weighted to it as closely as
+  two seeds of that prior match (median gap between redshift CDFs 0.04 against 0.044).
 
 ### 2.5 Scale tests passed
 
@@ -362,14 +384,14 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 | Prior change | Spec-z set | Catalogue set (weighted) |
 |---|---|---|
 | all 20 changes | 0.6% | 5.7% |
-| production → flat below 10⁹ | 0.1% | 1.5% |
-| production → uniform log M | 1.0% | 9.1% |
-| flat below 10⁹ → production | 0.3% | 2.4% |
+| Leja+20 at every mass → flat below 10⁹ (production) | 0.1% | 1.5% |
+| Leja+20 at every mass → uniform log M | 1.0% | 9.1% |
+| flat below 10⁹ → Leja+20 at every mass | 0.3% | 2.4% |
 | flat below 10⁹ → uniform log M | 0.7% | 3.1% |
 | flat below 10⁹ → Leja+20 × galaxy counts | 1.2% | 7.8% |
 
 - **High redshift is the weak spot:** on the catalogue set, above photo-z 4, 20–31% of all
-  changes need a refit (flat below 10⁹ → production: 8–13% at photo-z 4–7, 3% at 7–9 and
+  changes need a refit (flat below 10⁹ → Leja+20 at every mass: 8–13% at photo-z 4–7, 3% at 7–9 and
   26% at 9–11, where the set has 11 galaxies; to the counts prior 34–98%). On the spec-z
   set, at most 13% at z 9–11 (4 of 30, for one change into the counts prior).
 - **How well a trusted re-weighting does** (against the new prior's own fit, with a second
@@ -481,11 +503,11 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   galaxies (R4, R5).
 
 ### 3.3 The run code: not yet compared on Blanca, and what is left over
-- **What:** the run code is the package `minerva_nss/` at the repository root (§4, last
-  entry; HANDOFF §4). Left over:
+- **What:** the run code is the package `minerva_nss/` at the repository root (§4, 'NSS replaces
+  the fit method…'; HANDOFF §4). Left over:
   - The clean-up of the run files and the package move are checked on the Mac only. The
     Blanca comparison is prepared: the first 20 galaxies of the convergence task list
-    (production prior, seed 0, with spectra), fitted from a bundle of the code before the
+    (the production prior of those bundles, Leja+20 at every mass; seed 0, with spectra), fitted from a bundle of the code before the
     clean-up (`d96a57d`) and from a bundle of the package (`02dafd5`), both at once on
     CASA's own node, about 30 min, then compared number by number on the Mac. CURC is down
     until 2026-12-16.
@@ -497,11 +519,10 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   - Four scripts hold fixed paths on Wren's Mac (`legacy/make_csv.py`,
     `make_inputs/dja_specz_catalog.py`, `blanca/runs/benchmark/make_benchmark_sample.py`,
     `blanca/runs/benchmark/make_specz_sample.py`), as does `blanca/README.md`;
-    `blanca/runs/prior_refits/m5_refit57_tasks.txt` has no script that builds it.
-  - Analysis scripts in the private folder, and the branches of the M5 and Z5 threads, were
-    written before the package and name the old places, file names and import lines
-    (HANDOFF §4 lists old and new). Each needs its import lines changed when it is next
-    used, and the two branches before they are merged.
+    `legacy/blanca/prior_refits/m5_refit57_tasks.txt` has no script that builds it.
+  - Analysis scripts in the private folder were written before the package and name the old
+    places, file names and import lines (HANDOFF §4 lists old and new). Each needs its
+    import lines changed when it is next used.
   - Left as they are by the clean-up: `generate_spectra.py` opens a fit's file three times
     (to check, read and write; one pass would change the order of writes a requeue relies
     on); `pipeline_status.classify` and `_h5_checks` and `postprocess.main` are
@@ -551,20 +572,39 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
     pools whose seeds differ by more than 2 nats in best log L.
 
 ### 3.5 Photo-z gap to eazy, and the mass prior
-- **What:** NSS trails eazy (§2.4). The stage-2 refits confirm the mass prior as a lever: a
-  prior flat at low mass removes 1.5 of the 4 points between production and eazy. The cost
-  is a few more confidently wrong z ≥ 9 picks, a few more faint z < 1 galaxies missed, and a
+- **What:** NSS trails eazy (§2.4). The mass prior is a lever: the production prior, flat at
+  low mass, removes 1.5 of the 4 points between Leja+20 at every mass and eazy. The cost is
+  a few more confidently wrong z ≥ 9 picks, a few more faint z < 1 galaxies missed, and a
   catalogue with two to three times as many galaxies at z > 7, which nothing can check.
-- **Wren's choice (tentative 2026-12-09, for now 2026-12-14): Leja+20 made flat below
-  10⁹.** It has the whole outlier gain, changes the catalogue least of the three
-  flat priors (3.5% at z > 7 against 5.1–5.2%, more of it confirmed by eazy) and leaves
-  masses above 10⁹ alone. The two priors weighted by galaxy numbers are out: more outliers
-  than production and one more real z ≥ 9 galaxy missed. No prior file is deleted (Wren).
-  The emulator is being retrained with the damping wing, which may fix part of the
-  high-redshift problems (Wren, 2026-12-14); the prior is measured again on it.
-  `minerva_nss/prior_files/production.toml` still holds the earlier prior. The write-up for Joel is a
-  private doc of Wren's; its figures and scripts are in private
+- **The production mass prior (Wren, 2026-12-14, for now): Leja+20 made flat in log M
+  below 10⁹**, in formed mass. It is the content of `production.toml` (§4). It has the
+  whole outlier gain, changes the catalogue least of the three flat priors (3.5% at z > 7
+  against 5.1–5.2%, more of it confirmed by eazy) and leaves masses above 10⁹ alone. The
+  two priors weighted by galaxy numbers are out: more outliers than Leja+20 at every mass
+  and one more real z ≥ 9 galaxy missed. The emulator is being retrained with the damping
+  wing, which may fix part of the high-redshift problems (Wren, 2026-12-14); the prior is
+  measured again on it, and the other candidates' files stay until then. The write-up for
+  Joel is a private doc of Wren's; its figures and scripts are in private
   `benchmark/v45/m5/coordinator_check/`.
+- **What it does to single galaxies** (56 real galaxies fitted under both priors at the same
+  seed, 200 live points, Mac; the prior thread's numbers, not rechecked): each fit under the
+  production prior equals the fit under Leja+20 at every mass re-weighted to it. At total
+  S/N < 5 (31 galaxies) the median redshift rises by 1–2 in every redshift bin, because
+  there the redshift is set mostly by the prior. Bright spec-z galaxies stay where their
+  data put them: at z 7–9 three of four within 0.03, at z 9–11 one unchanged and one moving
+  from 8.70 to 9.52 (spec-z 9.96), at z > 11 both within 0.09.
+- **Prior names in the finished runs:** the stage-2 and stage-3 fits keep the names of their
+  time. There `production` is Leja+20 at every mass (`prod_20261116.toml`) and
+  `leja20_flat_below_1e9` is today's production. Every fit stores its prior's content and
+  sha256, and `legacy/blanca/prior_refits/README.md` has the map. A new run takes a new run
+  name (HANDOFF §9).
+- **The A_V cap changes the mass prior a fit uses.** The cap removes dusty low-mass
+  combinations and does not give their weight back to that mass. With it the prior on log M
+  peaks at 10⁹ and is about 5× lower toward 10⁶ (`show_prior.py` plots the file's prior in
+  grey and the one a fit uses in red). This was so under Leja+20 at every mass too, hidden
+  by its rise toward low mass, and it may be part of why the cap works against the dwarf
+  trap. Whether the cap should be normalised at each mass is open (Wren, 2026-12-15: a
+  thread looks at it; plan M6).
 - **Limits:** the catalogue result has no truth; the spec-z set is unlike the catalogue
   (total S/N < 20: 6% against 58%; log M < 8: 17% against 64%); the z ≥ 9 counts are small;
   one seed per prior; SFR and SFH posteriors have not been looked at; everything was measured
@@ -572,23 +612,28 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - **Still open after the prior:** [OIII] ↔ [OII] line confusion, which the likelihood prefers
   (most wrong z ≥ 9 picks; an unchecked reading of them); z 5.5–7 and F444W > 28; the zero
   points and the error floor, not confirmed by refit.
-- **A test at the faint end without spec-zs:** the close-pair test of Quadri & Williams
-  (2010), Z5 thread, started 2026-12-09. Wren: it is an overall validation, not a condition
-  for the prior, and gets no Blanca run of its own. The tool is validated on eazy and
-  production Prospector now; NSS needs fits that are dense on the sky (the 1,611 stage-3
-  galaxies are not), so it runs on production fits re-weighted by P1's tool (§2.6). The
-  thread's results are in its own report until its code is merged.
-- **Further tests since 2026-12-10, not merged and not checked by the coordinator:** the M5
-  thread tested the choice against published luminosity functions at z > 6, a
-  mass function measured with JWST, the photometry below the Lyman break at z 4–7 and a
-  dust limit for dwarfs (private `benchmark/v45/m5/K_writeup.html`, its note for Joel); the
-  Z5 thread ran the pair test on COSMOS and EGS. Their numbers stay in those notes until
-  the threads' results are merged. Wren made her choice of 2026-12-14 with those notes
+- **The close-pair test at the faint end, without spec-zs** (Quadri & Williams 2010; plan
+  Z5): `studies/close_pairs.py`, with 24 synthetic checks. Wren: an overall validation, not
+  a condition for the prior, with no Blanca run of its own. Run on the catalogue's production
+  Prospector chains of COSMOS and EGS, re-weighted from their own prior to flat below 10⁹
+  (the Z5 thread's numbers, not rechecked; its note is in private `results/z5_close_pairs/`):
+  - The photo-z error (the core of a core + wide Gaussian fit) is the same under both priors
+    where the pairs can measure it, at F444W 24–27 around F444W < 24 partners:
+    0.029 ± 0.006 against 0.033 ± 0.005. On the spec-z galaxies it is the same at every
+    magnitude. Fainter than 27 the pairs cannot separate a core.
+  - Faint companions of z > 5 galaxies land at z > 5 more often than the same moves given
+    to random galaxies would (2.6σ). Around z ≲ 4 partners flat below 10⁹ loses about 8%
+    of the companions, far fewer than random moves would.
+  - The pairs cannot give absolute outlier fractions at the faint end. The test is a
+    relative check of candidate priors on re-weighted finished fits (about 12 min per field
+    per prior).
+- **Further tests of the choice** (the M5 thread's note for Joel, private
+  `benchmark/v45/m5/K_writeup.html`; not checked by the coordinator): against published
+  luminosity functions at z > 6, a mass function measured with JWST, the photometry below
+  the Lyman break at z 4–7 and a dust limit for dwarfs. Wren made her choice with that note
   in hand.
-- **Owner:** Wren (the choice); the Z5 thread (the pair test). **Next:** the chosen prior
-  becomes the content of `minerva_nss/prior_files/production.toml` (the present content
-  kept under a dated name), with its mass-integral check at every redshift (§3.11); it is
-  confirmed again on the retrained emulator at Gate B. Plan Z3, Z4, Z5, M4.
+- **Owner:** Wren (the choice). **Next:** the prior is measured again on the retrained
+  emulator at Gate B; the A_V cap's effect on the mass prior (plan M6). Plan Z3, Z4, M4.
 
 ### 3.6 NSS reads high at z ≥ 9
 - **What:** the emulator's training spectra use Madau (1995) IGM only, with no Lyα damping wing.
@@ -633,10 +678,20 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   adding to them (78 Z1 MIRI fits ran without MIRI that way); no run manifest, so editing a
   prior file does not invalidate finished fits made under it; `catalog_runs.sbatch` knows only
   UDS and COSMOS and rebuilds everything (plan O1, O2, P5).
+- In COSMOS and EGS the catalogues name the UVIS bands `f275wu` and `f336wu`. The reader
+  has no band under those names and drops them with F098M, although the emulator has F275W
+  and F336W: every NSS fit there so far ran without UVIS (the O1 thread's finding; the
+  coordinator checked the COSMOS header). F275W has data for about 43% of `use_phot = 1`
+  galaxies in the two fields, at S/N > 3 for about 2%; F336W for 6% in COSMOS (the
+  thread's counts). The band lists on the O1 branch map them, so fits there gain those
+  bands with its merge. COSMOS's F475W is the ACS filter and is fitted with the UVIS F475W
+  curve (pivot 4773 against 4747 Å), the emulator having no ACS F475W.
 - Not built: the copy of finished shards to `/pl/active/suess-minerva/`, the space check
   before submit; not known whether `/pl/active` is visible inside a job (plan O3, O9).
-- Done: the stored weighted posterior and the re-weighting tool (P1; §2.6). Owner of the
-  rest: none yet (steps 4–5).
+- Done: the stored weighted posterior and the re-weighting tool (P1; §2.6). Built on their
+  own branches, tested on the Mac and not merged (the threads' reports, not checked): the
+  band-set switch, the run manifest, the seed rule and an `EXTRA` that adds to the defaults
+  (O1 thread); a per-fit file of 324 kB (P2 thread). Owner of the rest: none yet (step 5).
 
 ### 3.10 Slow CPU types
 - The Gold 6230 ran 1.98× the EPYC 9354 at full node load, against 1.36× with 8 fits per node;
@@ -653,28 +708,43 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - `analyze_rhat.find_solutions` compares only neighbouring peaks and can merge two solutions
   (UDS 1201575, z 8.5 and 11.1); solution weights from it may undercount. Fixed in
   `studies/lockstep_compare.py`, not in `studies/analyze_rhat.py` (plan R2 needs it).
-- `tests/test_mass_integrated_likelihood.py` fails on UDS 1201575 (z 8.5): 0.059 nats against its 0.01 limit, on
-  the committed code too (plan R7).
-- In the M5 brute-force test, 1212906 with the COSMOS2020 file ends FAIL because all 52
-  bound-peaked prior draws lie in the deep tail, which the test reports but does not judge; no
-  disagreement measured. Not run: the other nine M5 files, and z > 6.1; the prior Wren
-  chooses gets the test at every redshift before Gate A.
-- `tests/test_dust_prior.py`'s prior-draw check fails on faint 1182609 (5–6e-3 nats against 1e-3),
-  identically without the low-mass node: a limit of the mass integral on faint galaxies at
-  prior draws.
+- `tests/test_mass_integrated_likelihood.py` judges the points where the likelihood times
+  the mass prior peaks at a prior bound only within 40 nats of the galaxy's best fit (Wren,
+  2026-12-15; with 26 free parameters 2 in 10⁷ of a posterior lies further down). On its two
+  test galaxies no such point is that near the best fit (the nearest is 105 nats down), so
+  this check judges nothing there and only prints the error: 0.059 nats on UDS 1201575
+  (z 8.5) and 0.007 on the default galaxy. A galaxy with such points near its best fit is
+  still to be found for it.
+- The brute-force mass-integral test with the COSMOS2020 file on 1212906 ended FAIL before
+  the 40-nat rule (all 52 bound-peaked prior draws lie in the deep tail); not run since.
+  Not run with the other candidate prior files.
 - `tests/test_prior_start.py` ends `RESULT: FAIL` on the committed code, with the same toy
   numbers as on 2026-11-09 (HANDOFF §5): it marks the standard start losing the narrow mode,
   which is what the prior start fixes, and a log Z scatter of 2.0–3.0× the quoted error on
   the two-mode toys with the prior start. Its pass rule needs a look (plan R7).
-- The mass integral on real faint galaxies (total S/N < 5) and BB-only fits is unchecked (plan
-  R7). The deep-tail aliasing is left alone: no posterior affected, fixing it costs +85% or more.
+- The mass integral on real faint galaxies (56 galaxies at z 0–15, 31 of them with total
+  S/N < 5, against brute force; the prior thread's numbers, Mac, not rechecked). At
+  S/N ≥ 5 every posterior point is within 0.0035 nats at every redshift, z 7–9, 9–11 and
+  > 11 included. At S/N < 5, 11 of the 31 galaxies have posterior points 0.01–0.19 nats
+  off. Almost all come from the A_V cap's edge in mass (about 0.065 dex wide between log M
+  8 and 9), which the mass grid does not resolve on a faint galaxy; the worst one comes from
+  the narrow mass range the SFH prior allows near log M 9. Correcting a posterior for it
+  moves log Z by at most 0.002 nats and no parameter. Wren, 2026-12-15: at S/N < 5 the
+  limit is judged on the posterior (log Z within 0.01 nats, no parameter's mean by more
+  than 0.05 of its width); 0.01 nats per point stays at S/N ≥ 5. Left: BB-only fits (they
+  need the band-set switch) and a larger faint sample on the retrained emulator (plan R7);
+  a mass grid that follows the cap's edge belongs with the question about the cap (§3.5).
+  The deep-tail aliasing is left alone: no posterior affected, fixing it costs +85% or more.
+- At 200 live points a fit's quoted log Z error (±0.22) understates its seed scatter (1.2
+  nats across three seeds of one bright galaxy; the prior thread). Production runs 1000
+  live points (§2.3).
 - With the A_V cap on, the top-hat's effective log M prior is not flat (dusty solutions at low
-  mass are down-weighted, about 3× below 10⁸ M☉); M4's report must say so.
+  mass are down-weighted, about 3× below 10⁸ M☉); M4's report must say so. The same holds for
+  the production prior (§3.5).
 - Catalogue HST F125W and F160W are 0.05–0.10 mag fainter than the neighbouring NIRCam bands
   predict, in every field; which telescope is right is a catalogue question for Wren. Not acted
   on in the fits.
-- Waiting on Wren: her look at `show_prior.py`'s output for `production.toml` (M1). Not run: M2's brute-force test with the top-hat; M3's tests with
-  `afe` free.
+- Not run: M2's brute-force test with the top-hat; M3's tests with `afe` free.
 - For Joel: when `afe` ≠ 0, is `logzsol` total Z or [Fe/H] in E-FSPS? The metallicity prior
   assumes total Z; it matters only if [α/Fe] is freed (plan M3). Porting the NSS code into a
   fork of efsps-photfit under `wrensuess` has not started (§3.3).
@@ -985,6 +1055,46 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   `minerva_nss/prior_files/<name>.toml`. Left over: §3.3.
 - (c) `02dafd5` (2026-12-14) and the merge commit after it.
 
+**The production prior file did not hold the mass prior Wren chose.**
+- (a) Wren chose Leja+20 made flat below 10⁹ on 2026-12-14 (§3.5); `production.toml` still
+  held Leja+20 at every mass, and the chosen prior existed under a candidate's name.
+- (b) `production.toml` holds the chosen prior (`flat_below = 9.0` on `logmass`; sha256
+  `85fa9631…`, the content the stage-2 runs fitted as `leja20_flat_below_1e9`), and that
+  candidate file is removed so that the prior has one name. The earlier content is
+  `prod_20261116.toml` (`8bcec39d…`), not for new fits. Every other prior file's header
+  says what differs from production now. The finished prior-refit task lists and their
+  builder are in `legacy/blanca/prior_refits/`, with a README that maps their prior names to
+  today's files; the re-weighting study maps them by the sha256 each fit stored.
+  `show_prior.py`'s plot is labelled. No Blanca run: stage 2 fitted 4,362 galaxies with
+  this content (§2.4).
+- (c) `80bb719` (2026-12-15).
+
+**The mass integral was wrong where the photometry prefers no galaxy.**
+- (a) For some parameter combinations the best-fitting amplitude of the model is zero or
+  negative: the data prefer no flux, the likelihood has no peak in mass and falls from the
+  lowest mass. The integral then spread its 41 fine points over the whole mass range, 0.16
+  dex apart, and missed a fall that takes about 0.1 dex: up to 0.78 nats off. Faint
+  galaxies are there (99% of the prior volume of UDS 1025093, total S/N 2.4). No posterior
+  had moved by more than 0.003 nats in log Z.
+- (b) The 41 points span the masses where the likelihood is 0.02 to 12 nats below its top,
+  from the quadratic in the amplitude that the tails already use; no extra cost. The error
+  there is 0.12 nats at most, 0.010 without the A_V cap; what is left is the cap's edge
+  (§3.11). Points with a positive amplitude are untouched: bright galaxies give identical
+  fits at the same seed (four at z 0.9–12.7 by the thread, UNCOVER 58858 by the
+  coordinator), and 31 faint ones move by at most 0.02 of a posterior width and 0.001 nats
+  in log Z. The mass-integral and dust-prior tests compare with a brute force refined
+  toward the mass bounds; with it `test_dust_prior.py` passes on faint 1182609.
+- (c) `80bb719`; the tests' rules for faint galaxies and bound-peaked points `7c284b4`
+  (2026-12-15; §3.11).
+
+**An old fit made under another mass prior could pass as made under the current one.**
+- (a) The check that refuses to rebuild an old fit's products under a different prior
+  compared the mass function's name and bounds but not its flat-below break, so a fit made
+  under Leja+20 at every mass would have been accepted against the production prior.
+- (b) The fit record and the check use one tag for the mass prior, which includes the break
+  (`PriorConfig.mass_prior_tag`).
+- (c) `80bb719` (2026-12-15).
+
 ## 5. Where things live
 
 - **Code:** `wrensuess/prospector_minerva`, branch `nss-efsps`: the package `minerva_nss/`
@@ -997,7 +1107,9 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   `m5/`), the spec-z truth in `benchmark/specz_v45/`, scale runs in `results/load_test/` and
   `load_test2/`, S2+S3 in `results/s2s3_compile_once/`, S5 in `lockstep_s5/`, M5's refits in
   `results/m5_refit57/`, the stage-2, stage-3 and MIRI prior refits in `results/m5/blanca/`
-  (25 GB of fit files, kept until P1's study and the Z5 thread have read them) with the
+  (25 GB of fit files, read by the re-weighting study; §3.5 for their prior names), the
+  test set of the production prior change in `results/m5_production_prior/`, the
+  close-pair test's scripts and note in `results/z5_close_pairs/`, with the
   coordinator's check and the decision figures in `benchmark/v45/m5/coordinator_check/`,
   the stored posterior and re-weighting study in `results/p1_reweight_store/`,
   the stored-draw fixes in `results/r8_dropped_posterior/`, the restart

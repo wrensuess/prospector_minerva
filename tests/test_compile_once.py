@@ -1,7 +1,7 @@
 """Tests of compile-once (fit_engine.py, the photometry as an argument, run_fits.py --worker).
 
  a. the likelihoods with the photometry as an argument (likelihood.PhotArgs) equal the code before
-    it (the pre-PhotArgs arithmetic, kept verbatim below as old_*) and the numpy reference
+    it (the pre-PhotArgs arithmetic, kept below as old_*, with today's mass window) and the numpy reference
     (efsps FitModel.loglike), on prior draws of galaxies across z with different band sets:
     JaxLogLike (log L) and MassMarginal (log g, log L', the per-mass log L, the mass draws);
  b. an engine built for galaxy A, given galaxy B's photometry, gives B's own numbers (MassMarginal
@@ -120,7 +120,7 @@ def old_call(ll, u):
 
 
 def old_fine(self, xc, z, exp_c, lq_c):
-    N_SIG, MIN_HALF, EDGE_NATS = 8.0, 0.02, 12.0
+    N_SIG, MIN_HALF, EDGE_NATS, FALL_START = 8.0, 0.02, 12.0, 0.02
     ll = self.ll
     th = self.theta(xc, jnp.asarray(REF_LOGMASS, dtype=xc.dtype))
     f = ll.f_net(th)[ll._valid]
@@ -144,7 +144,16 @@ def old_fine(self, xc, z, exp_c, lq_c):
     half = jnp.maximum(N_SIG * s_m + jnp.abs(shift), MIN_HALF)
     a = jnp.where(ok, jnp.clip(centre - half, self.m_lo, self.m_hi), self.m_lo)
     b = jnp.where(ok, jnp.clip(centre + half, self.m_lo, self.m_hi), self.m_hi)
-    lo_out, hi_out = ok & (centre < self.m_lo), ok & (centre > self.m_hi)
+    S_ffp = jnp.maximum(S_ff, 1e-300)
+    S1 = jnp.minimum(S_fy, 0.0)
+    A_top = jnp.maximum(S_fy, 0.0) / S_ffp
+    m_a = jnp.log10((A_top + 2.0 * FALL_START / (jnp.sqrt(S1 ** 2 + 2.0 * S_ffp * FALL_START) - S1)) / ll.mu) + REF_LOGMASS
+    m_b = jnp.log10((A_top + 2.0 * EDGE_NATS / (jnp.sqrt(S1 ** 2 + 2.0 * S_ffp * EDGE_NATS) - S1)) / ll.mu) + REF_LOGMASS
+    centre = jnp.where(ok, centre, m_a)
+    half = jnp.where(ok, half, 0.5 * (m_b - m_a))
+    a = jnp.where(ok, a, jnp.clip(m_a, self.m_lo, self.m_hi))
+    b = jnp.where(ok, b, jnp.clip(m_b, self.m_lo, self.m_hi))
+    lo_out, hi_out = centre < self.m_lo, ok & (centre > self.m_hi)
     s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * ll.mu
     v_e = ll._var_obs + (sig0 * s_e) ** 2
     r_e = ll._fv - f * s_e

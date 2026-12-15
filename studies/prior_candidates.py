@@ -1,4 +1,4 @@
-"""The candidate redshift and mass priors compared in task M5 (PRODUCTION_PLAN §5), as plain
+"""The candidate redshift and mass priors compared for the choice of the production prior, as plain
 densities. This is the reference the analysis scripts (Part A plots, Part B re-weighting) and
 the prior-file tests use; it holds no photometry and fits nothing.
 

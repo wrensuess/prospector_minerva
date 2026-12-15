@@ -8,9 +8,10 @@
    0.2172 mag / 1.086 = 0.19999999999999998): max relative difference reported.
 2. With a cap at the top of the dust2 range (no penalty anywhere), loglike is identical to
    the run without the cap (bitwise), at prior draws.
-3. Mass integral with the penalty against brute force (0.0005-dex grid over the whole range), at
-   prior draws and at constructed trap-like points (z ~ 0.15-0.3, dust2 1-2.5, low mass): the
-   error the penalty ADDS (fast and brute force, each with minus without the penalty); the existing
+3. Mass integral with the penalty against brute force (0.0005-dex grid over the whole range,
+   refined toward both bounds: test_mass_integrated_likelihood.refined_grid), at prior draws and
+   at constructed trap-like points (z ~ 0.15-0.3, dust2 1-2.5, low mass): the error the penalty
+   ADDS (fast and brute force, each with minus without the penalty); the existing
    integral error without the penalty is reported alongside (STATUS.md §4, "Mass integral wrong").
 4. ln C = ln E_prior[w] from prior draws (the global constant in logZ), and the fraction of
    prior volume penalised.
@@ -120,8 +121,8 @@ def main():
 
     # 3. integral accuracy
     print("3. mass integral with the penalty vs brute force")
-    grid = jnp.linspace(mm0.m_lo, mm0.m_hi, 11001)
-    wlog = jnp.log(mm0._trap_w(grid))
+    from test_mass_integrated_likelihood import refined_grid
+    grid, wlog = refined_grid(mm0.m_lo, mm0.m_hi)
     xs_prior = x[:a.n_acc]
     xt = x[a.n_acc:2 * a.n_acc].copy()                         # trap-like points
     from efsps_photfit.emulator import REF_LOGMASS
