@@ -130,10 +130,10 @@ tm = np.asarray(jax.jit(jax.vmap(mm.theta))(jnp.asarray(x), jnp.asarray(lm)))
 df = np.abs(tm[:, c] - th_new[:2000, c]) / th_new[:2000, c]
 print(f"   MassMarginal.theta: max rel |d fagn| {df.max():.2e} [{check(df.max() < 1e-12, 'marginal fagn')}]")
 
-# ---- 6. production joint prior (uniform z, Leja+20 only, floor 10^6) and duste priors
+# ---- 6. production joint prior (uniform z, Leja+20 flat below 10^9, floor 10^6) and duste priors
 from scipy.stats import truncnorm
 from efsps_photfit.model import FitModel
-print("\n6. production.toml's z / mass / duste priors (production since 2026-11-13)")
+print("\n6. production.toml's z / mass / duste priors")
 b = m_new.bounds
 want = {"zred": (0.01, 15.0), "logmass": (6.0, 12.5), "duste_qpah": (0.47, 4.58),
         "duste_umin": (0.1, 25.0), "duste_gamma": (1e-4, 1.0)}
@@ -159,7 +159,7 @@ for k, r in ref.items():
     d_jx = np.max(np.abs(tj[:, cc] - th_new[:, cc]) / th_new[:, cc])
     print(f"   {k:12s} numpy vs scipy truncnorm {d_np:.1e} [{check(d_np < 1e-9, k + ' numpy')}], "
           f"JAX vs numpy {d_jx:.1e} [{check(d_jx < 1e-12, k + ' jax')}]")
-# Leja+20 only: the mass prior at z = 6 equals the one at z = 3 (clamped)
+# the mass function is held at z 3 above z 3: the mass prior at z = 6 equals the one at z = 3
 um = uu[:, m_new.col["logmass"]]
 d36 = np.abs(m_new.mprior.ppf(um, np.full(um.size, 6.0)) - m_new.mprior.ppf(um, np.full(um.size, 3.0))).max()
 p7 = np.mean(m_new.mprior.ppf(um, np.full(um.size, 0.3)) < 7.0)

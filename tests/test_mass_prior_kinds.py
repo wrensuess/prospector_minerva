@@ -3,12 +3,13 @@ logmass mass_function = "cosmos2020" / flat_below = ..., zred prior = "galaxy_co
 mass_and_redshift_priors.py, mass_and_redshift_priors.ShapedMassPrior,
 mass_and_redshift_priors.GalaxyCountsRedshiftPrior).
 
- 1. production is unchanged: the content hash of minerva_nss/prior_files/production.toml, the
-    classes and provenance its model gets, and its numpy and JAX transforms bitwise against the
-    stored reference of the code before prior files (test_data/prior_ref_production_652a242.npz,
-    free z);
- 2. for production and every M5 candidate file (minerva_nss/prior_files/leja20_*.toml,
-    minerva_nss/prior_files/cosmos2020*.toml):
+ 1. the production prior: production.toml's content hash and content (Leja+20, flat in log M
+    below 10^9; uniform z) and the class its model gets; the previous production prior
+    (prod_20261116.toml) is unchanged: its content hash, the classes and provenance its model
+    gets, and its numpy and JAX transforms bitwise against the stored reference of the code
+    before prior files (test_data/prior_ref_production_652a242.npz, free z);
+ 2. for production, prod_20261116 and every candidate mass prior file
+    (minerva_nss/prior_files/leja20_*.toml, minerva_nss/prior_files/cosmos2020*.toml):
     at z 0.5, 3, 8 and 12, the numpy and JAX ln p(log M | z) (TabulatedMassPrior.log_pdf vs
     linear_mass.LinearMass.log_mass_prior, the formula MassMarginal uses too) and mass inverse
     CDFs agree; the whole numpy and JAX transforms agree on 20000 draws; JAX mass draws follow
@@ -48,8 +49,10 @@ from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR   # noqa: E402
 PRIORS = PRIOR_FILES_DIR
 UNCOVER = os.path.join(DATA_DIR, "uncover_test.csv")
 REF = os.path.join(HERE, "tests", "test_data", "prior_ref_production_652a242.npz")
-PRODUCTION_SHA256 = "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716"
-CANDIDATES = ("leja20_flat_below_completeness", "leja20_flat_below_knee", "leja20_flat_below_1e9",
+PRODUCTION_SHA256 = "85fa963178a46214a3b7437227d2efa4a8c23874fe2b4be6ee9a25fbc23c508c"
+PREVIOUS = "prod_20261116"            # the previous production prior (Leja+20 at every mass)
+PREVIOUS_SHA256 = "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716"
+CANDIDATES = ("leja20_flat_below_completeness", "leja20_flat_below_knee",
               "cosmos2020", "cosmos2020_flat_below_completeness", "cosmos2020_flat_below_knee",
               "cosmos2020_flat_below_1e9", "leja20_counts", "leja20_counts_flat_below_completeness",
               "cosmos2020_counts", "cosmos2020_counts_flat_below_completeness")
@@ -93,19 +96,29 @@ def main():
     import prior_candidates as PC
     from efsps_photfit import priors as EP
     phot = read_photometry(UNCOVER, ["58858"])[0]
-    cfgs = {f: FC.load(os.path.join(PRIORS, f + ".toml")) for f in ("production",) + CANDIDATES}
+    cfgs = {f: FC.load(os.path.join(PRIORS, f + ".toml")) for f in ("production", PREVIOUS) + CANDIDATES}
 
-    # ---- 1. production unchanged ------------------------------------------------------------
-    print("1. production unchanged")
+    # ---- 1. production; the previous production unchanged -----------------------------------
+    print("1. production; the previous production unchanged")
     P = cfgs["production"]
     check("production.toml content hash", P.sha256 == PRODUCTION_SHA256, P.sha256)
-    check("production content: logmass and zred entries as before",
+    check("production content: Leja+20 flat below 10^9, uniform z",
+          P.content["stars"]["logmass"] == {"prior": "mass_function", "bounds": [6.0, 12.5],
+                                            "mass_function": "leja20", "flat_below": 9.0}
+          and P.content["redshift"]["zred"] == {"prior": "uniform", "bounds": [0.001, 15.0]}
+          and P.flat_below == 9.0 and P.const_phi is True)
+    m = use_tabulated_mass_prior(build(phot, priors=P))
+    check("production model: ShapedMassPrior, uniform z",
+          type(m.mprior) is ShapedMassPrior and isinstance(m.zprior, UniformRedshiftPrior))
+    P = cfgs[PREVIOUS]
+    check(f"{PREVIOUS}.toml content hash", P.sha256 == PREVIOUS_SHA256, P.sha256)
+    check(f"{PREVIOUS} content: logmass and zred entries as before",
           P.content["stars"]["logmass"] == {"prior": "mass_function", "bounds": [6.0, 12.5],
                                             "mass_function": "leja20"}
           and P.content["redshift"]["zred"] == {"prior": "uniform", "bounds": [0.001, 15.0]}
           and P.flat_below is None and P.const_phi is True)
     m = build(phot, priors=P)
-    check("production model: efsps's own MassPrior, uniform z, provenance as before",
+    check(f"{PREVIOUS} model: efsps's own MassPrior, uniform z, provenance as before",
           type(m.mprior) is EP.MassPrior and isinstance(m.zprior, UniformRedshiftPrior)
           and m.nss_prior_overrides["logmass"] == ("mass_function_leja20", (6.0, 12.5))
           and m.nss_prior_overrides["zred"] == ("uniform", (0.01, 15.0)))
@@ -113,7 +126,7 @@ def main():
     ref = np.load(REF)
     u = ref["free_u"]
     a1, b1 = m.prior_transform(u), np.asarray(JaxPriorTransform(m).batch(jnp.asarray(u)))
-    check(f"production draws bitwise as the stored reference ({u.shape[0]} draws, free z)",
+    check(f"{PREVIOUS} draws bitwise as the stored reference ({u.shape[0]} draws, free z)",
           type(m.mprior) is TabulatedMassPrior and np.array_equal(a1, ref["free_th_np"])
           and np.array_equal(b1, ref["free_th_jx"]))
 
@@ -247,10 +260,10 @@ def main():
           np.allclose(b, [8.58, 8.58, 9.07, 10.15, 10.15]) and np.allclose(k, PC.mstar(np.array([0.1, 1.0, 5.0]))),
           f"{b.tolist()}, knee {np.round(k, 3).tolist()}")
     # between z nodes: the table's linear-in-z interpolation against the exact normalised density
-    print("  between z nodes (the one approximation, as production's table; production's own "
-          "table is held to KS 1e-6 (test_tabulated_mass_prior.py), the new shapes, on the same "
-          "0.01 z step, to 1e-5: their density changes faster with z):")
-    for f in ("production", "leja20_flat_below_completeness", "leja20_flat_below_knee", "leja20_flat_below_1e9",
+    print(f"  between z nodes (the one approximation, as {PREVIOUS}'s table; the Leja+20 table is held "
+          "to KS 1e-6 (test_tabulated_mass_prior.py), the flat-below and COSMOS2020 shapes, on the "
+          "same 0.01 z step, to 1e-5: their density changes faster with z):")
+    for f in (PREVIOUS, "production", "leja20_flat_below_completeness", "leja20_flat_below_knee",
               "cosmos2020", "cosmos2020_flat_below_completeness", "cosmos2020_flat_below_knee",
               "cosmos2020_flat_below_1e9"):
         cfg, mp = cfgs[f], models[f].mprior
@@ -266,7 +279,7 @@ def main():
             ks = max(ks, np.max(np.abs(c_tab - c_ex)))
             m_ex = EP.inverse_cdf_piecewise_linear(uo, mp.grid, ex[i])
             dm = max(dm, np.max(np.abs(mp.ppf(uo, np.full(uo.size, zz)) - m_ex)))
-        tol_ks = 1e-6 if f == "production" else 1e-5
+        tol_ks = 1e-6 if f == PREVIOUS else 1e-5
         check(f"{f}: table vs exact at {zmid.size} mid-node z: KS <= {tol_ks:g}, masses at the "
               "same ordinary u <= 1e-4 dex", ks <= tol_ks and dm <= 1e-4,
               f"KS max {ks:.1e}, |dlogM| max {dm:.1e} dex")

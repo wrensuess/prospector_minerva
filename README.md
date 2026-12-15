@@ -130,7 +130,7 @@ python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml 
 | Parameter(s) | Prior |
 |---|---|
 | Redshift | uniform, 0.01–15 |
-| Stellar mass (log M formed) | Leja+20 mass function at the galaxy's z, normalised over 6–12.5 at each z (held at its z = 0.2 form below 0.2 and its z = 3 form above 3) |
+| Stellar mass (log M formed) | Leja+20 mass function at the galaxy's z above 10^9, flat in log M below 10^9; normalised over 6–12.5 at each z (held at its z = 0.2 form below 0.2 and its z = 3 form above 3) |
 | Stellar metallicity | normal around the Gallazzi+05 mass–metallicity relation |
 | SFH (9 ratios of adjacent bins) | Student-t (scale 0.3) around the history Prospector-β expects at that z and mass |
 | [α/Fe] | fixed at 0 |
@@ -138,6 +138,11 @@ python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml 
 | Dust slope; birth-cloud fraction | uniform −1 to 0.4; normal (1, 0.3) on 0–2 |
 | Dust emission (U_min, q_PAH, γ) | broad truncated normals, as in the production Prospector fits |
 | AGN fraction | flat in log f_AGN up to 0.1, then a 0.25-dex fall-off (7% of the prior above 0.1); torus τ log-uniform 5–150 |
+
+The A_V cap removes the dusty low-mass part of the prior without giving its weight back to
+the same mass, so the prior on log M a fit uses is lower at low mass than the file's: with
+this file it peaks at 10^9 and is about 5× lower at 10^6. `show_prior --plot` draws both, the
+file's prior in grey and the one a fit uses in red.
 | Nebular (gas Z, log U, density, three ionising-spectrum offsets) | uniform |
 
 ### The AGN and dust priors: why they are not flat, and the options
@@ -210,7 +215,8 @@ Common edits:
 | fix each galaxy at its catalogue spec-z | `zred = { fixed = "catalog", column = "z_spec" }` |
 | flat prior in log M (ready-made: `minerva_nss/prior_files/tophat.toml`) | `logmass = { prior = "uniform", bounds = [6.0, 12.5] }` |
 | the COSMOS2020 mass function (Weaver+23) instead of Leja+20 (ready-made: `minerva_nss/prior_files/cosmos2020.toml`) | `mass_function = "cosmos2020"` in the `logmass` line |
-| the mass function made flat in log M below a break: its completeness limit, its knee, or a fixed log M (ready-made: `minerva_nss/prior_files/leja20_flat_below_*.toml`, `minerva_nss/prior_files/cosmos2020_flat_below_*.toml`) | add `flat_below = "completeness"`, `"knee"` or e.g. `9.0` to the `logmass` line |
+| the mass function made flat in log M below another break: its completeness limit, its knee, or another log M (ready-made: `minerva_nss/prior_files/leja20_flat_below_*.toml`, `minerva_nss/prior_files/cosmos2020_flat_below_*.toml`) | `flat_below = "completeness"`, `"knee"` or e.g. `8.5` in the `logmass` line |
+| the Leja+20 mass function at every mass (ready-made: `minerva_nss/prior_files/prod_20261116.toml`, the production prior until 2026-12-15) | drop `flat_below = 9.0` from the `logmass` line |
 | redshift prior weighted by galaxy counts (comoving volume × the mass function integrated over the mass range; ready-made: `minerva_nss/prior_files/*_counts*.toml`) | `zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }` (needs `logmass` with a mass function) |
 | free [α/Fe] (ready-made: `minerva_nss/prior_files/afe_free.toml`) | `afe = { prior = "uniform", bounds = [-0.2, 0.6] }` |
 | no A_V cap | `av_cap = "none"` |

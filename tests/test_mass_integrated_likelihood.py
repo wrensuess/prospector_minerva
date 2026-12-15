@@ -37,20 +37,27 @@ def check(name, ok, detail):
     return ok
 
 
+def refined_grid(m_lo, m_hi, n=11001):
+    """The brute-force mass grid: n uniform points over [m_lo, m_hi] plus 4000 geometric points
+    within 0.05 dex of each bound (down to 1e-12 dex; a peak or a fall at a bound can be far
+    narrower than the uniform step), with the log of its trapezoid weights."""
+    geo = np.logspace(-12, np.log10(0.05), 4000)
+    g = np.unique(np.concatenate([np.linspace(m_lo, m_hi, n), m_lo + geo, m_hi - geo]))
+    h = np.diff(g)
+    wn = np.zeros(g.size)
+    wn[:-1] += h / 2
+    wn[1:] += h / 2
+    return jnp.asarray(g), jnp.log(jnp.asarray(wn))
+
+
 def brute(mm, x, n=11001, chunk=1101, edge_refine=False):
-    """log g and log integral L q on a uniform n-point grid (trapezoid). edge_refine adds 4000
-    geometric points within 0.05 dex of each bound (down to 1e-12 dex): a peak at a bound can be
-    far narrower than the uniform step."""
+    """log g and log integral L q on a uniform n-point grid (trapezoid); edge_refine: on
+    refined_grid."""
     grid = jnp.linspace(mm.m_lo, mm.m_hi, n)
     w = jnp.log(mm._trap_w(grid))
     if edge_refine:
-        geo = np.logspace(-12, np.log10(0.05), 4000)
-        g = np.unique(np.concatenate([np.asarray(grid), mm.m_lo + geo, mm.m_hi - geo]))
-        h = np.diff(g)
-        wn = np.zeros(g.size)
-        wn[:-1] += h / 2
-        wn[1:] += h / 2
-        grid, w, n = jnp.asarray(g), jnp.log(jnp.asarray(wn)), g.size
+        grid, w = refined_grid(mm.m_lo, mm.m_hi, n)
+        n = grid.size
     lg, li, lqpk = [], [], []
     f_q = jax.jit(lambda xx, g: mm.log_q(xx, g))
     f_l = jax.jit(lambda xx, g: mm.log_like_m(xx, g))
@@ -68,9 +75,8 @@ def brute(mm, x, n=11001, chunk=1101, edge_refine=False):
 
 
 def brute_cdf(mm, xx, n=11001, chunk=1101):
-    """CDF of L q in m at one x, on the uniform grid refined toward both bounds (as brute)."""
-    geo = np.logspace(-12, np.log10(0.05), 4000)
-    g = np.unique(np.concatenate([np.linspace(mm.m_lo, mm.m_hi, n), mm.m_lo + geo, mm.m_hi - geo]))
+    """CDF of L q in m at one x, on refined_grid."""
+    g = np.asarray(refined_grid(mm.m_lo, mm.m_hi, n)[0])
     f_q = jax.jit(lambda x_, g_: mm.log_q(x_, g_))
     f_l = jax.jit(lambda x_, g_: mm.log_like_m(x_, g_))
     xx = jnp.asarray(xx)
