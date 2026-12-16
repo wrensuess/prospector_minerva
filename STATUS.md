@@ -36,10 +36,12 @@ private `nss_private_handoff/` (§5). Keep this file consistent top to bottom.
   HANDOFF §4). A fit computes what it did through all three. On 2026-12-15 the production
   prior file took the mass prior Wren chose, with a fix to the mass integral where the
   photometry prefers no galaxy (`80bb719`, `7c284b4`; §2.1, §3.5; §4, the three entries from 'The production prior file…'),
-  and the close-pair photo-z test was added (`4a1ded1`; §3.5).
-- **Being worked on:** the run manifest with the band sets and the seed rule (O1 thread)
-  and the compact per-fit file (P2 thread), each built and tested on the Mac on its own
-  branch, not merged (§3.9).
+  and the close-pair photo-z test was added (`4a1ded1`; §3.5). The study of the A_V cap
+  against a cap normalised at each mass was added too (`a616d93`; §3.5).
+- **Being worked on:** the run manifest with the band sets and the seed rule (O1 thread;
+  committed on its branch, `6915ece`, and merged there with the production prior,
+  `4f9db68`) and the compact per-fit file (P2 thread; built on its branch, not
+  committed). Neither is merged: the per-fit file goes first, then the manifest (§3.9).
 - **Open:** photo-z still trails eazy (on the stage-2 set 8.7% outliers with the production
   prior, eazy 6.3%; §2.4); the split between two redshift solutions moves
   from seed to seed by more than any quoted error (§3.2); a narrow solution is found by only
@@ -603,8 +605,28 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   peaks at 10⁹ and is about 5× lower toward 10⁶ (`show_prior.py` plots the file's prior in
   grey and the one a fit uses in red). This was so under Leja+20 at every mass too, hidden
   by its rise toward low mass, and it may be part of why the cap works against the dwarf
-  trap. Whether the cap should be normalised at each mass is open (Wren, 2026-12-15: a
-  thread looks at it; plan M6).
+  trap. The share of the `dust2` prior that survives the cap is 0.178 at log M ≤ 7, 0.293
+  at 8 and 1 from 9 (`studies/av_cap_normalisation.py prior`).
+- **The cap stays as it is, not normalised at each mass (Wren, 2026-12-15; plan M6).**
+  Normalising it would give a fit the file's mass prior exactly, by raising the prior of
+  low-mass, low-dust solutions up to 5.6×. Measured by re-weighting the stage-2, stage-3
+  and dust-set fits (every galaxy kept more than half of its effective sample size, so no
+  refit was needed; the thread's numbers, the survival shares checked by the coordinator):
+  - Spec-z set: 9.8% outliers against 8.8% as fitted; σ_NMAD 0.0166 against 0.0165. 53
+    galaxies break and 10 are fixed; the broken ones are faint (most F444W > 26) at true
+    z 1.5–7 and move to a low-mass, low-dust solution near z ≈ 2.
+  - z 7–9 (113): 16.8% both. z 9–11 (16): 2 outliers against 1. z > 11 (5): 1 both. Real
+    z ≥ 9 galaxies found, of 38: 34 against 35 at seed 0, 35 both at seed 1; their share
+    of posterior at the true z drops by about 0.02.
+  - Better with the normalised cap: wrong z ≥ 9 picks (14 against 18) and faint true z < 1
+    galaxies missed (2 against 6 of 75).
+  - The dwarf trap does not reopen: no trap galaxy of the 48-galaxy set moves by more
+    than 0.03, because the trap's solutions are dusty and the cap still removes them.
+  - Catalogue sample (no truth): 13% of photo-zs move, all downward; the share at z > 7
+    halves (3.7% → 1.9%).
+  So the mass prior a fit uses is the file's times the survival share, and part of what
+  the flat-below-10⁹ prior gained depends on it: the normalised cap gives back about two
+  thirds of that gain. Private: `results/m6_av_cap/`.
 - **Limits:** the catalogue result has no truth; the spec-z set is unlike the catalogue
   (total S/N < 20: 6% against 58%; log M < 8: 17% against 64%); the z ≥ 9 counts are small;
   one seed per prior; SFR and SFH posteriors have not been looked at; everything was measured
@@ -633,7 +655,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   the Lyman break at z 4–7 and a dust limit for dwarfs. Wren made her choice with that note
   in hand.
 - **Owner:** Wren (the choice). **Next:** the prior is measured again on the retrained
-  emulator at Gate B; the A_V cap's effect on the mass prior (plan M6). Plan Z3, Z4, M4.
+  emulator at Gate B. Plan Z3, Z4, M4.
 
 ### 3.6 NSS reads high at z ≥ 9
 - **What:** the emulator's training spectra use Madau (1995) IGM only, with no Lyα damping wing.
@@ -691,7 +713,7 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
 - Done: the stored weighted posterior and the re-weighting tool (P1; §2.6). Built on their
   own branches, tested on the Mac and not merged (the threads' reports, not checked): the
   band-set switch, the run manifest, the seed rule and an `EXTRA` that adds to the defaults
-  (O1 thread); a per-fit file of 324 kB (P2 thread). Owner of the rest: none yet (step 5).
+  (O1 thread, `6915ece`); a per-fit file of about 240 kB (P2 thread, not committed). Owner of the rest: none yet (step 5).
 
 ### 3.10 Slow CPU types
 - The Gold 6230 ran 1.98× the EPYC 9354 at full node load, against 1.36× with 8 fits per node;
@@ -733,7 +755,8 @@ on the spec-z set and 32,220 on the catalogue set, every ordered pair of the fiv
   limit is judged on the posterior (log Z within 0.01 nats, no parameter's mean by more
   than 0.05 of its width); 0.01 nats per point stays at S/N ≥ 5. Left: BB-only fits (they
   need the band-set switch) and a larger faint sample on the retrained emulator (plan R7);
-  a mass grid that follows the cap's edge belongs with the question about the cap (§3.5).
+  with the cap as it is, a mass grid that follows the cap's edge is not needed (the error
+  at the posterior is 0.002 nats at most).
   The deep-tail aliasing is left alone: no posterior affected, fixing it costs +85% or more.
 - At 200 live points a fit's quoted log Z error (±0.22) understates its seed scatter (1.2
   nats across three seeds of one bright galaxy; the prior thread). Production runs 1000

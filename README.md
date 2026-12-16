@@ -138,12 +138,12 @@ python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml 
 | Dust slope; birth-cloud fraction | uniform −1 to 0.4; normal (1, 0.3) on 0–2 |
 | Dust emission (U_min, q_PAH, γ) | broad truncated normals, as in the production Prospector fits |
 | AGN fraction | flat in log f_AGN up to 0.1, then a 0.25-dex fall-off (7% of the prior above 0.1); torus τ log-uniform 5–150 |
+| Nebular (gas Z, log U, density, three ionising-spectrum offsets) | uniform |
 
 The A_V cap removes the dusty low-mass part of the prior without giving its weight back to
 the same mass, so the prior on log M a fit uses is lower at low mass than the file's: with
 this file it peaks at 10^9 and is about 5× lower at 10^6. `show_prior --plot` draws both, the
 file's prior in grey and the one a fit uses in red.
-| Nebular (gas Z, log U, density, three ionising-spectrum offsets) | uniform |
 
 ### The AGN and dust priors: why they are not flat, and the options
 
