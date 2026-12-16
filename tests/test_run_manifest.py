@@ -7,7 +7,8 @@ and run_fits.py --manifest, on small made-up catalogues in a temporary folder; n
     curve; the band sets' names are utils.BAND_SET_NAMES;
  2. band columns: a column in no list refused; aperture columns (f_<band>_ap) are not bands; MIRI
     only with bb_mb_miri; bb leaves the medium bands out; the reader's meta records the band set
-    and what it left out; `bands` keeps exactly those bands and refuses an absent one; a CSV
+    and what it left out; `bands` keeps exactly those bands and refuses an absent one; a logical
+    use_phot column (COSMOS) reads as 1 / 0, in the reader as in the manifest; a CSV
     follows the band set; postprocessing reruns read an older json's bands as the old reader did;
  3. the three production catalogues' headers give the expected band lists per band set, and the
     UDS benchmark subset's bb_mb bands are the UDS BB + MB bands (only when $MINERVA_SURVEYS and
@@ -103,12 +104,13 @@ UNIT = "10**1 nJy"
 BANDS = ["f275wu", "f435w", "f140m", "f444w", "f098m", "f770w"]
 
 
-def fake_catalog(path, ids, use_phot, extra_band=None):
+def fake_catalog(path, ids, use_phot, extra_band=None, use_phot_dtype=np.int64):
     """A MINERVA-like FITS catalogue: BANDS (+ extra_band), the MIRI band's aperture and
-    mophongo flag columns, use_phot and z_spec; fluxes 100 +- 10 (10 nJy)."""
+    mophongo flag columns, use_phot (use_phot_dtype: bool as in COSMOS, a FITS logical column)
+    and z_spec; fluxes 100 +- 10 (10 nJy)."""
     t = Table()
     t["id"] = np.array(ids, dtype=np.int64)
-    t["use_phot"] = np.array(use_phot, dtype=np.int64)
+    t["use_phot"] = np.array(use_phot, dtype=use_phot_dtype)
     t["z_spec"] = np.full(len(ids), 1.5)
     for b in BANDS + ([extra_band] if extra_band else []):
         t["f_" + b] = np.full(len(ids), 100.0)
@@ -157,6 +159,13 @@ check("2e reader: bb_mb_miri adds MIRI with the rule (error max(mophongo, apertu
 e = raises(lambda: RP.read_photometry(cat, ["101"], bands=["jwst_f770w"]), CatalogRefusal)
 check("2f bands=: exactly those, in catalogue order; one outside the band set is refused",
       p_ex.bands == ["acs_wfc_f435w", "jwst_f444w"] and e is not None, repr(e))
+cat_l = fake_catalog(os.path.join(tmp, "minerva_cosmos_logical.fits"), [201, 202], [True, False],
+                     use_phot_dtype=bool)
+with quiet:
+    u_l = [RP.read_photometry(cat_l, [i])[0].meta["use_phot"] for i in ("201", "202")]
+check("2i a logical use_phot column (COSMOS) reads as 1 / 0 in the reader and in the manifest",
+      u_l == [1.0, 0.0] and RM.catalog_selection(cat_l)[0] == {"201": 1.0, "202": 0.0},
+      f"{u_l} {RM.catalog_selection(cat_l)}")
 rows = list(csv.DictReader(open(os.path.join(U.DATA_DIR, "uncover_test.csv"))))
 with quiet:
     c_bb = RP.read_photometry(os.path.join(U.DATA_DIR, "uncover_test.csv"), [rows[0]["id"]],

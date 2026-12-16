@@ -254,7 +254,9 @@ def read_fits(path: str, ids: Sequence[str], verbose: bool = True,
             mu = float(row["mu"]) if has_mu else 1.0
             if not np.isfinite(mu) or mu <= 0:
                 raise CatalogRefusal(f"{path}: object {i} has no valid magnification mu={mu}.")
-            meta = {k: (float(row[k]) if np.issubdtype(np.asarray(row[k]).dtype, np.number)
+            # numbers and logicals as numbers (COSMOS stores use_phot as a FITS logical column)
+            meta = {k: (float(row[k]) if (np.issubdtype(np.asarray(row[k]).dtype, np.number)
+                                          or np.asarray(row[k]).dtype == bool)
                         else str(row[k]))
                     for k in ("use_phot", "z_phot", "z_spec", "flag_star", "flag_artifact",
                               "flag_lowsnr", "ra", "dec") if k in names}

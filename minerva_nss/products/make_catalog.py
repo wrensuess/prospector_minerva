@@ -69,9 +69,10 @@ per array element, shards.py); shard members are read in place, crc32-checked, n
 in a shard and as files counts once, from the shard; the same fit in two shards, from the one
 packed last.
 Provenance (provenance.py): the distinct nss commits, dirty flags, efsps-photfit commits,
-emulator md5s and library versions of all fits, with counts, go into the HDF5 attrs
-("provenance", JSON) and the FITS header; a run whose fits disagree on the nss commit or
-emulator md5 is reported with a WARNING.
+emulator md5s, prior files, run manifests (sha256 and run name), band sets and library versions
+of all fits, with counts, go into the HDF5 attrs ("provenance", JSON) and the FITS header; a run
+whose fits disagree on the nss commit, emulator md5, prior file, manifest or band set is reported
+with a WARNING.
 
     python -m minerva_nss.products.make_catalog --indir RESULTS --catalog PHOT.fits --out OUT [--workers 20]
 """
@@ -124,7 +125,8 @@ FIT_STATUS = ["ok", "timed_out", "capped", "nonfinite", "bad_input", "post_unusa
 PROV_KEYS = OrderedDict([("nss_commit", "NSS_GIT"), ("nss_dirty", "NSS_DIRT"),
                          ("nss_source", "NSS_SRC"), ("efsps_commit", "EFSPS_GT"),
                          ("emulator_md5", "EMU_MD5"), ("prior_sha256", "PRIOR_SH"),
-                         ("prior_file", "PRIORFIL"), ("v_python", "V_PYTHON"),
+                         ("prior_file", "PRIORFIL"), ("manifest_sha256", "MANIFEST"),
+                         ("run", "RUN"), ("band_set", "BANDSET"), ("v_python", "V_PYTHON"),
                          ("v_jax", "V_JAX"), ("v_jaxlib", "V_JAXLIB"), ("v_blackjax", "V_BLACKJ"),
                          ("v_numpy", "V_NUMPY"), ("v_scipy", "V_SCIPY"), ("v_h5py", "V_H5PY"),
                          ("v_astropy", "V_ASTROP")])
@@ -203,7 +205,12 @@ def prov_brief(summary, prov):
            # before prior files existed store none
            "prior_sha256": ((summary.get("prior") or {}).get("file_sha256")
                             or (summary.get("prior") or {}).get("sha256") or "unknown"),
-           "prior_file": os.path.basename((summary.get("prior") or {}).get("file") or "") or "unknown"}
+           "prior_file": os.path.basename((summary.get("prior") or {}).get("file") or "") or "unknown",
+           # the run manifest the fit was made under (production_run/run_manifest.py), and its
+           # band set; fits made without a manifest, or before band sets, record none
+           "manifest_sha256": (summary.get("manifest") or {}).get("sha256") or "none",
+           "run": (summary.get("manifest") or {}).get("run") or "none",
+           "band_set": (summary.get("photometry") or {}).get("band_set") or "unknown"}
     for k, v in (p.get("versions") or {}).items():
         out[f"v_{k}"] = v
     return {k: str(v) for k, v in out.items()}
@@ -728,7 +735,8 @@ def read_and_write(files, entries, ref, workers, t0):
 
 def provenance_counts(provs):
     """Provenance over the run: the distinct values of each PROV_KEYS entry with counts, most
-    common first; a WARNING if the fits disagree on the code, emulator or prior file."""
+    common first; a WARNING if the fits disagree on the code, emulator, prior file, manifest or
+    band set."""
     prov_counts = OrderedDict()
     for k in PROV_KEYS:
         c = {}
@@ -736,7 +744,7 @@ def provenance_counts(provs):
             v = pb.get(k, "unknown")
             c[v] = c.get(v, 0) + 1
         prov_counts[k] = dict(sorted(c.items(), key=lambda kv: -kv[1]))
-    for k in ("nss_commit", "emulator_md5", "prior_sha256"):
+    for k in ("nss_commit", "emulator_md5", "prior_sha256", "manifest_sha256", "band_set"):
         if len(prov_counts[k]) > 1:
             print(f"WARNING: the fits disagree on {k}: {prov_counts[k]}", flush=True)
     return prov_counts
