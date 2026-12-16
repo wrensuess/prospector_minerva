@@ -68,7 +68,7 @@ For log Z:
   honest error.
 For seed pairs: with two seeds, sigma_single ~ |dw| / sqrt(2) in an RMS sense.
 
-Seed-pair CDF gap (as the M5 R4 check, m5_refit57_noise.py): the largest difference between the
+Seed-pair CDF gap (as in the noise check of the 57-galaxy prior refits): the largest difference between the
 two redshift CDFs in log10(1+z), on a grid 0..log10(21) of 2001 points.
 
 Noise model: sigma_w(p) for the weight of a solution of share p, fitted from seed repeats:

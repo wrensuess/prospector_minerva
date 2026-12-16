@@ -73,6 +73,8 @@ N_SIG = 8.0
 MIN_HALF = 0.02         # dex; the fine grid never spans less than +-MIN_HALF
 EDGE_NATS = 12.0        # peak beyond a prior bound: the fine grid spans this drop of log(L q)
                         # from the bound (trapezoid bias ~0.0075 nats; truncation < e^-12)
+FALL_START = 0.02       # no positive peak amplitude: the fine grid spans the fall of log L from
+                        # FALL_START to EDGE_NATS nats below its top
 N_S_TABLE = 20001       # expected-ratio table in the shifted age s (~1.4 dex: ~7e-5 dex steps)
 
 
@@ -380,10 +382,10 @@ class MassMarginal:
 
     def _centred_window(self, m_pk, s_m, ok, lq_c):
         """The window +-N_SIG sigma around the peak of L q, clipped to [m_lo, m_hi] (the whole
-        range if the amplitude is not positive). The prior can be steep where L peaks (deep in
-        the mass-function tail): centre on L q with one Newton step, shift = s_m^2 d log q / dm,
-        and widen by the shift. Also returns the centre, the half width and d log q / dm on the
-        coarse grid's cells."""
+        range if the amplitude is not positive; _fall_window replaces it then). The prior can be
+        steep where L peaks (deep in the mass-function tail): centre on L q with one Newton step,
+        shift = s_m^2 d log q / dm, and widen by the shift. Also returns the centre, the half
+        width and d log q / dm on the coarse grid's cells."""
         dm = self.mc[1] - self.mc[0]
         slope_c = jnp.diff(lq_c) / dm
         slope_c = jnp.where(jnp.isfinite(slope_c), slope_c, 0.0)
@@ -395,13 +397,34 @@ class MassMarginal:
         b = jnp.where(ok, jnp.clip(centre + half, self.m_lo, self.m_hi), self.m_hi)
         return centre, half, a, b, slope_c
 
+    def _fall_window(self, S_fy, S_ff, ok, centre, half, a, b, phot):
+        """The window when the weighted least-squares amplitude is not positive (ok False: the
+        photometry prefers no galaxy, as for faint ones at some z): log L then has no peak in m
+        and falls from its top at low mass. From the quadratic in A (_integrand), the window
+        spans the masses where log L is FALL_START to EDGE_NATS nats below its top, the top at
+        A_top = max(S_fy / S_ff, 0); centre is the window's start (below m_lo: _edge_window
+        takes over), half its half width. The whole range on N_FINE points would leave most of
+        a fall within ~0.1 dex of m_lo between two points. Otherwise unchanged."""
+        S_ff = jnp.maximum(S_ff, 1e-300)
+        S1 = jnp.minimum(S_fy, 0.0)                       # slope of log L in A at A_top
+        A_top = jnp.maximum(S_fy, 0.0) / S_ff
+        fall = lambda t: A_top + 2.0 * t / (jnp.sqrt(S1 ** 2 + 2.0 * S_ff * t) - S1)   # noqa: E731
+        m_of = lambda A: jnp.log10(A / phot.mu) + REF_LOGMASS                           # noqa: E731
+        m_a, m_b = m_of(fall(FALL_START)), m_of(fall(EDGE_NATS))
+        centre = jnp.where(ok, centre, m_a)
+        half = jnp.where(ok, half, 0.5 * (m_b - m_a))
+        a = jnp.where(ok, a, jnp.clip(m_a, self.m_lo, self.m_hi))
+        b = jnp.where(ok, b, jnp.clip(m_b, self.m_lo, self.m_hi))
+        return centre, half, a, b
+
     def _edge_window(self, centre, half, a, b, ok, slope_c, fs, cs, phot):
-        """The window when the peak lies beyond m_lo or m_hi: it starts at that bound and spans
+        """The window when the peak lies beyond m_lo or m_hi, or the fall of a likelihood
+        without a positive peak amplitude starts below m_lo: it starts at that bound and spans
         EDGE_NATS of log(L q), from its rate of fall k = |d log(L q)/dm| there (d log L/dm in
         closed form, d log q/dm from the coarse grid's end cell). Clipping the +-N_SIG window to
         the bound would leave only a sliver of it inside the range, and the integral up to 6
         nats low. Otherwise (a, b) unchanged; never empty."""
-        lo_out, hi_out = ok & (centre < self.m_lo), ok & (centre > self.m_hi)
+        lo_out, hi_out = centre < self.m_lo, ok & (centre > self.m_hi)
         s_e = 10.0 ** (jnp.where(lo_out, self.m_lo, self.m_hi) - REF_LOGMASS) * phot.mu
         q_e = 1.0 / (1.0 + cs * s_e ** 2)                   # var_obs / v_e
         rho = phot.snr - fs * s_e                           # r_e / sqrt(var_obs)
@@ -440,7 +463,8 @@ class MassMarginal:
 
     def _fine(self, xc, z, exp_c, lq_c, phot=None, f=None):
         """log(L q) on a fine grid of n_fine masses over a window around the peak of L q in
-        mass (_peak, _centred_window; _edge_window if the peak lies beyond a bound), and on the
+        mass (_peak, _centred_window; _fall_window if the peak amplitude is not positive;
+        _edge_window if the peak or the fall lies beyond a bound), and on the
         coarse grid over the rest of [m_lo, m_hi] (_integrand): (mf, wf, tot, rest), rest the
         (m, log(L q)) below and above the window, integrated by _cells.
 
@@ -456,6 +480,7 @@ class MassMarginal:
         fs, cs = self._scaled(f, phot)
         S_fy, S_ff, ok, m_pk, s_m = self._peak(fs, cs, phot)
         centre, half, a, b, slope_c = self._centred_window(m_pk, s_m, ok, lq_c)
+        centre, half, a, b = self._fall_window(S_fy, S_ff, ok, centre, half, a, b, phot)
         a, b = self._edge_window(centre, half, a, b, ok, slope_c, fs, cs, phot)
         return self._integrand(xc, z, th, fs, cs, phot, a, b, lq_c, S_fy, S_ff)
 

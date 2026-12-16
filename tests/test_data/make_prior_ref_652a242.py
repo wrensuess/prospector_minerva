@@ -1,5 +1,6 @@
 """Generator of test_data/prior_ref_production_652a242.npz, the stored reference that
-test_read_prior_file.py holds priors/production.toml to.
+test_read_prior_file.py holds prior_files/prod_20261116.toml to (the production prior until
+2026-12-15).
 
 It ran ONCE against the code before prior files existed (commit 652a242, exported with
 `git archive 652a242 nss | tar -x -C DIR`), whose default prior (build_model.build(phot) with

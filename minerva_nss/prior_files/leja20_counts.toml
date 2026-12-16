@@ -1,6 +1,6 @@
-# CANDIDATE, not adopted (M5 mass/redshift prior test): the production Leja+20 mass prior, and
-# redshift weighted by the number of galaxies at each z (zred "galaxy_counts"). Only zred
-# differs from production.
+# CANDIDATE, not adopted: the Leja+20 mass prior at every mass, and redshift weighted by
+# the number of galaxies at each z (zred "galaxy_counts"). zred and logmass differ from
+# production.
 #   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/leja20_counts.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
 
 [redshift]

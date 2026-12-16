@@ -9,9 +9,9 @@ UNCOVER test galaxy only to build the fitter's own model; ~1 min). Runs from any
     nested-sampling run (exact constrained draws) stored with beta 1 and 0.5, (b) from 4000
     equal-weight draws in the old file format;
  2. identity: the same prior leaves the weights exactly as stored, delta log Z = 0;
- 3. the shipped prior files (production, tophat, leja20_counts, leja20_flat_below_1e9,
-    leja20_flat_below_knee; prod_20261113 for the A_V cap): plan() names only the piece that
-    differs, and the ratio at synthetic (z, log M, dust2) points equals the ratio of the densities
+ 3. the shipped prior files (production, tophat, leja20_counts, prod_20261116,
+    leja20_flat_below_knee; prod_20261113 for the A_V cap): plan() names only the pieces that
+    differ, and the ratio at synthetic (z, log M, dust2) points equals the ratio of the densities
     of the fitter's own model (build_model.build + use_tabulated_mass_prior: model.mprior.log_pdf,
     model.zprior.pdf; apply_priors.lnw_np); each mass prior is normalised over its bounds at every
     z, each z prior over its range; the 1-D densities equal 1 / (dx/du) of the fitter's own prior
@@ -166,15 +166,15 @@ from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior
 
 phot = read_photometry(UNCOVER, ["58858"])[0]
 models, emu = {}, None
-NAMES = ("production", "tophat", "leja20_counts", "leja20_flat_below_1e9", "leja20_flat_below_knee",
+NAMES = ("production", "tophat", "leja20_counts", "prod_20261116", "leja20_flat_below_knee",
          "prod_20261113")
 cfgs = {n: cfg_of(n) for n in NAMES}
 for n in NAMES:
     models[n] = use_tabulated_mass_prior(build(phot, priors=cfgs[n], emu=emu))
     emu = models[n].emu
 print(f"   (models built, {time.time() - T0:.0f} s)")
-want = {"tophat": ["logmass"], "leja20_counts": ["zred"], "leja20_flat_below_1e9": ["logmass"],
-        "leja20_flat_below_knee": ["logmass"], "prod_20261113": ["av_cap"]}
+want = {"tophat": ["logmass"], "leja20_counts": ["zred", "logmass"], "prod_20261116": ["logmass"],
+        "leja20_flat_below_knee": ["logmass"], "prod_20261113": ["logmass", "av_cap"]}
 rng = np.random.default_rng(3)
 NP = 3000
 zz = np.concatenate([rng.uniform(0.01, 15, NP - 12), [0.01, 0.1, 0.2, 0.5, 3.0, 3.5, 4.0, 8.0, 11.9, 12.0, 14.0, 15.0]])
@@ -203,7 +203,7 @@ for n in want:
 # normalisation per z and over z
 mg = np.linspace(6.0, 12.5, 65001)
 norm_err = 0.0
-for n in ("production", "tophat", "leja20_flat_below_1e9", "leja20_flat_below_knee"):
+for n in ("production", "tophat", "prod_20261116", "leja20_flat_below_knee"):
     mp = RW.mass_prior(cfgs[n])
     check(f"3b {n}: reweight builds the fitter's mass table (same class, same numbers)",
           type(mp) is type(models[n].mprior) and np.array_equal(mp.pdf_table, models[n].mprior.pdf_table))

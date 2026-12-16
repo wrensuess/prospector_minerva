@@ -1,4 +1,4 @@
-"""Tests of blanca/runs/prior_refits/make_m5_tasks.py, the builder of the M5 stage-2, stage-3, miri and refit57-pb task lists.
+"""Tests of legacy/blanca/prior_refits/make_m5_tasks.py, the builder of the M5 stage-2, stage-3, miri and refit57-pb task lists.
 
  1. stage 2: every galaxy under all 5 priors at seed 0, every z >= 7 under all 5 at seed 1, production seed 1
     on 1,000 core galaxies at z < 7 only; highest z first; no duplicate line; the same draw every time;
@@ -22,8 +22,8 @@
     catalogues sit in $NSS_PRIVATE/catalogs (~20 s); m5_stage2_tasks.txt, m5_stage3_tasks.txt and m5_refit57_pb_tasks.txt only
     when $NSS_PRIVATE and $MINERVA_SURVEYS are set (private data, ~30 s); otherwise SKIP.
 
-    python blanca/runs/prior_refits/test_make_m5_tasks.py
-    EFSPS_PARENT=... NSS_PRIVATE=... MINERVA_SURVEYS=... python blanca/runs/prior_refits/test_make_m5_tasks.py     (every section)
+    python legacy/blanca/prior_refits/test_make_m5_tasks.py
+    EFSPS_PARENT=... NSS_PRIVATE=... MINERVA_SURVEYS=... python legacy/blanca/prior_refits/test_make_m5_tasks.py     (every section)
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import os

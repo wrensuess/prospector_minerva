@@ -10,9 +10,10 @@ zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20" }
-#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at its
-#   z = 0.2 / z = 3 forms outside 0.2–3). Top-hat in log M:  prior = "uniform"
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20", flat_below = 9.0 }
+#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at z 0.2
+#   below z 0.2 and at z 3 above z 3) above 10^9; flat in log M below it.
+#   Leja+20 at every mass: drop flat_below. Top-hat in log M:  prior = "uniform"
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }
