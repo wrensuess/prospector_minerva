@@ -34,9 +34,10 @@ stage2: check the rule for "re-weight or refit"
 -----------------------------------------------
 RESULTS is a shard folder (shards.py, read in place) or a plain folder of fits (<id>_<prior>_
 seed<S>.json + _draws.npz). For every galaxy and every ordered pair (A, B) of the priors, A's
-seed-0 posterior is re-weighted to B (B from PRIORS/<B>.toml; A's prior is the one stored in its
-JSON) and compared with B's own seed-0 fit. Seed pairs: seed 1 vs seed 0 of each --seed-ref prior
-(the same comparison with no re-weighting). Per row also ESS after (ess) and before (ess_a)
+seed-0 posterior is re-weighted to B (B from PRIORS/<B>.toml, or for the finished prior-choice runs
+the file RUN_PRIOR_FILES names, whichever is the prior B's fits stored; A's prior is the one stored
+in its JSON) and compared with B's own seed-0 fit. Seed pairs: seed 1 vs seed 0 of each --seed-ref
+prior (the same comparison with no re-weighting). Per row also ESS after (ess) and before (ess_a)
 re-weighting and their ratio ess_frac (1 for seed pairs), k-hat, refused, the log Z check, z_spec,
 z bin, the photo-z bin (zbin_photo: z50 of the --photoz-prior seed-0 fit), S/N (set column snr_tot
 or snr, or --catalogs), the galaxy's weight (set column --weight-col, else 1), mag444, half and
@@ -252,11 +253,33 @@ def fit_prior(js, what):
 _FILE_CFG = {}
 
 
-def prior_file(prior_dir, name):
-    path = os.path.join(prior_dir, name + ".toml")
+#: the finished prior-choice runs (legacy/blanca/prior_refits) name their priors as they were
+#: then; the file that holds each of those priors now, where it differs from the name
+RUN_PRIOR_FILES = {"production": "prod_20261116", "leja20_flat_below_1e9": "production"}
+
+
+def _load(path):
     if path not in _FILE_CFG:
         _FILE_CFG[path] = FC.load(path)
     return _FILE_CFG[path]
+
+
+def has_prior_file(prior_dir, name):
+    return any(os.path.exists(os.path.join(prior_dir, n + ".toml"))
+               for n in (name, RUN_PRIOR_FILES.get(name, name)))
+
+
+def prior_file(prior_dir, name, fit_cfg=None):
+    """The prior file of a prior name: <name>.toml; for a name of the finished prior-choice runs,
+    RUN_PRIOR_FILES[name] instead when <name>.toml is missing or is not the prior the name's
+    fits stored (fit_cfg), and the other is."""
+    path = os.path.join(prior_dir, name + ".toml")
+    alt = os.path.join(prior_dir, RUN_PRIOR_FILES.get(name, name) + ".toml")
+    if alt != path and (not os.path.exists(path) or (
+            fit_cfg is not None and not same_prior(_load(path), fit_cfg)
+            and os.path.exists(alt) and same_prior(_load(alt), fit_cfg))):
+        path = alt
+    return _load(path)
 
 
 def same_prior(file_cfg, fit_cfg):
@@ -398,7 +421,7 @@ def macfits_galaxy(task):
         for tgt in priors:
             if tgt == src:
                 continue
-            tcfg = prior_file(prior_dir, tgt) if prior_dir else cfg_fit[tgt]
+            tcfg = prior_file(prior_dir, tgt, cfg_fit[tgt]) if prior_dir else cfg_fit[tgt]
             if not same_prior(tcfg, cfg_fit[tgt]):
                 warnings.warn(f"{gid}: prior file {tgt} differs from the prior its own fit used")
             w_ref, info = RW.reweight_draws(full[src], cfg_fit[src], tcfg)
@@ -839,7 +862,7 @@ def stage2_galaxy(task):
                     cfg_b_fit = fit_prior(sb, f"{key[1]}_{pb}")
                 except FC.PriorConfigError as e:
                     raise RW.Refused(f"stored prior: {e}") from None
-                tcfg = prior_file(prior_dir, pb)
+                tcfg = prior_file(prior_dir, pb, cfg_b_fit)
                 r["prior_file_matches_b"] = same_prior(tcfg, cfg_b_fit)
                 w, inf = RW.reweight_draws(A, cfg_a, tcfg)
                 r.update(ess=inf["ess"], khat=inf["khat"], n_zero=inf["n_zero"], ess_a=inf["ess_store"],
@@ -1349,7 +1372,7 @@ def run_stage2(a):
     a.priors = [p.strip() for p in a.priors.split(",")]
     a.seed_ref = [p.strip() for p in a.seed_ref.split(",") if p.strip()]
     for p in a.priors:
-        if not os.path.exists(os.path.join(a.prior_dir, p + ".toml")):
+        if not has_prior_file(a.prior_dir, p):
             raise SystemExit(f"no prior file {p}.toml in {a.prior_dir}")
     os.makedirs(a.out, exist_ok=True)
     idx, n_json = index_fits(a.results, set(a.priors))

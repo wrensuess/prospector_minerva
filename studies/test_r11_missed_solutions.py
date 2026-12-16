@@ -70,7 +70,7 @@ def main():
     tpath = r11.main(["track"] + gal + SMALL + ["--out", track_dir, "--tag", "tracked",
                                                "--track-out", track_dir])
     gid = plain["id"]
-    with open(os.path.join(track_dir, f"{gid}_tracked.json")) as f:
+    with open(os.path.join(track_dir, f"{gid}_tracked_bb_mb.json")) as f:
         tracked = json.load(f)
 
     print("1. track run = plain fit")
@@ -80,7 +80,7 @@ def main():
     check("1 prior-start threshold", thr_plain == tracked["prior_start"]["threshold_logL"],
           f"{thr_plain!r} vs {tracked['prior_start']['threshold_logL']!r}")
     npz_p = np.load(os.path.join(plain_dir, f"{gid}_plain.npz"))
-    npz_t = np.load(os.path.join(track_dir, f"{gid}_tracked.npz"))
+    npz_t = np.load(os.path.join(track_dir, f"{gid}_tracked_bb_mb.npz"))
     for k in ("u", "logl", "w", "logz_draws"):
         check(f"1 samples {k}", np.array_equal(npz_p[k], npz_t[k]), f"shape {npz_p[k].shape}")
 

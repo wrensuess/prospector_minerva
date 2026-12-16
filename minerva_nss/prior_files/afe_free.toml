@@ -1,5 +1,5 @@
-# CANDIDATE, not adopted: production.toml with [α/Fe] free, uniform over the emulator's
-# range. Only afe differs from production.
+# CANDIDATE, not adopted: prod_20261116.toml (the Leja+20 mass prior at every mass) with
+# [α/Fe] free, uniform over the emulator's range. afe and logmass differ from production.
 #   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/afe_free.toml --diff minerva_nss/prior_files/production.toml
 
 [redshift]

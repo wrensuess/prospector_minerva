@@ -49,6 +49,17 @@ crashed or half-written process can leave, and the bookkeeping the job script re
 16. in a job: a pack after another job wrote the shard is refused (exit 16) and the next run packs;
     prepare stops on a shard it cannot read (exit 17) and refuses overlapping shards (exit 18);
     an element's lines of a 720,000-line list read in milliseconds; a drain stops at its end time.
+17. the run manifest: a run folder without one keeps the names without a band set (every test
+    above); with --manifest, or the run folder's own manifest.json by hand, the names carry the
+    band set; refused by hand (exit 19): a task list that is not the manifest's (sha256, lines;
+    a catalogue, prior or seed it does not name), an edited prior file, another manifest in the
+    run folder; finished fits made under another manifest (a shard index entry, an index entry
+    written before the keys existed, a json named without a band set, a json of another band
+    set) are OTHER_MANIFEST, never counted done, never in the work lists; in a job, --prepare
+    refuses an element with such fits (in its shard or in the per-file layout) and --write a
+    node-local json of another manifest (exit 19); the work lists' lines carry the band set; a
+    packed index entry records manifest, prior_sha256 and band_set (pack and validate_members);
+    `run_manifest check` checks the run folder's fit records.
 
     python tests/test_pipeline_status.py
 Ends RESULT: PASS or RESULT: FAIL.
@@ -1174,7 +1185,168 @@ t.join(5)
 check("16f a drain waiting for a pass's fits stops at its end time (--wait-until) even if they never end",
       not t.is_alive() and time.time() - t0 < 2, f"{time.time() - t0:.1f} s")
 
-for d in (root, broot, sroot, sroot2, rr, sh_root):
+# 17. the run manifest ---------------------------------------------------------------------------
+import contextlib                                                  # noqa: E402
+import copy                                                        # noqa: E402
+
+from minerva_nss.production_run import run_manifest as RM          # noqa: E402
+from minerva_nss.utils import fit_stem                             # noqa: E402
+
+r17 = tempfile.mkdtemp()
+open(os.path.join(r17, "cat17.csv"), "w").write("id,use_phot,f_f444w,e_f444w\n"
+                                                + "".join(f"{i},1,100,10\n" for i in range(1, 9)))
+open(os.path.join(r17, "t17.txt"), "w").write("".join(f"cat17.csv {i} production 0\n" for i in range(1, 7)))
+with contextlib.redirect_stdout(io.StringIO()):
+    man17 = RM.build_manifest("t17.txt", "bb_mb", os.path.join(r17, "results"), run="m", base=r17,
+                              allow_dirty=True, fields={"cat17.csv": "TST"})
+M17 = os.path.join(r17, "m17.json")
+RM.write_manifest(man17, M17)
+SHA17, PSHA17 = man17["sha256"], man17["defines"]["priors"]["production"]["sha256"]
+REC17 = {"manifest": {"sha256": SHA17, "run": "m"}, "photometry": {"band_set": "bb_mb"},
+         "prior": {"file_sha256": PSHA17}}
+FOREIGN17 = dict(REC17, manifest={"sha256": "f" * 64, "run": "other"})
+res17 = os.path.join(r17, "results", "m")
+
+
+def done17(d, i, rec, band_set="bb_mb"):
+    """A finished fit's json (recording rec) and _post.h5 with spectra in folder d."""
+    os.makedirs(d, exist_ok=True)
+    st = os.path.join(d, fit_stem(str(i), "production", 0, band_set))
+    make_json(st, status="ok", **rec)
+    make_post(st, spectra=True)
+    return st
+
+
+def entry17(st, rec):
+    """A shard entry of the fit at st; rec None: an entry from before the manifest keys."""
+    info = {"state": "DONE", "spectra": True, "prior": "production", "logZ": 1.0}
+    if rec is not None:
+        info.update(SH.fit_record(rec))
+    return (os.path.basename(st), info, [(suf, st + suf) for suf in (".json", "_post.h5")])
+
+
+def mrun(*args, tasks="t17.txt"):
+    return subprocess.run([sys.executable, "-m", "minerva_nss.production_run.pipeline_status", "--root", r17,
+                           "--run", "m", "--tasklist", tasks, *args], capture_output=True, text=True, cwd=HERE)
+
+
+r_old = PS.Run(r17, "m", "t17.txt")
+r_new = PS.Run(r17, "m", "t17.txt", manifest=M17)
+check("17a a run folder without a manifest: no manifest, names without a band set; with --manifest: "
+      "the band set in the names and in the work lists' lines",
+      r_old.manifest is None and r_old.stem(r_old.lines[0]).endswith("/production/1_production_seed0")
+      and r_new.stem(r_new.lines[0]).endswith("/production/1_production_bb_mb_seed0")
+      and r_new.task_line(r_new.lines[0]) == "cat17.csv 1 production 0 bb_mb",
+      f"{r_old.stem(r_old.lines[0])} {r_new.stem(r_new.lines[0])}")
+src17 = os.path.join(r17, "src")
+done17(os.path.join(res17, "production"), 1, REC17)                     # per-file layout, this manifest
+s17t, s17i = SH.paths(SH.shard_dir(res17), SH.shard_name(1, 6))
+os.makedirs(SH.shard_dir(res17))
+SH.append(s17t, s17i, [entry17(done17(src17, 2, REC17), REC17)], job="1_0")
+p = mrun("--manifest", M17)
+check("17b by hand with --manifest: this manifest's fits DONE (shard and per-file), the rest FIT, "
+      "exit 10, no OTHER_MANIFEST", p.returncode == 10 and "DONE 2" in p.stdout and "OTHER_MANIFEST 0" in p.stdout,
+      f"exit {p.returncode}: {p.stdout.strip()[-300:]}")
+shutil.copy(M17, os.path.join(res17, "manifest.json"))
+p = mrun()
+check("17c by hand without --manifest: the run folder's own manifest.json is used",
+      p.returncode == 10 and "DONE 2" in p.stdout and os.path.join(res17, "manifest.json") in p.stdout,
+      f"exit {p.returncode}: {p.stdout.strip()[-300:]}")
+open(os.path.join(r17, "t17b.txt"), "w").write(open(os.path.join(r17, "t17.txt")).read() + "cat17.csv 7 production 0\n")
+open(os.path.join(r17, "t17c.txt"), "w").write("cat17.csv 1 production 0\nother.csv 2 production 0\n"
+                                               "cat17.csv 3 tophat 0\ncat17.csv 4 production 1\n")
+p_b, p_c = mrun(tasks="t17b.txt"), mrun(tasks="t17c.txt")
+check("17d refused (exit 19): a task list edited since the manifest (sha256, lines)",
+      p_b.returncode == 19 and "REFUSED (manifest)" in p_b.stdout and "sha256" in p_b.stdout
+      and "7 lines, the manifest's 6" in p_b.stdout, p_b.stdout.strip()[-300:])
+check("17e refused (exit 19): lines naming a catalogue or prior not in the manifest, another seed",
+      p_c.returncode == 19 and "a catalogue not in the manifest" in p_c.stdout
+      and "a prior not in the manifest" in p_c.stdout and "a seed other than" in p_c.stdout, p_c.stdout.strip()[-400:])
+mv = copy.deepcopy(man17)
+mv["defines"]["priors"]["production"]["sha256"] = "0" * 64
+mv["sha256"] = RM.manifest_sha256(mv)
+M17v = os.path.join(r17, "m17_prior_edited.json")
+RM.write_manifest(mv, M17v)
+p = mrun("--manifest", M17v)
+check("17f refused (exit 19): a prior file whose content hashes otherwise than the manifest's copy; "
+      "another manifest in the run folder", p.returncode == 19 and "the prior file was edited" in p.stdout
+      and "the run folder holds another manifest" in p.stdout, p.stdout.strip()[-400:])
+SH.append(s17t, s17i, [entry17(done17(src17, 3, FOREIGN17), FOREIGN17),
+                       entry17(done17(src17, 4, REC17), None)], job="2_0")
+done17(os.path.join(res17, "production"), 5, {}, band_set=None)          # named before band sets
+done17(os.path.join(res17, "production"), 6, dict(REC17, photometry={"band_set": "bb"}), band_set="bb")
+p = mrun("--list")
+other = [l for l in p.stdout.splitlines() if l.strip().startswith("OTHER_MANIFEST ")]
+st17 = {line[1]: PS.Run(r17, "m", "t17.txt").classify(line).state for line in r_new.lines}
+check("17g OTHER_MANIFEST (exit 19, listed): a shard entry of another manifest, an index entry from "
+      "before the manifest keys, a json named without a band set, a json of another band set; the "
+      "manifest's own fits DONE",
+      p.returncode == 19 and st17 == {"1": "DONE", "2": "DONE", "3": "OTHER_MANIFEST", "4": "OTHER_MANIFEST",
+                                       "5": "OTHER_MANIFEST", "6": "OTHER_MANIFEST"}
+      and sum(" OTHER_MANIFEST " in l for l in other) >= 4 and "made under manifest ffff" in p.stdout
+      and "made without a manifest" in p.stdout and "band set bb," in p.stdout,
+      f"exit {p.returncode}: {st17}; {other[:6]}")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc_chk = RM.main(["check", "--manifest", M17, "--base", r17])
+names_bad = [n for n in ("3_production_bb_mb_seed0", "4_production_bb_mb_seed0", "5_production_seed0",
+                         "6_production_bb_seed0") if n in buf.getvalue()]
+check("17h run_manifest check: the run folder's fit records (shard entries, per-file jsons) under "
+      "another manifest fail it, named", rc_chk == 1 and "[FAIL] results: 6 finished fit(s)" in buf.getvalue()
+      and len(names_bad) == 4, buf.getvalue()[-600:])
+clean_root = os.path.join(r17, "clean")
+done17(os.path.join(clean_root, "m", "production"), 1, REC17)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc_chk = RM.main(["check", "--manifest", M17, "--base", r17, "--results-root", clean_root])
+check("17i ... and passes on a run folder whose fits are all the manifest's", rc_chk == 0
+      and "[PASS] results: 1 finished fit(s)" in buf.getvalue(), buf.getvalue()[-600:])
+
+
+def j17(local, *args, rr="jres", tasks="t17.txt"):
+    return mrun("--results-root", os.path.join(r17, rr), "--first", "1", "--last", "6", "--spectra", "1",
+                "--manifest", M17, "--local", local, "--job-ref", "7_0", *args, tasks=tasks)
+
+
+J1 = os.path.join(r17, "node1")
+p = j17(J1, "--prepare")
+done17(os.path.join(J1, "res", "production"), 1, REC17)
+done17(os.path.join(J1, "res", "production"), 2, FOREIGN17)          # a node-local json of another manifest
+PD17 = os.path.join(r17, "pd17")
+os.makedirs(PD17)
+p2 = j17(J1, "--write", os.path.join(PD17, "w"), "--stage", "fits")
+wfit = open(os.path.join(PD17, "w.fit")).read().split("\n")[:-1]
+check("17j in a job: a node-local json of another manifest -> OTHER_MANIFEST, exit 19, not in the work "
+      "list; the work list's lines carry the band set",
+      p.returncode == 0 and p2.returncode == 19 and wfit == [f"cat17.csv {i} production 0 bb_mb" for i in (3, 4, 5, 6)],
+      f"prepare {p.returncode}, write {p2.returncode}: {wfit} {p2.stdout.strip()[-200:]}")
+p = j17(J1, "--pack")
+jt, ji = SH.paths(SH.shard_dir(os.path.join(r17, "jres", "m")), SH.shard_name(1, 6))
+ix = json.load(open(ji))["fits"] if os.path.exists(ji) else {}
+e1 = ix.get("1_production_bb_mb_seed0", {})
+check("17k pack: the index entry records manifest, prior_sha256 and band_set; the fit of another "
+      "manifest is not packed", e1.get("manifest") == SHA17 and e1.get("prior_sha256") == PSHA17
+      and e1.get("band_set") == "bb_mb" and "2_production_bb_mb_seed0" not in ix, f"exit {p.returncode}: {ix}")
+vm = PS.validate_members({".json": open(done17(src17, 7, REC17) + ".json", "rb").read(),
+                          "_post.h5": open(os.path.join(src17, "7_production_bb_mb_seed0_post.h5"), "rb").read()},
+                         os.path.join(r17, "vtmp"))
+check("17l validate_members (index rebuilt from the tar) keeps the same keys",
+      vm and vm["manifest"] == SHA17 and vm["prior_sha256"] == PSHA17 and vm["band_set"] == "bb_mb", str(vm))
+SH.append(jt, ji, [entry17(done17(src17, 3, FOREIGN17), FOREIGN17)], job="8_0")
+p = j17(os.path.join(r17, "node2"), "--prepare")
+check("17m in a job: --prepare refuses an element whose shard holds a fit of another manifest (exit 19)",
+      p.returncode == 19 and "another manifest" in p.stdout and "OTHER_MANIFEST cat17.csv 3" in p.stdout,
+      p.stdout.strip()[-300:])
+done17(os.path.join(r17, "jres2", "m", "production"), 1, {}, band_set=None)
+p = j17(os.path.join(r17, "node3"), "--prepare", rr="jres2")
+check("17n in a job: --prepare refuses fits of the per-file layout made before manifests (exit 19)",
+      p.returncode == 19 and "OTHER_MANIFEST cat17.csv 1" in p.stdout, p.stdout.strip()[-300:])
+p = j17(os.path.join(r17, "node4"), "--prepare", rr="jres3", tasks="t17b.txt")
+check("17o in a job: --prepare refuses a task list that is not the manifest's (exit 19), nothing done",
+      p.returncode == 19 and "REFUSED (manifest)" in p.stdout and not os.path.exists(os.path.join(r17, "node4", "index.json")),
+      p.stdout.strip()[-300:])
+
+for d in (root, broot, sroot, sroot2, rr, sh_root, r17):
     shutil.rmtree(d, ignore_errors=True)
 print(f"\nRESULT: {'PASS' if ok_all else 'FAIL'}")
 sys.exit(0 if ok_all else 1)

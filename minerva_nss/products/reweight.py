@@ -435,7 +435,7 @@ def iter_fits(src, from_prior=None):
     """(stem, summary dict, stored-posterior source or None) for every fit in a folder of fits or
     a shard folder (shards.read_fits, read in place). The source is the _draws.npz if there is
     one, else the _post.h5 (format 4 holds the store). Fits with bad input are left out in both:
-    a refit would end the same way. from_prior: only stems <id>_<from_prior>_seed<S>."""
+    a refit would end the same way. from_prior: only stems <id>_<from_prior>[_<band set>]_seed<S>."""
     from minerva_nss.production_run import shards
     # verify: a damaged copy is left out, or replaced by its intact previous entry
     fits, problems, _ = shards.read_fits(src, verify=True) if os.path.isdir(src) else ({}, [], 0)
@@ -574,7 +574,7 @@ def main(argv=None):
                     "shard folder")
     ap.add_argument("--prior", required=True, help="the new prior file (prior_files/<name>.toml)")
     ap.add_argument("--from-prior", default=None,
-                    help="only fits of this prior tag (stems <id>_<TAG>_seed<S>)")
+                    help="only fits of this prior tag (stems <id>_<TAG>[_<BANDSET>]_seed<S>)")
     ap.add_argument("--out-csv", default=None, help="the table (default reweight_<new prior>.csv "
                                                     "in the current folder)")
     ap.add_argument("--refit-list", default=None, help="the refit task list (default "

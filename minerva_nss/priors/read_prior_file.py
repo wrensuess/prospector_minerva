@@ -71,13 +71,13 @@ import re
 import warnings
 from dataclasses import dataclass
 
-from minerva_nss.utils import EFSPS_PARENT, PRIOR_FILES_DIR, ROOT_DIR, add_efsps_to_path
+from minerva_nss.utils import EMULATOR_PATH, PRIOR_FILES_DIR, ROOT_DIR, add_efsps_to_path
 add_efsps_to_path()
 from efsps_photfit import config as C                                       # noqa: E402
 from minerva_nss.priors.apply_priors import AV_PER_DUST2                         # noqa: E402
 from minerva_nss.priors.mass_and_redshift_priors import BREAKS, MASS_FUNCTIONS   # noqa: E402
 
-EMULATOR = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
+EMULATOR = EMULATOR_PATH
 DEFAULT_PRIORS = os.path.join(PRIOR_FILES_DIR, "production.toml")
 #: the mass prior's CDF grid step, dex (a code constant, recorded with every fit)
 MASS_GRID_STEP = 0.01
@@ -473,6 +473,16 @@ class PriorConfig:
         return dict(m.args).get("flat_below") if m.prior == "mass_function" else None
 
     @property
+    def mass_prior_tag(self):
+        """The logmass prior's name in a model's nss_prior_overrides: "tophat", or
+        "mass_function_<mass function>" with "_flat_below_<flat_below>" when it has one."""
+        mf, fb = self.mass_function, self.flat_below
+        if mf is None:
+            return "tophat"
+        tag = "" if fb is None else "_flat_below_" + (fb if isinstance(fb, str) else f"{fb:g}")
+        return "mass_function_" + mf + tag
+
+    @property
     def const_phi(self):
         m = self.params["logmass"]
         return CONST_PHI[m.arg("mass_function")] if m.prior == "mass_function" else False
@@ -806,7 +816,7 @@ def config_for_fit(summary, priors=None, what="this fit", catalog=None, gid=None
                 f"{what}: the fit's JSON stores no prior (it predates prior files, 2026-11-23); "
                 "give --priors FILE explicitly with the prior it was fitted with (e.g. "
                 "minerva_nss/prior_files/prod_20261113.toml for fits of 2026-11-13 to "
-                "2026-11-16, minerva_nss/prior_files/production.toml after)")
+                "2026-11-16, minerva_nss/prior_files/prod_20261116.toml after)")
         cfg = as_config(priors)
         st = (summary or {}).get("settings") or {}
         cfg = cfg.with_redshift(fixed=st.get("fix_z"), window=st.get("z_window"))
@@ -906,7 +916,7 @@ def check_old_fit(summary, cfg, what="this fit"):
                                + (f" on {list(cfg.final_bounds('zred'))}" if z.status == "free" else ""))
             elif name == "logmass":
                 m = cfg.params["logmass"]
-                mk = "tophat" if m.prior == "uniform" else "mass_function_" + m.arg("mass_function")
+                mk = cfg.mass_prior_tag
                 if kind != mk or not _close(args, m.bounds):
                     bad.append(f"{tag}, but the prior file's logmass is {mk}{list(m.bounds)}")
             else:

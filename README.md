@@ -97,17 +97,18 @@ Mac, conda route) and passed; the pip route was not rerun that day. MINERVA phot
 python -m minerva_nss.fit.run_fits --catalog <catalogue.fits> --id <id> --seed 0 --out results --tag test
 ```
 
-That is the production setting; no other option is needed. It reads every band the emulator
-knows, without MIRI. Add `--include-miri` only for the MIRI run (mophongo fluxes, error never
+That is the production setting; no other option is needed. It fits the band set `bb_mb`: the
+HST and JWST wide bands and the JWST medium bands, without MIRI. `--band-set bb` fits the wide
+bands only; `--band-set bb_mb_miri` adds MIRI, only for the MIRI run (mophongo fluxes, error never
 below the aperture error). Add `--priors minerva_nss/prior_files/<name>.toml` to use another prior file.
 
-Outputs in `results/`:
+Outputs in `results/`, named with the band set (here `<id>_test_bb_mb`):
 
 | File | Content |
 |---|---|
-| `<id>_<tag>.json` | summary: `status` (`ok`, or why not), logZ, percentiles of every parameter, bands used, **the full prior and its hash**, code and emulator versions, CPU, timings |
-| `<id>_<tag>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `generate_spectra.py` has run |
-| `<id>_<tag>.npz` | every weighted sample (~14 MB); skip with `--no-full-npz` |
+| `<id>_<tag>_<bandset>.json` | summary: `status` (`ok`, or why not), logZ, percentiles of every parameter, band set and bands used, **the full prior and its hash**, code and emulator versions, CPU, timings |
+| `<id>_<tag>_<bandset>_post.h5` | products: parameter percentiles, SFH, stellar mass, SFRs, model photometry, 1000 posterior draws with their likelihood, the observed photometry as fitted; spectra once `generate_spectra.py` has run |
+| `<id>_<tag>_<bandset>.npz` | every weighted sample (~14 MB); skip with `--no-full-npz` |
 | `<id>_<tag>.log` | the fit's log |
 
 Only a fit with `"status": "ok"` is used downstream.
@@ -130,7 +131,7 @@ python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml 
 | Parameter(s) | Prior |
 |---|---|
 | Redshift | uniform, 0.01–15 |
-| Stellar mass (log M formed) | Leja+20 mass function at the galaxy's z, normalised over 6–12.5 at each z (held at its z = 0.2 form below 0.2 and its z = 3 form above 3) |
+| Stellar mass (log M formed) | Leja+20 mass function at the galaxy's z above 10^9, flat in log M below 10^9; normalised over 6–12.5 at each z (held at its z = 0.2 form below 0.2 and its z = 3 form above 3) |
 | Stellar metallicity | normal around the Gallazzi+05 mass–metallicity relation |
 | SFH (9 ratios of adjacent bins) | Student-t (scale 0.3) around the history Prospector-β expects at that z and mass |
 | [α/Fe] | fixed at 0 |
@@ -138,6 +139,11 @@ python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml 
 | Dust slope; birth-cloud fraction | uniform −1 to 0.4; normal (1, 0.3) on 0–2 |
 | Dust emission (U_min, q_PAH, γ) | broad truncated normals, as in the production Prospector fits |
 | AGN fraction | flat in log f_AGN up to 0.1, then a 0.25-dex fall-off (7% of the prior above 0.1); torus τ log-uniform 5–150 |
+
+The A_V cap removes the dusty low-mass part of the prior without giving its weight back to
+the same mass, so the prior on log M a fit uses is lower at low mass than the file's: with
+this file it peaks at 10^9 and is about 5× lower at 10^6. `show_prior --plot` draws both, the
+file's prior in grey and the one a fit uses in red.
 | Nebular (gas Z, log U, density, three ionising-spectrum offsets) | uniform |
 
 ### The AGN and dust priors: why they are not flat, and the options
@@ -210,7 +216,8 @@ Common edits:
 | fix each galaxy at its catalogue spec-z | `zred = { fixed = "catalog", column = "z_spec" }` |
 | flat prior in log M (ready-made: `minerva_nss/prior_files/tophat.toml`) | `logmass = { prior = "uniform", bounds = [6.0, 12.5] }` |
 | the COSMOS2020 mass function (Weaver+23) instead of Leja+20 (ready-made: `minerva_nss/prior_files/cosmos2020.toml`) | `mass_function = "cosmos2020"` in the `logmass` line |
-| the mass function made flat in log M below a break: its completeness limit, its knee, or a fixed log M (ready-made: `minerva_nss/prior_files/leja20_flat_below_*.toml`, `minerva_nss/prior_files/cosmos2020_flat_below_*.toml`) | add `flat_below = "completeness"`, `"knee"` or e.g. `9.0` to the `logmass` line |
+| the mass function made flat in log M below another break: its completeness limit, its knee, or another log M (ready-made: `minerva_nss/prior_files/leja20_flat_below_*.toml`, `minerva_nss/prior_files/cosmos2020_flat_below_*.toml`) | `flat_below = "completeness"`, `"knee"` or e.g. `8.5` in the `logmass` line |
+| the Leja+20 mass function at every mass (ready-made: `minerva_nss/prior_files/prod_20261116.toml`, the production prior until 2026-12-15) | drop `flat_below = 9.0` from the `logmass` line |
 | redshift prior weighted by galaxy counts (comoving volume × the mass function integrated over the mass range; ready-made: `minerva_nss/prior_files/*_counts*.toml`) | `zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }` (needs `logmass` with a mass function) |
 | free [α/Fe] (ready-made: `minerva_nss/prior_files/afe_free.toml`) | `afe = { prior = "uniform", bounds = [-0.2, 0.6] }` |
 | no A_V cap | `av_cap = "none"` |
@@ -252,21 +259,30 @@ of §3 makes them. Each array element
 restarts itself after preemption or a time limit and redoes only what is missing, so the same
 three steps apply whatever happens in between:
 
-1. submit the array (`blanca/tasklist_layout.sbatch`, with
-   `RESULTS_ROOT=/scratch/alpine/$USER/nss_results`);
-2. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
-   ~10 s plus the wait for a slot);
-3. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
+1. write the run's manifest (`python -m minerva_nss.production_run.run_manifest write`, seconds):
+   one small JSON that fixes the run name, `RESULTS_ROOT`, the task list, the catalogues, the band
+   set, the sampler and product settings, the prior files, the seed (one for every galaxy of the
+   run), the code commits, the emulator and the library versions;
+2. submit the array (`blanca/tasklist_layout.sbatch`, with `MANIFEST=<the manifest>`): every fit
+   is made under the manifest, and an element whose node, files or settings do not match it
+   stops before any work;
+3. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
+   ~10 s plus the wait for a slot; `run_manifest check` also checks every finished fit against
+   the manifest);
+4. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
+
+The commands are in [`blanca/README.md`](blanca/README.md), "The run manifest".
 
 **Where the results are.** Each element works on its node's own disk and packs its finished
 fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
 (task-list lines first to last), with an index next to it, `<first>-<last>.idx.json`, that
 lists every fit in it. The tar is an ordinary uncompressed tar; inside it each fit has the
-usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5` (a fit that was not
-postprocessed has `_draws.npz` instead).
+usual files under `<PRIOR>/`: `<ID>_<PRIOR>_<BANDSET>_seed<S>.json`, `.log`, `_post.h5` (a fit
+that was not postprocessed has `_draws.npz` instead). The run's manifest is
+`RESULTS_ROOT/<RUN>/manifest.json`.
 `pipeline_status.py` and `make_catalog.py` read the fits inside the shards directly, so
 nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
-are still read the same way.
+and before manifests (names `<ID>_<PRIOR>_seed<S>`, no band set) are still read the same way.
 
 **The release files.** `make_catalog.py` gathers the fits into what team members download: the
 SPS catalogue (FITS), `quant_<prior>.h5` (percentiles of everything) and `sfh_<prior>.h5`, and,
@@ -290,14 +306,14 @@ not equal-weight draws, so never take `np.percentile` of them. Use the reader:
 
 ```python
 from minerva_nss.products import posterior_store
-d = posterior_store.load_draws("<ID>_<PRIOR>_seed0_post.h5")
+d = posterior_store.load_draws("<ID>_<PRIOR>_<BANDSET>_seed0_post.h5")
 d.percentiles("zred")            # 16, 50, 84
 d.prob("zred", 9)                # P(z > 9)
 d.pz(edges)                      # p(z) on your grid
 d.solutions()                    # redshift solutions and their shares
 d.percentiles("stellar_mass")    # also mwa, sfr_10myr/30myr/100myr, ssfr_*, loglike
 d.equal_weight_draws(1000)       # ordinary samples, if you want them
-draws = posterior_store.read_draws("<ID>_<PRIOR>_seed0_post.h5")   # the file's 1,000 draws
+draws = posterior_store.read_draws("<ID>_<PRIOR>_<BANDSET>_seed0_post.h5")   # the file's 1,000 draws
 ```
 
 The same calls read a `_draws.npz` and the files of older fits (format 3: the posterior is in
@@ -313,8 +329,8 @@ effective sample size; a few percent, more at z > 4).
 
 ```bash
 tar -tf shards/<first>-<last>.tar | head
-tar -xOf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>.json
-tar -xf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_seed<S>_post.h5
+tar -xOf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>.json
+tar -xf shards/<first>-<last>.tar <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>_post.h5
 ```
 
 The first lists the members, the second prints a fit's summary, the third writes its

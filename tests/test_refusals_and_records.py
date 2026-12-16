@@ -4,7 +4,7 @@ and 1d need $NSS_PRIVATE/catalogs/minerva_uds_test9.fits, otherwise they are ski
  1. An id on more than one catalogue row (CSV and FITS): the photometry reader and the
     catalogue-redshift look-up refuse it, and run_fits records it as bad input. A non-numeric
     id in an integer id column is a BadRedshift, not a crash.
- 2. A CSV catalogue with MIRI bands and include_miri: refused (the MIRI rule needs the mophongo
+ 2. A CSV catalogue with MIRI bands and band set bb_mb_miri: refused (the MIRI rule needs the mophongo
     flag and aperture error, which a CSV does not have).
  3. run_fits.fit_one refuses --mass-coord marginal with --mass-prior exact before it reads the
     catalogue (a setup error must not write a bad-input file for the galaxy).
@@ -123,13 +123,13 @@ with open(pm, "w", newline="") as fh:
         w.writerow({**r, "f_f770w": "100.0", "e_f770w": "10.0"})
 try:
     with quiet:
-        read_photometry(pm, [rows[0]["id"]], include_miri=True)
+        read_photometry(pm, [rows[0]["id"]], band_set="bb_mb_miri")
     got = None
 except CatalogRefusal as e:
     got = e
 with quiet:
     no_miri = read_photometry(pm, [rows[0]["id"]])[0]
-check("2a a CSV with a MIRI band and include_miri: refused; without include_miri it is dropped",
+check("2a a CSV with a MIRI band and band set bb_mb_miri: refused; with bb_mb it is left out",
       got is not None and "MIRI" in str(got) and "jwst_f770w" not in no_miri.bands, repr(got))
 
 # 3. fit_one: refusal before the catalogue is read --------------------------------------------

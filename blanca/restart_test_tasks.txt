@@ -1,4 +1,3 @@
-minerva_uds_specz1k.fits 9999999 production 0
 minerva_cosmos_specz1k.fits 2106024 production 0
 minerva_cosmos_specz1k.fits 2156029 production 0
 minerva_cosmos_specz1k.fits 2274186 production 0

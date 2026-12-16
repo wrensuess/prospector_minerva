@@ -1,4 +1,4 @@
-# CANDIDATE, not adopted (M5 mass/redshift prior test): the COSMOS2020 (Weaver+23) mass function
+# CANDIDATE, not adopted: the COSMOS2020 (Weaver+23) mass function
 # as the mass prior; uniform z as in production. Only logmass differs from production.
 #   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/cosmos2020.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
 

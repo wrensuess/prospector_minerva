@@ -1,12 +1,12 @@
 """Compare fits made with blackjax's own update (A) and with the async slice strategy (B,
 async_update.py), galaxy by galaxy: are they the same, and how fast is each?
 
-Fits are found as <dir>/<id>_<tag><seed>.json (plus _draws.npz, and _counts.npz for B):
+Fits are found as <dir>/<id>_<tag><seed>[_<band set>].json (plus _draws.npz, and _counts.npz for B):
   Mac runs (run_fits.py --strategy / lockstep_fit.py): --a DIR --a-tag bj_s --b DIR --b-tag async_s
   Blanca (lockstep_layout.sbatch): --a RUN/blackjax --a-tag seed --b RUN/async --b-tag seed
   Blanca queue workers (tasklist_layout.sbatch; `tar -xf` the shards in RUN, which gives
-  RUN/<PRIOR>/<ID>_<PRIOR>_seed<S>.json): --a RUN_A/production --a-tag production_seed
-  --b RUN_B/production --b-tag production_seed (the two strategies in different runs)
+  RUN/<PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>.json): --a RUN_A/production --a-tag production_bb_mb_seed
+  --b RUN_B/production --b-tag production_bb_mb_seed (the two strategies in different runs)
 
 Per galaxy:
   1. Same seed: are A and B identical (iterations, logZ, every percentile, the draws)? If
@@ -85,7 +85,7 @@ def load(d, tag, ids=None):
     """{id: {seed: dict(json, draws, names, counts)}}"""
     out = defaultdict(dict)
     for f in glob.glob(os.path.join(d, f"*_{tag}*.json")):
-        m = re.match(rf"(.+)_{re.escape(tag)}(\d+)\.json$", os.path.basename(f))
+        m = re.match(rf"(.+)_{re.escape(tag)}(\d+)(?:_bb(?:_mb(?:_miri)?)?)?\.json$", os.path.basename(f))
         if not m or (ids and m.group(1) not in ids):
             continue
         s = json.load(open(f))

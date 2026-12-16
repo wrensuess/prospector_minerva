@@ -1,4 +1,4 @@
-"""Tests of blanca/runs/prior_refits/make_m5_tasks.py, the builder of the M5 stage-2, stage-3, miri and refit57-pb task lists.
+"""Tests of legacy/blanca/prior_refits/make_m5_tasks.py, the builder of the M5 stage-2, stage-3, miri and refit57-pb task lists.
 
  1. stage 2: every galaxy under all 5 priors at seed 0, every z >= 7 under all 5 at seed 1, production seed 1
     on 1,000 core galaxies at z < 7 only; highest z first; no duplicate line; the same draw every time;
@@ -17,13 +17,13 @@
     galaxy in both lists are refused;
  9. only when efsps_photfit can be imported ($EFSPS_PARENT, the folder holding it, is put on the path): on the
     made-up catalogue, the builder's count of usable MIRI bands per galaxy equals the number of MIRI bands the
-    fitter's reader (read_photometry.read_fits, include_miri=True) returns with an error; otherwise SKIP;
+    fitter's reader (read_photometry.read_fits, band set bb_mb_miri) returns with an error; otherwise SKIP;
 10. rebuilding gives the committed task lists byte for byte: m5_miri_tasks.txt when the stage-2 and stage-3
     catalogues sit in $NSS_PRIVATE/catalogs (~20 s); m5_stage2_tasks.txt, m5_stage3_tasks.txt and m5_refit57_pb_tasks.txt only
     when $NSS_PRIVATE and $MINERVA_SURVEYS are set (private data, ~30 s); otherwise SKIP.
 
-    python blanca/runs/prior_refits/test_make_m5_tasks.py
-    EFSPS_PARENT=... NSS_PRIVATE=... MINERVA_SURVEYS=... python blanca/runs/prior_refits/test_make_m5_tasks.py     (every section)
+    python legacy/blanca/prior_refits/test_make_m5_tasks.py
+    EFSPS_PARENT=... NSS_PRIVATE=... MINERVA_SURVEYS=... python legacy/blanca/prior_refits/test_make_m5_tasks.py     (every section)
 Ends RESULT: PASS or RESULT: FAIL.
 """
 import os
@@ -283,7 +283,7 @@ def t_miri_reader():
     with tempfile.TemporaryDirectory() as tmp:
         miri_catalogue(f'{tmp}/cat.fits')
         ids = [str(r[0]) for r in MIRI_ROWS]
-        ph = P.read_fits(f'{tmp}/cat.fits', ids, verbose=False, include_miri=True)
+        ph = P.read_fits(f"{tmp}/cat.fits", ids, verbose=False, band_set="bb_mb_miri")
         reader = [sum(1 for b, e in zip(p.bands, p.err) if b.split('_', 1)[-1] in P.MIRI_BANDS and np.isfinite(e))
                   for p in ph]
         from astropy.io import fits

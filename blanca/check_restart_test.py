@@ -66,8 +66,8 @@ def main():
     p.add_argument("--tasklist", required=True)
     p.add_argument("--results-root", default=None, help="as the job's RESULTS_ROOT (default <root>/results)")
     p.add_argument("--out", required=True, help="the job's .out file (Slurm appends every restart)")
-    p.add_argument("--expect-bad-input", type=int, default=1,
-                   help="BAD_INPUT tasks the task list has (restart_test_tasks.txt: 1)")
+    p.add_argument("--expect-bad-input", type=int, default=0,
+                   help="BAD_INPUT tasks the task list has (restart_test_tasks.txt: 0)")
     p.add_argument("--min-restarts", type=int, default=5, help="restarts 0..N must appear in the .out")
     p.add_argument("--runs", default=None, help="local rehearsal: file of '<restart> <end state>' lines")
     a = p.parse_args()

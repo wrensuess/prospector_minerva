@@ -2,10 +2,10 @@
 Prospector-beta check. Task lines are CATALOG ID PRIOR SEED (blanca/tasklist_layout.sbatch); PRIOR names a file in
 minerva_nss/prior_files/.
 
-    python blanca/runs/prior_refits/make_m5_tasks.py stage2     [--private DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py stage3     [--private DIR] [--minerva DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py miri       [--catalogs DIR] [--tasks DIR] [--out FILE]
-    python blanca/runs/prior_refits/make_m5_tasks.py refit57-pb [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py stage2     [--private DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py stage3     [--private DIR] [--minerva DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py miri       [--catalogs DIR] [--tasks DIR] [--out FILE]
+    python legacy/blanca/prior_refits/make_m5_tasks.py refit57-pb [--out FILE]
 
 Locations (no absolute paths here): the private folder comes from --private or $NSS_PRIVATE (the folder holding
 benchmark/v45/); the MINERVA survey folder from --minerva or $MINERVA_SURVEYS (the folder holding UDS/, COSMOS/,
@@ -28,12 +28,12 @@ stage3 (Wren approved 2026-12-08, same submission as stage 2): a random use_phot
   Private outputs (benchmark/v45/m5/stage3/): stage3_set.csv and minerva_{uds,cosmos,egs}_stage3.fits
   (catalogue rows, all columns, values unchanged and checked; Wren: catalogues and copies are never changed).
   Copy the three FITS files into the repository root before make_bundle.sh. No MIRI in the stage-2 and stage-3 lines: the fits
-  leave MIRI out unless --include-miri is given, and their arrays never give it (the miri list below does).
+  leave MIRI out unless the band set is bb_mb_miri, and their arrays never use it (the miri list below does).
 
 miri: one extra fit, prior tophat at seed 0, for every galaxy of the stage-2 and stage-3 lists that has at least
-  one usable MIRI band. These lines are run as their own Blanca array with EXTRA="--no-full-npz --include-miri"
-  (the MIRI switch is per array). Usable means exactly what the fitter's reader (read_photometry.read_fits with
-  include_miri=True) keeps: a MIRI band with an f_<band> column whose flux is finite, whose error
+  one usable MIRI band. These lines are run as their own Blanca array with EXTRA="--no-full-npz --band-set bb_mb_miri"
+  (the MIRI switch is per array). Usable means exactly what the fitter's reader (read_photometry.read_fits with band
+  set bb_mb_miri) keeps: a MIRI band with an f_<band> column whose flux is finite, whose error
   max(e_<band>, e_<band>_ap) is > 0, whose flag_mophongo_<band> is 0, and that is not strongly negative
   (flux < 0 and flux + 5 x error < 0). A MIRI flux column without its flag_mophongo_ column is refused, as the
   reader does. Galaxies: the distinct (catalogue, id) of m5_stage2_tasks.txt in order of first appearance, then
@@ -54,7 +54,7 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "benchmark"))   # make_benchmark_sample.py
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "blanca", "runs", "benchmark"))   # make_benchmark_sample.py
 import make_benchmark_sample as MB  # noqa: E402  (band lists and the reader's valid-flux rule)
 
 PRIORS = ['production', 'leja20_flat_below_1e9', 'leja20_flat_below_knee', 'leja20_counts', 'tophat']
@@ -255,7 +255,7 @@ MIRI_BANDS = ('f560w', 'f770w', 'f1000w', 'f1130w', 'f1280w', 'f1500w', 'f1800w'
 
 
 def n_miri_usable(d, names, path=''):
-    """per row, the number of MIRI bands the fitter's reader keeps with include_miri=True (see the docstring).
+    """per row, the number of MIRI bands the fitter's reader keeps with band set bb_mb_miri (see the docstring).
     The reader's flux-units factor is left out: it does not change which bands are kept."""
     n = np.zeros(len(d), int)
     for b in MIRI_BANDS:

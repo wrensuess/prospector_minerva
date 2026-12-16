@@ -826,7 +826,7 @@ def plot_controls(out, E):
 
 def sec_f(say, gal, ext, out, args):
     say('\n' + '=' * 96)
-    say('(f) Named galaxies: production\'s own seed spread and the M5-type refit gaps')
+    say('(f) Named galaxies: production\'s own seed spread and the gaps between prior refits')
     say('=' * 96)
     D = gal[gal.stratum == 'named']
     if not len(D):

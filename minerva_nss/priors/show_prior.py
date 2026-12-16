@@ -153,14 +153,16 @@ def _parameter_panel(ax, cfg, model, nm, x, w, capped):
     ax.set_yticks([])
 
 
-def _mass_in_z_slice_panels(axes, cfg, model, pt, rng, n):
+def _mass_in_z_slice_panels(axes, cfg, model, pt, rng, n, cap):
     """log M of n/4 fresh draws with z restricted to each of Z_SLICES (u_z mapped into the slice:
-    exact for any monotonic z prior), one panel per slice; a slice outside the z bounds is
-    left empty."""
+    exact for any monotonic z prior), one panel per slice (grey), and the same weighted by the
+    A_V cap (red); a slice outside the z bounds is left empty."""
     import jax
     import jax.numpy as jnp
     import numpy as np
+    from minerva_nss.priors.apply_priors import lnw_np
     cz, cm = model.col["zred"], model.col["logmass"]
+    cd = model.col.get("dust2")
     mlo, mhi = model.bounds["logmass"]
     ug = np.linspace(0.0, 1.0, 200001)
     zg = np.asarray(jax.jit(jax.vmap(pt.z_ppf))(jnp.asarray(ug)))
@@ -174,14 +176,17 @@ def _mass_in_z_slice_panels(axes, cfg, model, pt, rng, n):
         us = rng.random((n // 4, model.n_dim))
         us[:, cz] = u1 + us[:, cz] * (u2 - u1)
         ts = np.asarray(pt.batch(jnp.asarray(us)))
-        ax.hist(ts[:, cm], bins=np.linspace(mlo, mhi, 66), histtype="stepfilled", color="C0",
-                alpha=0.6, density=True)
+        bins = np.linspace(mlo, mhi, 66)
+        ax.hist(ts[:, cm], bins=bins, histtype="stepfilled", color="0.75", density=True)
+        if cap is not None and cd is not None:
+            ax.hist(ts[:, cm], bins=bins, weights=np.exp(lnw_np(ts[:, cd], ts[:, cm], cap)),
+                    histtype="step", color="C3", density=True)
         if cfg.mass_kind == "uniform":
             ax.axhline(1.0 / (mhi - mlo), color="k", lw=0.8, ls="--")
         ax.set_yscale("log")
-        ax.set_title(f"log M | z in [{z1:g}, {z2:g}]", fontsize=8)
+        ax.set_title(f"log M at z in [{z1:g}, {z2:g}]", fontsize=8)
         ax.set_xlabel("logmass (formed)", fontsize=7)
-        ax.tick_params(labelsize=6)
+        ax.tick_params(which="both", labelsize=6)
 
 
 def _av_cap_panel(ax, model, th, w, cap):
@@ -198,9 +203,9 @@ def _av_cap_panel(ax, model, th, w, cap):
               weights=w, cmap="Blues", norm=matplotlib.colors.LogNorm(), cmin=1e-3)
     if cap is not None:
         mm = np.linspace(mlo, mhi, 500)
-        ax.plot(mm, ceiling_np(mm, cap), "C3", lw=1.5, label="cap (dust2)")
+        ax.plot(mm, ceiling_np(mm, cap), "C3", lw=1.5, label="cap on dust2")
         ax.legend(fontsize=6)
-        ax.set_title("A_V cap; draws weighted by it (log colour)", fontsize=8)
+        ax.set_title("A_V cap: the draws weighted by it (log colour)", fontsize=8)
     else:
         ax.set_title("dust2 vs log M (no A_V cap)", fontsize=8)
     ax.set_xlabel("logmass", fontsize=7)
@@ -233,16 +238,25 @@ def plot(cfg, png, n=100_000, seed=1, catalog=None, gid=None):
         _parameter_panel(axes[i], cfg, model, nm, th[:, i], w, cap is not None)
     z_used = 0
     if "zred" in model.col:
-        _mass_in_z_slice_panels(axes[z0:z0 + len(Z_SLICES)], cfg, model, pt, rng, n)
+        _mass_in_z_slice_panels(axes[z0:z0 + len(Z_SLICES)], cfg, model, pt, rng, n, cap)
         z_used = len(Z_SLICES)
     _av_cap_panel(axes[cap_at], model, th, w, cap)
     for j in [*range(len(names), z0), *range(z0 + z_used, cap_at), *range(cap_at + 1, len(axes))]:
         axes[j].axis("off")
 
-    fig.suptitle(f"{cfg.label()}  sha256 {cfg.sha256[:16]}: {n} draws through the JAX prior "
-                 "transform (grey); red: weighted by the A_V cap; dashed: flat in log M",
+    fig.suptitle(f"{cfg.label()}  sha256 {cfg.sha256[:16]}: {n} prior draws\n"
+                 "grey: the prior file's priors, before the A_V cap; red: the same draws weighted by "
+                 "the A_V cap, the prior a fit uses (the cap ties dust2 to log M, so dust2, log M and "
+                 "what depends on log M, metallicity and SFH, can differ)"
+                 + ("; dashed: flat in log M" if cfg.mass_kind == "uniform" else ""),
                  fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    from matplotlib.patches import Patch
+    from matplotlib.lines import Line2D
+    handles = [Patch(color="0.75", label="prior file, before the A_V cap")]
+    if cap is not None:
+        handles.append(Line2D([], [], color="C3", label="with the A_V cap (what a fit uses)"))
+    fig.legend(handles=handles, loc="upper right", fontsize=9, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
     fig.savefig(png, dpi=110)
     plt.close(fig)
     return png

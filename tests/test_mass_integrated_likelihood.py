@@ -7,13 +7,15 @@
 3. integral accuracy: log g(x) and log L'(x) against a brute-force 0.0005-dex mass grid over
    the whole prior range, at prior draws and at late live points of a real run; and at prior
    draws where L q peaks at a prior bound (7.0 or 12.5), against the brute force refined
-   geometrically toward both bounds; and for the same galaxy made faint (errors inflated to
-   total S/N ~5 and ~3), at points where its posterior lies, including the masses drawn by
-   sample_logmass against the brute-force mass distribution at fixed x;
+   geometrically toward both bounds, judged within 40 nats of the galaxy's best fit; and for
+   the same galaxy made faint (errors inflated to total S/N ~5 and ~3), at points where its
+   posterior lies, judged by what correcting the posterior for the integral's error would
+   change (log Z, the parameters' means), including the masses drawn by sample_logmass against
+   the brute-force mass distribution at fixed x;
 4. cost: time per likelihood row, against the standard 26-d likelihood.
 
   EFSPS_PARENT=... python tests/test_mass_integrated_likelihood.py --catalog minerva_uds_test9.fits --id 1197855 \
-      [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE]
+      [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE] [--band-set bb|bb_mb|bb_mb_miri]
 """
 import argparse
 import os
@@ -29,6 +31,7 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from minerva_nss.utils import BAND_SET_NAMES
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 
 
@@ -37,20 +40,27 @@ def check(name, ok, detail):
     return ok
 
 
+def refined_grid(m_lo, m_hi, n=11001):
+    """The brute-force mass grid: n uniform points over [m_lo, m_hi] plus 4000 geometric points
+    within 0.05 dex of each bound (down to 1e-12 dex; a peak or a fall at a bound can be far
+    narrower than the uniform step), with the log of its trapezoid weights."""
+    geo = np.logspace(-12, np.log10(0.05), 4000)
+    g = np.unique(np.concatenate([np.linspace(m_lo, m_hi, n), m_lo + geo, m_hi - geo]))
+    h = np.diff(g)
+    wn = np.zeros(g.size)
+    wn[:-1] += h / 2
+    wn[1:] += h / 2
+    return jnp.asarray(g), jnp.log(jnp.asarray(wn))
+
+
 def brute(mm, x, n=11001, chunk=1101, edge_refine=False):
-    """log g and log integral L q on a uniform n-point grid (trapezoid). edge_refine adds 4000
-    geometric points within 0.05 dex of each bound (down to 1e-12 dex): a peak at a bound can be
-    far narrower than the uniform step."""
+    """log g and log integral L q on a uniform n-point grid (trapezoid); edge_refine: on
+    refined_grid."""
     grid = jnp.linspace(mm.m_lo, mm.m_hi, n)
     w = jnp.log(mm._trap_w(grid))
     if edge_refine:
-        geo = np.logspace(-12, np.log10(0.05), 4000)
-        g = np.unique(np.concatenate([np.asarray(grid), mm.m_lo + geo, mm.m_hi - geo]))
-        h = np.diff(g)
-        wn = np.zeros(g.size)
-        wn[:-1] += h / 2
-        wn[1:] += h / 2
-        grid, w, n = jnp.asarray(g), jnp.log(jnp.asarray(wn)), g.size
+        grid, w = refined_grid(mm.m_lo, mm.m_hi, n)
+        n = grid.size
     lg, li, lqpk = [], [], []
     f_q = jax.jit(lambda xx, g: mm.log_q(xx, g))
     f_l = jax.jit(lambda xx, g: mm.log_like_m(xx, g))
@@ -67,10 +77,28 @@ def brute(mm, x, n=11001, chunk=1101, edge_refine=False):
     return lg, li - lg
 
 
+def best_loglike(mm, x, n_start=32, steps=400):
+    """The highest log L' found: over the prior draws x, then a short gradient climb (Adam,
+    kept inside the unit cube) from the best n_start of them. A lower bound on the best fit's."""
+    f = jax.jit(mm.batch_loglike)
+    ll = np.concatenate([np.asarray(f(jnp.asarray(x[i:i + 5000]))) for i in range(0, len(x), 5000)])
+    X = jnp.asarray(x[np.argsort(-np.where(np.isfinite(ll), ll, -np.inf))[:n_start]])
+    grad = jax.jit(jax.grad(lambda X_: jnp.sum(mm.batch_loglike(X_))))
+    best, m1, m2 = f(X), jnp.zeros_like(X), jnp.zeros_like(X)
+    for k in range(1, steps + 1):
+        g = jnp.nan_to_num(grad(X))
+        m1, m2 = 0.9 * m1 + 0.1 * g, 0.999 * m2 + 0.001 * g ** 2
+        Xn = jnp.clip(X + 1e-3 * (m1 / (1 - 0.9 ** k)) / (jnp.sqrt(m2 / (1 - 0.999 ** k)) + 1e-12),
+                      1e-9, 1 - 1e-9)
+        ln = f(Xn)
+        up = ln > best
+        X, best = jnp.where(up[:, None], Xn, X), jnp.where(up, ln, best)
+    return max(float(jnp.max(best)), float(np.nanmax(ll)))
+
+
 def brute_cdf(mm, xx, n=11001, chunk=1101):
-    """CDF of L q in m at one x, on the uniform grid refined toward both bounds (as brute)."""
-    geo = np.logspace(-12, np.log10(0.05), 4000)
-    g = np.unique(np.concatenate([np.linspace(mm.m_lo, mm.m_hi, n), mm.m_lo + geo, mm.m_hi - geo]))
+    """CDF of L q in m at one x, on refined_grid."""
+    g = np.asarray(refined_grid(mm.m_lo, mm.m_hi, n)[0])
     f_q = jax.jit(lambda x_, g_: mm.log_q(x_, g_))
     f_l = jax.jit(lambda x_, g_: mm.log_like_m(x_, g_))
     xx = jnp.asarray(xx)
@@ -89,13 +117,15 @@ def main():
     ap.add_argument("--n-acc", type=int, default=100)
     ap.add_argument("--priors", default=None,
                     help="prior file (default minerva_nss/prior_files/production.toml)")
+    ap.add_argument("--band-set", choices=BAND_SET_NAMES, default="bb_mb",
+                    help="the bands read from the catalogue (default bb_mb)")
     a = ap.parse_args()
     from minerva_nss.fit.build_model import build
     from minerva_nss.fit.read_photometry import read_photometry
     from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior
     from minerva_nss.fit.mass_integrated_likelihood import MassMarginal
     from minerva_nss.fit.jax_prior_transform import truncnorm_ppf, truncated_t2_ppf
-    model = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
+    model = build(read_photometry(a.catalog, [a.id], band_set=a.band_set)[0], priors=a.priors)
     print(model.nss_prior_config.summary_line())
     use_tabulated_mass_prior(model)
     mm = MassMarginal(model, dust_cap="none")       # the brute force has no A_V cap
@@ -238,14 +268,23 @@ def main():
             print(f"      {tail.sum()} of these in the deep mass-prior tail: max |d| "
                   f"{dt[np.isfinite(dt)].max() if np.isfinite(dt).any() else np.inf:.2f} nats, median "
                   f"{np.median(dt):.1e} (reported, not tested)")
-        t = ~tail
-        res.append(check("log L' vs refined brute force (L q peaking at a prior bound)",
-                         t.any() and np.all(np.isfinite(ll[t])) and d[t].max() < 2e-2,
-                         f"{t.sum()} points ({np.sum(t & (kmax[pinned][:a.n_acc] == 0))} at m_lo) of "
-                         f"{pinned.sum()} in {len(xe)} prior draws: max |d| "
-                         f"{d[t].max() if t.any() else np.nan:.1e} nats, median "
-                         f"{np.median(d[t]) if t.any() else np.nan:.1e}; log L' "
-                         f"{bl[t].min() if t.any() else np.nan:.0f}..{bl[t].max() if t.any() else np.nan:.0f}"))
+        # judged only within 40 nats of the best fit: with 26 free parameters about 4% of a
+        # posterior lies more than 20 nats below its best, 2e-7 more than 40 below. Points
+        # further down carry no weight; their error is printed, not judged
+        best = best_loglike(mm, x)
+        near = ~tail & (bl > best - 40.0)
+        far = ~tail & ~near
+        if far.any():
+            print(f"      {far.sum()} points more than 40 nats below the best ({best:.1f}): max |d| "
+                  f"{d[far].max():.1e} nats, median {np.median(d[far]):.1e}, at "
+                  f"{best - bl[far][np.argmax(d[far])]:.0f} nats below (reported, not judged)")
+        res.append(check("log L' vs refined brute force (L q peaking at a prior bound, within 40 "
+                         "nats of the best)",
+                         np.all(np.isfinite(ll[~tail])) and (not near.any() or d[near].max() < 2e-2),
+                         f"{near.sum()} of {pinned.sum()} such points in {len(xe)} prior draws"
+                         + (f" ({np.sum(near & (kmax[pinned][:a.n_acc] == 0))} at m_lo): max |d| "
+                            f"{d[near].max():.1e} nats, median {np.median(d[near]):.1e}"
+                            if near.any() else " (none so near the best: nothing to judge)")))
     else:
         print(f"      no prior draw of {len(xe)} has L q peaking at a prior bound (not tested)")
 
@@ -253,7 +292,10 @@ def main():
     # S/N = sqrt(sum f^2 / var), with the error floor). As m drops, the model flux goes to zero
     # and L levels off only ~(S/N)^2/2 nats below its peak, while the mass function rises: much
     # of the integral can lie below the fine window. It is covered by the coarse grid. Tested at
-    # points where the faint galaxy's posterior lies (prior draws resampled by L').
+    # points where the faint galaxy's posterior lies (prior draws resampled by L'). Judged by
+    # what the integral's error would change: re-weighting those points by exp(brute - fast)
+    # must move log Z by < 0.01 nats and every sampled parameter's mean by < 0.05 sd; the
+    # per-point error is printed.
     v = model.valid
     fv, ev = model.f_obs[v], model.e_obs[v]
     floor = float(model.lk["flux_floor_frac"])
@@ -264,14 +306,15 @@ def main():
         for _ in range(200):
             k_mid = np.sqrt(k_lo * k_hi)
             k_lo, k_hi = (k_mid, k_hi) if snr_k(k_mid) > target else (k_lo, k_mid)
-        mod_f = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
+        mod_f = build(read_photometry(a.catalog, [a.id], band_set=a.band_set)[0], priors=a.priors)
         use_tabulated_mass_prior(mod_f)
         mod_f._var_obs = (k_hi * ev) ** 2 + (floor * fv) ** 2
         mmf = MassMarginal(mod_f, dust_cap="none")
         llf = np.asarray(mmf.batch_loglike(jnp.asarray(xt)))
         w = np.exp(np.where(np.isfinite(llf), llf - np.nanmax(llf), -np.inf))
         w /= w.sum()
-        sel = np.unique(rng.choice(len(xt), 4000, p=w))[:a.n_acc]
+        sel, cnt = np.unique(rng.choice(len(xt), 4000, p=w), return_counts=True)
+        sel, cnt = sel[:a.n_acc], cnt[:a.n_acc]
         xs = xt[sel]
 
         def parts(xc):
@@ -282,11 +325,20 @@ def main():
         _, bl = brute(mmf, xs, edge_refine=True)
         d, d_win = np.abs(llf[sel] - bl), np.abs(win - bl)
         out = 1.0 - np.exp(win - llf[sel])                                 # fraction outside it
-        res.append(check(f"log L' vs refined brute force (faint: total S/N {snr_k(k_hi):.1f}, "
-                         f"errors x{k_hi:.0f})",
-                         np.all(np.isfinite(llf[sel])) and d.max() < 1e-2 and np.median(d) < 2e-3,
-                         f"{len(xs)} posterior points: max |d| {d.max():.1e} nats, median "
-                         f"{np.median(d):.1e}. Integral outside the window: median "
+        r = bl - llf[sel]
+        w0 = cnt / cnt.sum()
+        w1 = w0 * np.exp(r - r.max())
+        w1 /= w1.sum()
+        dlogz = float(np.log(np.sum(w0 * np.exp(r - r.max()))) + r.max())
+        mu0 = w0 @ xs
+        sd0 = np.sqrt(np.maximum(w0 @ (xs - mu0) ** 2, 1e-300))
+        shift = float(np.max(np.abs(w1 @ xs - mu0) / sd0))
+        res.append(check(f"posterior corrected by refined brute force (faint: total S/N "
+                         f"{snr_k(k_hi):.1f}, errors x{k_hi:.0f})",
+                         np.all(np.isfinite(llf[sel])) and abs(dlogz) < 1e-2 and shift < 0.05,
+                         f"{len(xs)} posterior points: log Z moves {dlogz:+.1e} nats, parameter "
+                         f"means up to {shift:.3f} sd; per point max |d| {d.max():.1e} nats, "
+                         f"median {np.median(d):.1e}. Integral outside the window: median "
                          f"{np.median(out):.2f}, max {out.max():.2f}; the window alone would be off "
                          f"by up to {d_win.max():.2f} nats (median {np.median(d_win):.1e})"))
         # masses drawn by sample_logmass vs the brute-force distribution at fixed x, at the 4
