@@ -100,11 +100,15 @@ def make_post(stem, version=PS.FORMAT_VERSION, spectra=False, corrupt=False, log
     with h5py.File(path, "w") as f:
         f.attrs.update({"format_version": version, "logZ": logz, "percents": pc,
                         "spectra": "not computed"})
+        nrow = 50                                          # the stored posterior's rows
+        s = f.create_group("posterior")
+        s.attrs["names"] = json.dumps(NAMES)
+        s.create_dataset("q", data=np.ones((nrow, len(NAMES)), np.uint16), compression="gzip", shuffle=True)
+        for k in ("logl", "logw", "loglike"):
+            s.create_dataset(k, data=np.arange(nrow, dtype=np.float32) + 1)
+        s.create_dataset("derived_q", data=np.ones((nrow, 5), np.uint16))
         d = f.create_group("draws")
-        for n in NAMES + ["total_mass", "loglike"]:
-            d.create_dataset(n, data=np.arange(PS.N_DRAWS, dtype=np.float32) + 1)
-        d.create_dataset("sfr", data=np.ones((PS.N_DRAWS, 3), np.float32), compression="gzip", shuffle=True)
-        d.create_dataset("index", data=np.arange(PS.N_DRAWS, dtype=np.int64) + 7)
+        d.create_dataset("rows", data=np.sort(np.arange(PS.N_DRAWS) % nrow).astype(np.uint16))
         p = f.create_group("percentiles")
         for n in NAMES:
             p.create_dataset(n, data=np.ones(3))
@@ -122,9 +126,10 @@ def make_post(stem, version=PS.FORMAT_VERSION, spectra=False, corrupt=False, log
         f.create_group("fit").attrs["summary_json"] = json.dumps({"logZ": logz, "n_bands_used": 4})
         if spectra:
             g = f.create_group("spectra")
-            g.create_dataset("wavelength_rest", data=np.arange(20.))
+            g.attrs["wavelength_sha1"] = "0" * 40
             g.create_dataset("bestfit", data=np.ones(20, np.float32))
             g.create_dataset("percentiles", data=np.ones((20, 3), np.float32))
+            g["percentiles"].attrs["percents"] = np.array([15.9, 50, 84.1])
             p.create_dataset("rest_UVJugi_colors", data=np.ones((4, 3)))
             p.create_dataset("rest_UVJugi_colors_map", data=np.ones(4))   # best fit, no percentile axis
             if not spectra_broken:

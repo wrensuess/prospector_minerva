@@ -11,7 +11,7 @@
 # EXTRA="--no-full-npz --strategy blackjax" for blackjax's own), no MIRI.
 #
 # Where things are written (blanca/README.md, "Where results go"):
-#   - every per-fit file (json, log, _post.h5, _draws.npz, work lists, exit codes, temporary
+#   - every per-fit file (json, log, _post.h5, work lists, exit codes, temporary
 #     copies) and the spectra go to the node's own disk: $SLURM_SCRATCH/nss_<job>_<i>_r<restart>,
 #     or /dev/shm/$USER/... (said in the .out) where $SLURM_SCRATCH is unset; never /tmp, never
 #     the shared filesystem;
@@ -100,7 +100,7 @@
 #              /scratch/alpine/$USER/nss_results, since /projects is nearly full)
 #   CHUNK      fits per array element                       (default 20)
 #   EXTRA      extra run_fits.py options                     (default --no-full-npz: only the json,
-#              the log, _post.h5 and _draws.npz are written, not the ~14 MB full sample file)
+#              the log and _post.h5 are written, not the ~14 MB full sample file)
 #   SPECTRA    1 (default) spectra are part of "done"; 0 skips them
 #   SPEC_WIDTH spectra processes computing at once, at most (default 4; memory: see --mem below)
 #   WORKER_FITS fits one worker process takes at most (default 10): it compiles once for them (the
@@ -137,8 +137,9 @@
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
 #   sbatch --array=0-28 tasklist_layout.sbatch
 # Output: RESULTS_ROOT/$RUN/shards/<first>-<last>.tar with, per fit, <PRIOR>/<ID>_<PRIOR>_seed<S>.json,
-# .log, _post.h5 (with spectra) and _draws.npz (the stored posterior: 2000 weighted samples,
-# posterior_store.py; read it with posterior_store.load_draws);
+# .log and _post.h5 (with spectra and the stored posterior: 2000 weighted samples,
+# posterior_store.py; read it with posterior_store.load_draws); a fit that was not postprocessed
+# has its stored posterior in _draws.npz instead;
 # `tar -xf` gives the per-file layout. The full .npz is never packed (it stays on the node).
 # Check a run by hand (login node): see blanca/README.md, "Checking a run".
 #

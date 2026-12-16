@@ -48,6 +48,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from minerva_nss.production_run import pipeline_status as PS   # noqa: E402
+from minerva_nss.products.posterior_store import read_draws   # noqa: E402
 
 ok_all = True
 
@@ -150,7 +151,7 @@ def main():
             continue
         try:
             with h5py.File(io.BytesIO(member(f, "_post.h5")), "r") as h:
-                lm = h["draws/logmass"][()]
+                lm = read_draws(h)["logmass"]
                 sb = h["spectra/bestfit"][()]
                 if not (np.isfinite(lm).all() and np.isfinite(sb).all()):
                     probs.append(f"{b}_post.h5: non-finite draws or spectrum")

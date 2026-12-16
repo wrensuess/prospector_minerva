@@ -35,46 +35,67 @@ What is computed, and from what
     total formed mass. Not surviving mass.
   - Model photometry (observed bands, magnified, maggies) for every sample, from the fit's
     own network, and its weighted percentiles.
-  - K = 1000 equal-weight draws (multinomial resample, seeded by the fit seed), with every
-    parameter, the derived quantities, the 10 per-bin SFRs and loglike.
+  - The stored posterior (posterior_store.py: 2,000 weighted rows of the fit's samples, made by
+    run_fits.py) goes into the file, with each row's surviving mass, mwa, SFRs and loglike.
+  - K = 1000 equal-weight draws: rows of the stored posterior (systematic resampling,
+    posterior_store.PosteriorDraws.equal_weight_rows, seeded by the fit seed); the file keeps
+    their row numbers only. posterior_store.read_draws gives them with every parameter and the
+    derived quantities; per-bin SFRs and bin edges follow from them (sfh_bins_from_chains).
   - NOT HERE: spectra and rest-frame colours. They need E-FSPS SpecModel with the stellar
     library and are added afterwards by generate_spectra.py, a separate restartable pass.
     Until then the file says so in attrs["spectra"], and in the catalogue those columns are
     NaN for the galaxy (make_catalog.py lists it in missing_spectra.txt).
 
-Output layout (<id>_<tag>_post.h5; float64 unless noted; percentile axis last):
-  attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples, percents,
-         spectra, format_version, created_utc
-  percentiles/<param>     (7,)     each of the 26 free parameters (efsps names), plus
+Output layout (<id>_<tag>_post.h5, FORMAT_VERSION 4, HDF5 1.10 file format; percentile axis
+last):
+  attrs: id, tag, ra, dec, z_spec, z_catalog, mu, logZ, logZ_err, ess, n_samples,
+         n_samples_dropped, percents, spectra, format_version, products_from ("full
+         posterior", or "stored posterior" for a file regenerated from it), created_utc,
+         surviving_mass_table
+  percentiles/<param>     (7,) f4  each of the 26 free parameters (efsps names), plus
                                     log_fagn, log_agn_tau, log_duste_gamma (log10 of the
                                     linear parameters), total_mass (= logmass, formed)
-  percentiles/stellar_mass (7,)    log10 surviving mass
-  percentiles/mwa          (7,)    Gyr
-  percentiles/sfr, ssfr    (3, 7)  rows 10, 30, 100 Myr; Msun/yr and 1/yr
-  percentiles/sfh          (100, 7) Msun/yr on sfh_grid
-  percentiles/mformed_cum  (100, 7) Msun formed before each sfh_grid lookback time
-  percentiles/mformed_cum_frac (100, 7) the same as a fraction of the total formed mass
+  percentiles/stellar_mass (7,) f4  log10 surviving mass
+  percentiles/mwa          (7,) f4  Gyr
+  percentiles/sfr, ssfr    (3, 7) f4  rows 10, 30, 100 Myr; Msun/yr and 1/yr
+  percentiles/sfh          (100, 7) f4  Msun/yr on sfh_grid
+  percentiles/mformed_cum  (100, 7) f4  Msun formed before each sfh_grid lookback time
+  percentiles/mformed_cum_frac (100, 7) f4  the same as a fraction of the total formed mass
   sfh_grid (100,) lookback yr; attrs agebins_max (log10 yr)
-  draws/<param> (K,) float32 for every parameter above and stellar_mass, mwa;
-  draws/sfr, ssfr (K, 3) float32; draws/sfr_bins (K, 10) float32 (Msun/yr per bin, youngest
-  first); draws/agebins (K, 10, 2) float32, the bins' log10 lookback-time edges in yr
-  (efsps_photfit.sfh.agebins_batch(zred), the Prospector agebins layout);
-  draws/loglike (K,) float64; draws/index (K,) row in the fit's sample list
-  bestfit: theta (26,), attrs param names, loglike, chi2, nbands, zred, index;
+  model_flux_percentiles (nb, 7) f4 maggies
+  posterior/  the stored posterior (posterior_store.write_store_h5; read it with
+              posterior_store.load_draws): q (2000, 26) uint16 with lo, hi, log_scale; logl,
+              logw f4; derived_q (2000, 5) uint16 with derived_lo, derived_hi,
+              derived_log_scale (stellar_mass, mwa, sfr_10myr, sfr_30myr, sfr_100myr);
+              loglike f4; attrs format, names, beta, n_source, seed, logZ, logZ_err, decode
+  draws/rows (K,) uint16  the stored posterior's rows of the K equal-weight draws, sorted
+  bestfit: theta (26,), attrs param names, loglike, chi2, nbands, zred;
            model_flux (nb,), stellar_mass, mwa, sfr (3,), ssfr (3,)
   obs: bands (nb,) strings, flux, err (maggies; NaN = not used), valid (nb,) int8, attrs mu
-  model_flux_percentiles (nb, 7) maggies
   fit: attrs summary_json (the fit's summary, without its percentiles),
        provenance (JSON: the fit's provenance, provenance.py; a fresh one if the summary has
        none), postprocess_provenance (JSON: of the process that wrote this file)
+Files of FORMAT_VERSION 3 (before the stored posterior moved in) had float64 percentiles and
+1,000 draws with every column in draws/; posterior_store.read_draws reads both.
 
     from minerva_nss.products.postprocess import postprocess
-    postprocess(model, phot, theta, w, summary, out_path, seed)
+    postprocess(model, phot, theta, w, summary, out_path, seed, store)
 
 Standalone, from a fit's full sample file (<id>_<tag>.npz, run_fits.py without --no-full-npz):
     python -m minerva_nss.products.postprocess --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
 The model is rebuilt with the prior stored in the fit's json (read_prior_file.config_for_fit); a
-fit made before prior files existed stores none and needs --priors FILE.
+fit made before prior files existed stores none and needs --priors FILE. The stored posterior is
+built again from the samples, as the fit built it (same seed: the same rows).
+
+Regenerated from the stored posterior alone (no catalogue, no full sample file), e.g. after a
+definition here changed:
+    python -m minerva_nss.products.postprocess --regenerate RUN/ID_TAG_post.h5 [--out NEW_post.h5]
+Every product is recomputed from the 2,000 weighted rows of the file's own posterior, with the
+model rebuilt from the prior and photometry stored in the file; attrs products_from says
+"stored posterior". The posterior, the draws' rows and so the spectra stay the same. The
+percentiles then come from 2,000 rows instead of the fit's full posterior: on 7 fits across z
+the 16th/50th/84th move by a median 0.6-0.9% of their 16-84 width (at most 13%), the 2.3rd and
+97.7th by up to ~70%.
 """
 import argparse
 import json
@@ -89,9 +110,11 @@ add_efsps_to_path()
 from efsps_photfit.sfh import agebins_batch, mass_fractions   # noqa: E402
 from efsps_photfit.survival import SurvivingFraction           # noqa: E402
 from minerva_nss import provenance as prov                                  # noqa: E402
-from minerva_nss.utils import DATA_DIR, WEIGHT_KEEP, weighted_percentiles   # noqa: E402
+from minerva_nss.products import posterior_store                           # noqa: E402
+from minerva_nss.products.posterior_store import LOG_OF                    # noqa: E402
+from minerva_nss.utils import DATA_DIR, WEIGHT_KEEP, store_log_columns, weighted_percentiles   # noqa: E402
 
-FORMAT_VERSION = 3              # raise on a layout/definition change: pipeline_status redoes others
+FORMAT_VERSION = 4              # raise on a layout/definition change: pipeline_status redoes others
 #: Surviving-mass table: Chabrier (make_inputs/build_survival_table.py), because the stellar library
 #: the w256 emulator was trained on is Chabrier (imf_type 1). efsps-photfit's own table is Kroupa,
 #: which gives 0.003-0.017 dex more surviving mass.
@@ -101,7 +124,11 @@ N_DRAWS = 1000                                                 # postprocess_par
 SFR_TIMES_YR = np.array([1e7, 3e7, 1e8])                        # 10, 30, 100 Myr
 SFH_TBINS = 100                                                # postprocess_parrot tbins
 CHUNK = 5000              # rows per block: bounds memory, changes no number (~1-2 s per fit either way)
-LOG_OF = {"log_fagn": "fagn", "log_agn_tau": "agn_tau", "log_duste_gamma": "duste_gamma"}
+#: the draws' random stream: numpy Generator seeded from (fit seed, this offset)
+DRAWS_SEED_OFFSET = 20261113
+FROM_FULL, FROM_STORE = "full posterior", "stored posterior"     # attrs products_from
+#: HDF5 1.10 file format: smaller object headers than the oldest one; any HDF5 since 2017 reads it
+LIBVER = ("v110", "v110")
 SPECTRA_STATUS = "not computed yet: generate_spectra.py adds the spectra and rest-frame colours"
 
 _SURV = None
@@ -273,13 +300,24 @@ def sfh_grid_percentiles(q, w):
                                "mformed_cum_frac": mfrac_perc}
 
 
-def equal_weight_draws(w, seed, n_draws):
-    """Sorted rows of n_draws equal-weight draws (multinomial resample, seeded by the fit seed)."""
-    rng = np.random.default_rng(np.random.SeedSequence([int(seed), 20261113]))
-    return np.sort(rng.choice(w.size, size=int(n_draws), replace=True, p=w))
+def store_products(model, store, seed, n_draws=N_DRAWS):
+    """The stored posterior's part of the file: the store, each row's derived quantities and
+    loglike (from its quantised values, so a file regenerated from the store gets the same
+    numbers), and the rows of the n_draws equal-weight draws."""
+    d = posterior_store.load_draws(dict(store))
+    if list(d.names) != list(model.free):
+        raise ValueError(f"stored posterior columns {d.names} differ from the model's {model.free}")
+    q = derived_quantities(model, d.values)
+    _, loglike = model_photometry(model, d.values)
+    derived = {"stellar_mass": q["stellar_mass"], "mwa": q["mwa"],
+               **{k: q["sfr"][:, i] for i, k in enumerate(posterior_store.SFR_KEYS)}}
+    rows = d.equal_weight_rows(n_draws, seed=[int(seed), DRAWS_SEED_OFFSET])
+    if len(d) > np.iinfo(np.uint16).max + 1:
+        raise ValueError(f"{len(d)} stored rows: draws/rows (uint16) holds at most 65,536")
+    return dict(store=store, derived=derived, loglike=loglike, rows=rows)
 
 
-def compute_products(model, theta, w, seed=0, n_draws=N_DRAWS):
+def compute_products(model, theta, w):
     """Every product of the weighted posterior, as a dict for write_post."""
     theta, w, keep, idx_kept = kept_samples(model, theta, w)
     q = derived_quantities(model, theta)
@@ -296,8 +334,7 @@ def compute_products(model, theta, w, seed=0, n_draws=N_DRAWS):
                 flux_perc=weighted_percentiles(f_mod, w, PERCENTS),          # (nb, 7)
                 ib=ib, best=best, chi2=chi2_at(model, best),
                 zred_best=float(np.broadcast_to(np.asarray(model.values(best)["zred"], float),
-                                                (1,))[0]),
-                pick=equal_weight_draws(w, seed, n_draws))
+                                                (1,))[0]))
 
 
 # ------------------------------------------------------------------ writing the file
@@ -311,7 +348,7 @@ def fit_records(phot, summary):
     return s, summary.get("provenance") or pp_prov, pp_prov
 
 
-def _write_attrs(f, pr, phot, summary):
+def _write_attrs(f, pr, phot, summary, products_from):
     meta = phot.meta or {}
     zs = _meta_float(meta, "z_spec")
     f.attrs.update({
@@ -325,7 +362,7 @@ def _write_attrs(f, pr, phot, summary):
         "ess": float(1.0 / np.sum(pr["w"] ** 2)), "n_samples": pr["n"],
         "n_samples_dropped": pr["n_dropped"],
         "percents": PERCENTS, "spectra": SPECTRA_STATUS,
-        "format_version": FORMAT_VERSION,
+        "format_version": FORMAT_VERSION, "products_from": products_from,
         "surviving_mass_table": json.dumps({"file": os.path.basename(SURV_TABLE),
                                             **json.loads(str(np.load(SURV_TABLE)["meta"]))}),
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
@@ -334,29 +371,26 @@ def _write_attrs(f, pr, phot, summary):
 def _write_percentiles(f, pr):
     g = f.create_group("percentiles")
     for k, v in pr["perc"].items():
-        g.create_dataset(k, data=np.asarray(v, float))
+        g.create_dataset(k, data=np.asarray(v, np.float32))
     f.create_dataset("sfh_grid", data=pr["grid"])
     f["sfh_grid"].attrs["agebins_max"] = pr["agebins_max"]
     f["sfh_grid"].attrs["units"] = "lookback time, yr"
-    f.create_dataset("model_flux_percentiles", data=pr["flux_perc"])
+    f.create_dataset("model_flux_percentiles", data=np.asarray(pr["flux_perc"], np.float32))
 
 
-def _write_draws(f, pr, model):
-    theta, pick, q = pr["theta"], pr["pick"], pr["q"]
+def _write_posterior(f, sp, summary):
+    posterior_store.write_store_h5(f.create_group(posterior_store.H5_GROUP), sp["store"],
+                                   logZ=summary.get("logZ"), logZ_err=summary.get("logZ_err"),
+                                   derived=sp["derived"], loglike=sp["loglike"])
+
+
+def _write_draws(f, sp, seed):
     d = f.create_group("draws")
-    for i, name in enumerate(model.free):
-        d.create_dataset(name, data=theta[pick, i].astype(np.float32))
-    for lname, lin in LOG_OF.items():
-        if lin in model.col:
-            d.create_dataset(lname, data=np.log10(theta[pick, model.col[lin]]).astype(np.float32))
-    if "zred" not in model.col:
-        d.create_dataset("zred", data=np.full(pick.size, float(model.fixed["zred"]), np.float32))
-    d.create_dataset("total_mass", data=theta[pick, model.col["logmass"]].astype(np.float32))
-    for k in ("stellar_mass", "mwa", "sfr", "ssfr", "sfr_bins", "agebins"):
-        d.create_dataset(k, data=q[k][pick].astype(np.float32),
-                         compression="gzip", shuffle=True)
-    d.create_dataset("loglike", data=pr["loglike"][pick])
-    d.create_dataset("index", data=pr["idx_kept"][pick].astype(np.int64))
+    d.create_dataset("rows", data=sp["rows"].astype(np.uint16), compression="gzip", shuffle=True)
+    d.attrs["meaning"] = (f"{sp['rows'].size} equal-weight draws: rows of posterior/ (sorted; a row "
+                          "can repeat), picked by systematic resampling of its weights "
+                          f"(posterior_store.PosteriorDraws.equal_weight_rows, seed [{int(seed)}, "
+                          f"{DRAWS_SEED_OFFSET}]). posterior_store.read_draws gives their values.")
 
 
 def _write_bestfit(f, pr, model):
@@ -365,8 +399,7 @@ def _write_bestfit(f, pr, model):
     b.create_dataset("theta", data=pr["best"])
     b.attrs["names"] = json.dumps(list(model.free))
     b.attrs.update({"loglike": float(pr["loglike"][ib]), "chi2": pr["chi2"],
-                    "nbands": int(model.valid.sum()), "zred": pr["zred_best"],
-                    "index": int(pr["idx_kept"][ib])})
+                    "nbands": int(model.valid.sum()), "zred": pr["zred_best"]})
     b.create_dataset("model_flux", data=pr["f_mod"][ib])
     for k in ("stellar_mass", "mwa"):
         b.attrs[k] = float(q[k][ib])
@@ -393,21 +426,24 @@ def _write_fit_records(f, records):
     fg.attrs["postprocess_provenance"] = json.dumps(prov.finite_or_none(pp_prov), default=str)
 
 
-def write_post(out_path, pr, model, phot, summary, records):
-    """Write the products to out_path atomically: a temporary file, fsync, then rename; never
-    leaves a partial file. Returns the write, fsync and rename times (s)."""
+def write_post(out_path, pr, sp, model, phot, summary, records, seed, products_from=FROM_FULL):
+    """Write the products (pr: compute_products, sp: store_products) to out_path atomically: a
+    temporary file, fsync, then rename; never leaves a partial file. Returns the write, fsync
+    and rename times (s) and the stored posterior's bytes in the file."""
     import h5py
     tmp = f"{out_path}.tmp.{os.getpid()}"
     written = False
     t_write = time.time()
     try:
-        with h5py.File(tmp, "w") as f:
-            _write_attrs(f, pr, phot, summary)
+        with h5py.File(tmp, "w", libver=LIBVER) as f:
+            _write_attrs(f, pr, phot, summary, products_from)
             _write_percentiles(f, pr)
-            _write_draws(f, pr, model)
+            _write_posterior(f, sp, summary)
+            _write_draws(f, sp, seed)
             _write_bestfit(f, pr, model)
             _write_obs(f, model, phot)
             _write_fit_records(f, records)
+            store_bytes = posterior_store.storage_bytes(f[posterior_store.H5_GROUP])
         t_fsync = time.time()
         prov.fsync_path(tmp)                                    # on disk before it becomes real
         t_replace = time.time()
@@ -417,29 +453,109 @@ def write_post(out_path, pr, model, phot, summary, records):
         if not written and os.path.exists(tmp):
             os.remove(tmp)
     return {"write_s": t_fsync - t_write, "fsync_s": t_replace - t_fsync,
-            "replace_s": time.time() - t_replace}
+            "replace_s": time.time() - t_replace, "store_bytes": store_bytes}
 
 
 # ------------------------------------------------------------------ main entry
-def postprocess(model, phot, theta, w, summary, out_path, seed=0, n_draws=N_DRAWS):
+def postprocess(model, phot, theta, w, summary, out_path, seed, store, n_draws=N_DRAWS,
+                products_from=FROM_FULL):
     """Compute every product from the weighted posterior (theta (N, n_dim) with model.free
-    columns, w (N,) weights) and write out_path atomically. Returns a small dict of timings
-    and headline numbers."""
+    columns, w (N,) weights), put the stored posterior `store` (posterior_store.build_store,
+    from the same samples) in the file with its draws, and write out_path atomically. Returns
+    a small dict of timings and headline numbers."""
     t_start = time.time()
-    pr = compute_products(model, theta, w, seed, n_draws)
+    pr = compute_products(model, theta, w)
+    sp = store_products(model, store, seed, n_draws)
     records = fit_records(phot, summary)
     compute_s = time.time() - t_start
-    times = write_post(out_path, pr, model, phot, summary, records)
+    times = write_post(out_path, pr, sp, model, phot, summary, records, seed, products_from)
     return {"postprocess_s": time.time() - t_start, "compute_s": compute_s, **times,
             "n_samples": pr["n"], "bestfit_loglike": float(pr["loglike"][pr["ib"]]),
             "chi2_bestfit": pr["chi2"], "file": os.path.basename(out_path)}
 
 
+# ------------------------------------------------------------------ regeneration from the file
+#: what generate_spectra.py added, carried over to a regenerated file whose draws are the same
+SPECTRA_PARTS = ("spectra", "draws/rest_mags")
+
+
+def photometry_from_file(f):
+    """The fitted photometry as efsps_photfit.catalog.Photometry, from a _post.h5's obs and attrs
+    (bands the fit did not use are NaN there, as in the fit's model)."""
+    from efsps_photfit.catalog import Photometry
+    a, o = f.attrs, f["obs"]
+    bands = [x.decode() if isinstance(x, bytes) else str(x) for x in o["bands"][()]]
+    zc = float(a["z_catalog"])
+    return Photometry(str(a["id"]), bands, o["flux"][()].astype(float), o["err"][()].astype(float),
+                      float(o.attrs["mu"]), None if not np.isfinite(zc) else zc,
+                      {"ra": float(a["ra"]), "dec": float(a["dec"]), "z_spec": float(a["z_spec"])})
+
+
+def regenerate(path, out=None, priors=None, draws=None):
+    """Rewrite a _post.h5 (format 4) from its own stored posterior, photometry and prior: every
+    product recomputed by this code (products_from "stored posterior"); the posterior is copied
+    as it is, and the spectra are kept when the draws' rows come out the same (they do unless
+    N_DRAWS or the draws' rule changed). A format-3 file stores its posterior in _draws.npz:
+    pass that file (format weighted_store_v1) as draws. out: default path itself, replaced
+    atomically. Returns postprocess's dict."""
+    import h5py
+    from minerva_nss.fit.build_model import build
+    from minerva_nss.priors import read_prior_file
+    with h5py.File(path, "r") as f:
+        summary = json.loads(f["fit"].attrs["summary_json"])
+        summary["provenance"] = json.loads(f["fit"].attrs["provenance"])
+        phot = photometry_from_file(f)
+        if draws is None:
+            if posterior_store.H5_GROUP not in f:
+                raise ValueError(f"{path}: no stored posterior in the file (format "
+                                 f"{f.attrs.get('format_version')}); pass its _draws.npz")
+            store = posterior_store.store_arrays_h5(f[posterior_store.H5_GROUP])
+        else:
+            with np.load(draws) as z:
+                store = {k: z[k] for k in z.files}
+            if str(np.asarray(store.get("format", "")).item() or "") != posterior_store.FORMAT:
+                raise ValueError(f"{draws}: not a stored posterior of format {posterior_store.FORMAT}")
+        old_rows = f["draws/rows"][()] if "draws/rows" in f else None
+    cfg = read_prior_file.config_for_fit(summary, priors, what=path)
+    model = build(phot, priors=cfg)
+    d = posterior_store.load_draws(dict(store))
+    seed = int(store["seed"])
+    out = out or path
+    tmp_out = f"{out}.regen.{os.getpid()}"
+    try:
+        r = postprocess(model, phot, d.values, d.weights, summary, tmp_out, seed,
+                        {k: v for k, v in store.items() if k not in ("logZ", "logZ_err")},
+                        products_from=FROM_STORE)
+        with h5py.File(tmp_out, "r+", libver=LIBVER) as g:
+            same = old_rows is not None and np.array_equal(g["draws/rows"][()], old_rows)
+            if same:
+                with h5py.File(path, "r") as f:
+                    for k in SPECTRA_PARTS:
+                        if k in f:
+                            f.copy(f[k], g[os.path.dirname(k) or "/"], name=os.path.basename(k))
+                    for k in f["percentiles"]:
+                        if k.startswith("rest_"):
+                            f.copy(f[f"percentiles/{k}"], g["percentiles"], name=k)
+                    g.attrs["spectra"] = f.attrs["spectra"]
+            r["spectra_kept"] = bool(same)
+        prov.fsync_path(tmp_out)
+        os.replace(tmp_out, out)
+    finally:
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+    r["file"] = os.path.basename(out)
+    return r
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--catalog", required=True)
-    p.add_argument("--id", required=True)
-    p.add_argument("--npz", required=True, help="the fit's full sample file <id>_<tag>.npz")
+    p.add_argument("--regenerate", metavar="POST_H5", default=None,
+                   help="rewrite this _post.h5 from its own stored posterior (no catalogue or "
+                        "sample file needed); --out for a new file, --draws for a format-3 file")
+    p.add_argument("--draws", default=None, help="--regenerate of a format-3 file: its _draws.npz")
+    p.add_argument("--catalog")
+    p.add_argument("--id")
+    p.add_argument("--npz", help="the fit's full sample file <id>_<tag>.npz")
     p.add_argument("--json", default=None, help="the fit's summary <id>_<tag>.json "
                    "(default: next to the npz)")
     p.add_argument("--out", default=None, help="output file (default <npz stem>_post.h5)")
@@ -453,6 +569,13 @@ def main():
                    help="fit's photometry had MIRI; default: as recorded in the fit's json "
                         "(photometry.include_miri), so reruns use the fit's own band set")
     args = p.parse_args()
+    if args.regenerate:
+        r = regenerate(args.regenerate, args.out, args.priors, args.draws)
+        print(f"regenerated from the stored posterior in {r['postprocess_s']:.1f} s -> {r['file']}; "
+              f"spectra {'kept' if r['spectra_kept'] else 'NOT kept (draws changed): rerun generate_spectra.py --redo'}")
+        return
+    if not (args.catalog and args.id and args.npz):
+        p.error("--catalog, --id and --npz are needed (or --regenerate)")
     from minerva_nss.fit.read_photometry import read_photometry
     from minerva_nss.fit.build_model import build
     stem = args.npz[:-4] if args.npz.endswith(".npz") else args.npz
@@ -481,7 +604,12 @@ def main():
                          f"{model.free}")
     seed = int((summary.get("settings") or {}).get("seed", 0))
     out = args.out or stem + "_post.h5"
-    r = postprocess(model, phot, d["theta"], d["w"], summary, out, seed=seed)
+    di = summary.get("draws") or {}                          # the store as the fit built it
+    store = posterior_store.build_store(
+        d["theta"], d["w"], d["logl"], model.free, di.get("n", posterior_store.DEFAULT_N),
+        di.get("beta", posterior_store.DEFAULT_BETA), seed,
+        log_columns=store_log_columns(cfg, model.free))
+    r = postprocess(model, phot, d["theta"], d["w"], summary, out, seed, store)
     print(f"[{phot.id}] postprocessed {r['n_samples']} samples in {r['postprocess_s']:.1f} s "
           f"(compute {r['compute_s']:.2f} s, write {r['write_s']:.2f} s, fsync {r['fsync_s']:.2f} s, "
           f"rename {r['replace_s']:.3f} s) -> {out}; best-fit chi2 {r['chi2_bestfit']:.1f}")

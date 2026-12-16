@@ -4,44 +4,56 @@ it does the job of the dynesty pipeline's save_perc.py, save_sfh.py, save_chain.
 runs and combine_chain.py), save_spec.py and save_final_catalog.py.
 
 Outputs in --out (dataset names follow the dynesty pipeline's files wherever the quantity
-exists):
-  quant_<prior>.h5   objid; (n, 7) percentiles: zred, total_mass, stellar_mass, met, mwa,
+exists). Together with the catalogue they hold everything to plot a galaxy (spectrum, photometry,
+SFH, p(z)), readable with h5py alone (examples/plot_galaxy.py). Rows are the fitted galaxies in id
+order (objid); quant_ and sfh_ hold every row, chains_ and spec_ come in parts of --part-size
+(30,000) galaxies, part k holding rows k x part-size onwards (attrs part, n_parts, first_row; the
+catalogue's and quant_'s "part" says which part holds a galaxy), so that part k of both is
+downloaded together:
+  quant_<prior>.h5   objid; part; (n, 7) percentiles: zred, total_mass, stellar_mass, met, mwa,
                      sfr10/30/100, ssfr10/30/100, dust2, dust_index, dust1_fraction,
                      log_fagn, log_agn_tau, gas_logz, duste_qpah, duste_umin, log_duste_gamma,
                      and the E-FSPS parameters the dynesty model lacks (logsfr_ratios_1-9,
                      gas_logu, gas_logn, delta_*); zred_ml, zred_spec (-99 = none),
                      logZ, logZ_err, ess; ok (row filled); fit_status (int8, codes in
-                     attrs fit_status_codes) and timed_out (int8) for EVERY fit found
+                     attrs fit_status_codes) and timed_out (int8) for EVERY fit found;
+                     rest_UVJugi, rest_gz, rest_NUVrJ (+ _colors, _map) from generate_spectra.py
   sfh_<prior>.h5     objid, percentiles (fractions), agebins_max (log10 yr),
                      sfh (n, 7, 100) Msun/yr on logspace(1, agebins_max, 100) yr;
                      mformed_cum (n, 7, 100) Msun formed before each lookback time and
                      mformed_cum_frac (n, 7, 100) as a fraction of the total formed mass.
                      The draws' per-bin SFRs and bin edges are NOT stored here: they follow
                      exactly from chains' zred, total_mass and logsfr_ratios_1-9
-                     (postprocess.sfh_bins_from_chains; ~47 KB per galaxy saved). The
-                     per-galaxy files keep them (draws/sfr_bins, draws/agebins).
-  chains_<prior>.h5  objid, theta_labels, chains (n, 1000, n_col) float32: the dynesty 20 columns
-                     (zred ... log_duste_gamma), then logsfr_ratios_1-9, gas_logu, gas_logn,
-                     delta_*, loglike (likelihood of the draw at its own mass)
-  spec_<prior>.h5    objid, bands, chi2 (best fit, the fit's own variance), nbands, zred
-                     (best fit), obsmag / obsmag_unc (observed maggies, NaN = not fitted),
-                     modmag_map (best-fit model maggies), modmag_perc (n, nb, 7)
+                     (postprocess.sfh_bins_from_chains; ~47 KB per galaxy saved).
+  chains_<prior>_part<NNN>.h5   objid, theta_labels, chains (n, 1000, n_col) float32: 1,000
+                     equal-weight draws of each galaxy as plain numbers (p(z) is the histogram
+                     of the zred column): the dynesty 20 columns (zred ... log_duste_gamma), then
+                     logsfr_ratios_1-9, gas_logu, gas_logn, delta_*, loglike (likelihood of the
+                     draw at its own mass); from the per-galaxy files' draws
+                     (posterior_store.read_draws)
+  spec_<prior>_part<NNN>.h5     objid, bands (sedpy filter names), chi2 (best fit, the fit's own
+                     variance), nbands, zred (best fit), obsmag / obsmag_unc (observed maggies,
+                     NaN = not fitted), modmag_map (best-fit model maggies), modmag_perc (n, nb, 7);
+                     wavspec (observed-frame A, the spectra's grid: utils.spectrum_wavelength),
+                     and from generate_spectra.py modspec_map (n, n_bin) (best-fit spectrum,
+                     observed f_nu in maggies per bin, at the best fit's z) and modspec_perc
+                     (n, n_bin, 3) (the 15.9, 50, 84.1th percentiles over the draws, each draw at
+                     its own z; attrs percents). From fits before format 4: the library's
+                     rest-frame grid, each spectrum per rest-frame pixel
   sps_catalog/<catalogue>_SPScatalog_<version>.fits   every catalogue row; the dynesty columns
                      (id, ra, dec, z_spec, z_ml, z/mtot/mstar/met/mwa/dust2/dust_index/
                      dust1_fraction/logfagn/sfr10/30/100/ssfr10/30/100 _16/_50/_84, chi2,
-                     nbands) plus logZ, logZ_err, ess, timed_out and fit_status ("ok",
+                     nbands) plus logZ, logZ_err, ess, timed_out, fit_status ("ok",
                      "timed_out", "capped", "nonfinite", "bad_input", "post_unusable",
-                     "unknown"; "" = no fit found); rows without a usable fit are masked.
-                     Rest-frame U V J u g i and UV/VJ/gi/ug columns come from generate_spectra.py
-                     (masked for galaxies it has not reached yet).
-  quant_ also gets rest_UVJugi, rest_gz, rest_NUVrJ (+ _colors, _map), and spec_ gets
-  modspec_map (best-fit spectrum, observed f_nu per rest pixel) and wavspec, as the dynesty
-  spec file.
+                     "unknown"; "" = no fit found) and part (-1 = no fit found); rows without a
+                     usable fit are masked. Rest-frame U V J u g i and UV/VJ/gi/ug columns come
+                     from generate_spectra.py (masked for galaxies it has not reached yet).
   missing_spectra.txt lists galaxies without spectra: generate_spectra.py --list catches up (for fits
                      in shards, given as <shard>.tar:<member>, rerunning their array element does).
   failed_files.txt, duplicate_ids.txt   (only if there are any)
-Rows are sorted by id. Unreadable files keep their row with ok = 0 and NaN data, and are
-listed in failed_files.txt; they are masked in the FITS catalogue.
+Unreadable files keep their row with ok = 0 and NaN data, and are listed in failed_files.txt;
+they are masked in the FITS catalogue. A fit whose spectra are on another wavelength grid than
+the run's is post_unusable.
 
 Fit status (run_fits.STATUSES): every fit is found from its <id>_<tag>.json as well as its
 _post.h5, so a fit with no _post.h5 (timed out, capped, non-finite, bad input, or
@@ -66,6 +78,7 @@ emulator md5 is reported with a WARNING.
 import argparse
 import calendar
 import fnmatch
+import functools
 import glob
 import io
 import json
@@ -104,6 +117,7 @@ REST_BASE = ["rest_UVJugi", "rest_UVJugi_colors", "rest_gz", "rest_gz_colors",
              "rest_NUVrJ", "rest_NUVrJ_colors"]
 REST_KEYS = REST_BASE + [k + "_map" for k in REST_BASE]     # generate_spectra.py; parrot names, shapes
 BLOCK = 256                        # rows per write
+PART_SIZE = 30000                  # galaxies per part of the chains_ and spec_ files (--part-size)
 #: fit_status codes in quant_<prior>.h5 (attrs fit_status_codes); FITS fit_status has the names
 FIT_STATUS = ["ok", "timed_out", "capped", "nonfinite", "bad_input", "post_unusable", "unknown"]
 #: provenance entries collected over the run -> FITS header keywords
@@ -117,6 +131,8 @@ PROV_KEYS = OrderedDict([("nss_commit", "NSS_GIT"), ("nss_dirty", "NSS_DIRT"),
 
 
 from minerva_nss.production_run import shards as SH   # noqa: E402
+from minerva_nss.products.posterior_store import read_draws   # noqa: E402
+from minerva_nss.utils import SPEC_PERCENTS, spectrum_wavelength   # noqa: E402
 
 
 # a fit's file is a path, or a member of a shard: ("shard", tar path, [offset, size, crc32], name, mtime)
@@ -252,7 +268,7 @@ def read_one(path):
     try:
         with h5py.File(path if isinstance(path, str) else io.BytesIO(src_bytes(path)), "r") as f:
             a = f.attrs
-            pg, dg = f["percentiles"], f["draws"]
+            pg, dg = f["percentiles"], read_draws(f)
             out = {"path": src_name(path), "id": int(a["id"]), "logZ": float(a["logZ"]),
                    "logZ_err": float(a["logZ_err"]), "ess": float(a["ess"]),
                    "spectra": str(a["spectra"])}
@@ -269,13 +285,22 @@ def read_one(path):
             out["rest"] = {k: pg[k][()] for k in REST_KEYS if k in pg}
             out["has_spectra"] = "spectra/bestfit" in f
             out["spec_best"] = f["spectra/bestfit"][()] if out["has_spectra"] else None
-            out["wave_rest"] = f["spectra/wavelength_rest"][()] if out["has_spectra"] else None
+            if out["has_spectra"]:
+                g = f["spectra"]
+                # the grid: its sha1 (format 4), or the grid itself (format 3)
+                out["wave_sha1"] = str(g.attrs["wavelength_sha1"]) if "wavelength_sha1" in g.attrs else None
+                out["wave_rest"] = None if out["wave_sha1"] else g["wavelength_rest"][()]
+                pcs = [round(float(x), 6) for x in g["percentiles"].attrs.get("percents", a["percents"])]
+                miss = [x for x in SPEC_PERCENTS if round(float(x), 6) not in pcs]
+                if miss:
+                    raise ValueError(f"spectra/percentiles lack the percentiles {miss}")
+                out["spec_perc"] = g["percentiles"][()][:, [pcs.index(round(float(x), 6)) for x in SPEC_PERCENTS]]
             out["agebins_max"] = float(f["sfh_grid"].attrs["agebins_max"])
             out["sfh"] = pg["sfh"][()].T                       # (7, 100), the dynesty sfh file's layout
             out["mformed_cum"] = pg["mformed_cum"][()].T
             out["mformed_cum_frac"] = pg["mformed_cum_frac"][()].T
             cols = [dg[OLD_QUANT[c][0]][:, OLD_QUANT[c][1]] if isinstance(OLD_QUANT.get(c), tuple)
-                    else dg[c][()] for c in chain_cols]
+                    else dg[c] for c in chain_cols]
             out["chains"] = np.stack(cols, axis=1).astype(np.float32)
             b = f["bestfit"]
             out.update(zred_ml=float(b.attrs["zred"]), chi2=float(b.attrs["chi2"]),
@@ -328,6 +353,8 @@ def parse_args():
     p.add_argument("--prior", default="nss", help="tag in the collected file names")
     p.add_argument("--sps-version", default="spsv2.0")
     p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--part-size", type=int, default=PART_SIZE,
+                   help="galaxies per part of the chains_ and spec_ files")
     return p.parse_args()
 
 
@@ -403,6 +430,17 @@ def spectra_reference(sample, entries):
     return spec_ref
 
 
+@functools.lru_cache(maxsize=4)
+def _grid(sha1):
+    return spectrum_wavelength(sha1)
+
+
+def grid_of(r):
+    """The wavelength grid (A) of a fit's spectra: observed-frame bins from the data folder by
+    its sha1 (format 4), or the rest-frame grid stored in the file (format 3)."""
+    return _grid(r["wave_sha1"]) if r.get("wave_sha1") else np.asarray(r["wave_rest"], float)
+
+
 def choose_reference(entries):
     """The layout every collected fit must share (bands, draw count, columns, percentiles): the
     most common among the first 50 readable ok fits, so one odd file at the start cannot reject
@@ -423,23 +461,52 @@ def choose_reference(entries):
         quant=list(row["quant"]),                  # quant datasets of this run, by name
         chain_cols=list(row["chain_cols"]),
         fixed=next((r["fixed"] for r in sample if r["fixed"] is not None), None),
-        spec=spec,
+        spec=spec, wave=None if spec is None else grid_of(spec),
         has_rest=[k for k in REST_KEYS if spec is not None and k in spec["rest"]])
 
 
 # ---------------------------------------------------------------------------- the HDF5 files
+class Parted:
+    """One dataset of the parted files (chains_, spec_): part k holds rows bounds[k] of the run's
+    row order. Written and read by row slices of the whole run, like one dataset."""
+
+    def __init__(self, bounds, dsets):
+        self.bounds, self.dsets = bounds, dsets
+        self.shape = (bounds[-1][1],) + dsets[0].shape[1:]
+
+    def __setitem__(self, sl, data):
+        a, b = sl.start, sl.stop
+        for (lo, hi), ds in zip(self.bounds, self.dsets):
+            s, e = max(lo, a), min(hi, b)
+            if s < e:
+                ds[s - lo:e - lo] = data[s - a:e - a]
+
+    def __getitem__(self, sl):
+        if sl != slice(None):
+            raise IndexError("a parted dataset reads whole")
+        return np.concatenate([ds[:] for ds in self.dsets])
+
+
 class CollectedFiles:
-    """The four collected HDF5 files (quant_, sfh_, chains_, spec_<prior>.h5), their datasets
+    """The collected HDF5 files: quant_ and sfh_<prior>.h5, and chains_ and spec_<prior>_part<NNN>.h5
+    (part k: rows k x part_size to (k + 1) x part_size of the run's row order), their datasets
     created full size and NaN-filled, written a block of rows at a time."""
 
-    def __init__(self, out, prior, indir, ids, ref):
+    def __init__(self, out, prior, indir, ids, ref, part_size=PART_SIZE):
         n = len(ids)
         self.n, self.K, self.ncol = n, ref.K, ref.ncol
+        self.bounds = [(lo, min(n, lo + part_size)) for lo in range(0, max(n, 1), part_size)]
+        self.part = np.repeat(np.arange(len(self.bounds), dtype=np.int16), [hi - lo for lo, hi in self.bounds])
+        for old in glob.glob(os.path.join(out, f"chains_{prior}_part*.h5")) + \
+                glob.glob(os.path.join(out, f"spec_{prior}_part*.h5")):
+            os.remove(old)                         # parts of an earlier build (rebuilt in full)
         self.fq = h5py.File(os.path.join(out, f"quant_{prior}.h5"), "w")
         self.fs = h5py.File(os.path.join(out, f"sfh_{prior}.h5"), "w")
-        self.fc = h5py.File(os.path.join(out, f"chains_{prior}.h5"), "w")
-        self.fp = h5py.File(os.path.join(out, f"spec_{prior}.h5"), "w")
-        self.files = (self.fq, self.fs, self.fc, self.fp)
+        self.fc = [h5py.File(os.path.join(out, f"chains_{prior}_part{k:03d}.h5"), "w")
+                   for k in range(len(self.bounds))]
+        self.fp = [h5py.File(os.path.join(out, f"spec_{prior}_part{k:03d}.h5"), "w")
+                   for k in range(len(self.bounds))]
+        self.files = [self.fq, self.fs] + self.fc + self.fp
         kw = dict(compression="gzip", shuffle=True)
         self._create_common(ids, ref, indir)
         self._create_quant(ref, kw)
@@ -447,14 +514,36 @@ class CollectedFiles:
         self._create_chains(ref, kw)
         self._create_spec(ref, kw)
 
+    def _rows_of(self, h):
+        """(lo, hi): the run's rows that file h holds."""
+        for parts in (self.fc, self.fp):
+            if h in parts:
+                return self.bounds[parts.index(h)]
+        return 0, self.n
+
     def _create_common(self, ids, ref, indir):
         for h in self.files:
-            h.create_dataset("objid", data=ids.astype(np.int64))
-            h.create_dataset("ok", shape=(self.n,), dtype=np.int8)
+            lo, hi = self._rows_of(h)
+            h.create_dataset("objid", data=ids[lo:hi].astype(np.int64))
+            h.create_dataset("ok", shape=(hi - lo,), dtype=np.int8)
             h.attrs["percents"] = ref.row["percents"]
             h.attrs["source_dir"] = os.path.abspath(indir)
             h.attrs["created"] = str(date.today())
             h.attrs["fixed_parameters"] = json.dumps(ref.fixed)   # from the fits' stored prior (null: none stored)
+            if h is not self.fq and h is not self.fs:
+                h.attrs.update(part=self._part_of(h), n_parts=len(self.bounds), first_row=lo)
+        self.fq.create_dataset("part", data=self.part)
+        self.fq["part"].attrs["meaning"] = "the part (chains_/spec_<prior>_part<NNN>.h5) holding the galaxy"
+
+    def _part_of(self, h):
+        return (self.fc.index(h) if h in self.fc else self.fp.index(h))
+
+    def _parted(self, parts, name, shape, dtype, chunks=None, kw=None, fill=np.nan):
+        ds = [h.create_dataset(name, shape=(hi - lo,) + shape, dtype=dtype, fillvalue=fill,
+                               chunks=None if chunks is None else (min(max(hi - lo, 1), chunks[0]),) + chunks[1:],
+                               **(kw or {}))
+              for h, (lo, hi) in zip(parts, self.bounds)]
+        return Parted(self.bounds, ds)
 
     def _create_quant(self, ref, kw):
         n, npc, fq = self.n, ref.npc, self.fq
@@ -481,28 +570,37 @@ class CollectedFiles:
                          for k in ("mformed_cum", "mformed_cum_frac")}
 
     def _create_chains(self, ref, kw):
-        n, K, ncol = self.n, self.K, self.ncol
-        self.fc.create_dataset("theta_labels", data=np.array(ref.chain_cols, dtype="S"))
-        self.ds_ch = self.fc.create_dataset("chains", shape=(n, K, ncol), dtype=np.float32,
-                                            fillvalue=np.nan, chunks=(min(n, 16), K, ncol), **kw)
+        K, ncol = self.K, self.ncol
+        for h in self.fc:
+            h.create_dataset("theta_labels", data=np.array(ref.chain_cols, dtype="S"))
+        self.ds_ch = self._parted(self.fc, "chains", (K, ncol), np.float32, (16, K, ncol), kw)
 
     def _create_spec(self, ref, kw):
-        n, nb, npc, fp = self.n, ref.nb, ref.npc, self.fp
-        fp.create_dataset("bands", data=np.array(ref.row["bands"], dtype="S"))
-        sp = {"chi2": fp.create_dataset("chi2", shape=(n,), dtype=np.float32, fillvalue=np.nan),
-              "nbands": fp.create_dataset("nbands", shape=(n,), dtype=np.int32),
-              "zred": fp.create_dataset("zred", shape=(n,), dtype=np.float32, fillvalue=np.nan)}
+        nb, npc, fp = ref.nb, ref.npc, self.fp
+        for h in fp:
+            h.create_dataset("bands", data=np.array(ref.row["bands"], dtype="S"))
+        sp = {"chi2": self._parted(fp, "chi2", (), np.float32),
+              "nbands": self._parted(fp, "nbands", (), np.int32, fill=0),
+              "zred": self._parted(fp, "zred", (), np.float32)}
         for k in ("obsmag", "obsmag_unc", "modmag_map"):
-            sp[k] = fp.create_dataset(k, shape=(n, nb), dtype=np.float32, fillvalue=np.nan,
-                                      chunks=(min(n, 4096), nb), **kw)
-        if ref.spec is not None:          # best-fit spectrum, as the dynesty spec file's modspec_map
-            fp.create_dataset("wavspec", data=ref.spec["wave_rest"])
-            fp["wavspec"].attrs["units"] = "rest-frame A; modspec_map is observed f_nu (maggies) per rest pixel"
-            npix = ref.spec["wave_rest"].size
-            sp["modspec_map"] = fp.create_dataset("modspec_map", shape=(n, npix), dtype=np.float32,
-                                                  fillvalue=np.nan, chunks=(min(n, 64), npix), **kw)
-        sp["modmag_perc"] = fp.create_dataset("modmag_perc", shape=(n, nb, npc), dtype=np.float32,
-                                              fillvalue=np.nan, chunks=(min(n, 1024), nb, npc), **kw)
+            sp[k] = self._parted(fp, k, (nb,), np.float32, (4096, nb), kw)
+        if ref.spec is not None:          # spectra: the grid once per part, the galaxies' spectra
+            npix, nsp = ref.wave.size, len(SPEC_PERCENTS)
+            obs = bool(ref.spec.get("wave_sha1"))  # format 4: observed-frame bins; 3: rest-frame pixels
+            where = "per observed-frame bin (wavspec)" if obs else "per rest-frame pixel (wavspec)"
+            for h in fp:
+                h.create_dataset("wavspec", data=ref.wave.astype(np.float32), **kw)
+                h["wavspec"].attrs["units"] = "observed-frame A" if obs else "rest-frame A"
+            sp["modspec_map"] = self._parted(fp, "modspec_map", (npix,), np.float32, (64, npix), kw)
+            sp["modspec_perc"] = self._parted(fp, "modspec_perc", (npix, nsp), np.float32, (8, npix, nsp), kw)
+            for h in fp:
+                h["modspec_map"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}: the "
+                                                   "best fit, at its own z (spec_ zred)")
+                h["modspec_perc"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}, each "
+                                                    "draw at its own z; the percentiles in attrs percents; "
+                                                    "rounded to <= 0.1%")
+                h["modspec_perc"].attrs["percents"] = SPEC_PERCENTS
+        sp["modmag_perc"] = self._parted(fp, "modmag_perc", (nb, npc), np.float32, (1024, nb, npc), kw)
         self.sp = sp
 
     def write_block(self, rows):
@@ -540,6 +638,7 @@ class CollectedFiles:
                 spb[k][j] = r[k]
             if "modspec_map" in spb and r["has_spectra"]:
                 spb["modspec_map"][j] = r["spec_best"]
+                spb["modspec_perc"][j] = r["spec_perc"]
         for k, ds in dq.items():
             ds[sl] = blk[k]
         for k, ds in sc.items():
@@ -555,7 +654,8 @@ class CollectedFiles:
         self.ds_status[:] = tally.status
         self.ds_timed[:] = tally.timed
         for h in self.files:
-            h["ok"][:] = tally.ok
+            lo, hi = self._rows_of(h)
+            h["ok"][:] = tally.ok[lo:hi]
             h.attrs["provenance"] = json.dumps(prov_counts)
 
     def close(self):
@@ -572,6 +672,12 @@ def check_layout(r, ref, fixed):
                  prov=r["prov"], error="bands, draw count, free parameters or fixed values "
                  f"differ from the common layout ({len(r['bands'])} bands, {r['chains'].shape}, "
                  f"fixed {r['fixed']} vs {ref.nb}, {(ref.K, ref.ncol)}, fixed {fixed})")
+    elif r["has_spectra"] and ref.wave is not None:
+        w = grid_of(r)
+        if w.shape != ref.wave.shape or not np.allclose(w, ref.wave, rtol=1e-6, atol=0):
+            r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"], prov=r["prov"],
+                     error=f"spectra on another wavelength grid ({w.size} pixels) than the run's "
+                     f"({ref.wave.size})")
     return r
 
 
@@ -674,7 +780,7 @@ def add_fit_columns(cat, col, files, ref, zred_spec):
     """The fitted columns: z_spec, z_ml, the free parameters' and rest-frame colours'
     percentiles, chi2, nbands, logZ, logZ_err and ess."""
     from astropy import units as u
-    fq, fp = files.fq, files.fp
+    fq, sp = files.fq, files.sp
     quant = {k: fq[k][:] for k in ref.quant}
     rest = {k: fq[k][:] for k in ref.has_rest}
     col("z_spec", zred_spec)                                   # as save_final_catalog: -99 = none
@@ -691,8 +797,8 @@ def add_fit_columns(cat, col, files, ref, zred_spec):
         for t, nm in enumerate(["UV", "VJ", "gi", "ug"]):
             for suf, ii in (("16", i16), ("50", i50), ("84", i84)):
                 col(f"{nm}_{suf}", rest["rest_UVJugi_colors"][:, t, ii], u.ABmag)
-    col("chi2", fp["chi2"][:].astype(float))
-    col("nbands", fp["nbands"][:].astype(float))
+    col("chi2", sp["chi2"][:].astype(float))
+    col("nbands", sp["nbands"][:].astype(float))
     col("logZ", fq["logZ"][:].astype(float))
     col("logZ_err", fq["logZ_err"][:].astype(float))
     col("ess", fq["ess"][:].astype(float))
@@ -765,6 +871,10 @@ def write_fits_catalogue(args, files, ids, ref, tally, prov_counts, n_status):
 
     add_fit_columns(cat, col, files, ref, zred_spec)
     add_status_columns(cat, rows, tally)
+    have = rows >= 0                                           # the part of every fit found
+    pt = np.full(len(cat), -1, np.int16)
+    pt[rows[have]] = files.part[have]
+    cat.add_column(pt, name="part")                            # -1: no fit found
     cat.meta = fits_header(tally, prov_counts, n_status)
     os.makedirs(os.path.join(args.out, "sps_catalog"), exist_ok=True)
     base = os.path.basename(args.catalog)
@@ -788,7 +898,7 @@ def main():
         write_list(os.path.join(args.out, "duplicate_ids.txt"), dups)
 
     ref = choose_reference(entries)
-    files = CollectedFiles(args.out, args.prior, args.indir, ids, ref)
+    files = CollectedFiles(args.out, args.prior, args.indir, ids, ref, args.part_size)
     tally = read_and_write(files, entries, ref, args.workers, t0)
     prov_counts = provenance_counts(tally.provs)
     files.write_status(tally, prov_counts)

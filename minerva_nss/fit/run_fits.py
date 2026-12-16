@@ -5,8 +5,9 @@ one after another in one process. A fit (fit_one) builds the model (build_model.
 it with nested slice sampling (sampler.py: the prior start, the update of --strategy, the
 dropped discards' resampling) on the pure-JAX likelihood (likelihood.JaxLogLike, or
 mass_integrated_likelihood.MassMarginal with the mass integrated out), and writes a summary JSON
-<out>/<id>_<tag>.json plus, as asked, all weighted samples (.npz), the stored posterior
-(_draws.npz) and the postprocessed products (_post.h5). The summary reports wall time, and
+<out>/<id>_<tag>.json plus, as asked, all weighted samples (.npz) and the postprocessed products
+(_post.h5, which holds the stored posterior; without a _post.h5 the stored posterior goes to
+_draws.npz). The summary reports wall time, and
 compile time separately.
 
 Compile once per process (fit_engine.py): the photometry is an argument of every compiled
@@ -43,7 +44,7 @@ from efsps_photfit.catalog import CatalogRefusal, _norm_id
 from minerva_nss.fit.read_photometry import REPEATED_ID, read_photometry
 from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior
 from minerva_nss.provenance import provenance, write_json_atomic
-from minerva_nss.utils import WEIGHT_KEEP, kish_ess, weighted_quantiles, write_atomic
+from minerva_nss.utils import WEIGHT_KEEP, kish_ess, store_log_columns, weighted_quantiles, write_atomic
 from minerva_nss.products import posterior_store
 from minerva_nss.fit import fit_engine
 from minerva_nss.fit.async_update import STRATEGIES
@@ -194,6 +195,9 @@ def _check_options(args):
         raise SystemExit(f"REFUSED: --resample-dropped {args.resample_dropped}: must be >= 0")
     if args.mass_coord == "marginal" and args.mass_prior != "tabulated":
         raise SystemExit("REFUSED: --mass-coord marginal needs --mass-prior tabulated")
+    if args.save_draws <= 0 and not args.no_postprocess:
+        raise SystemExit("REFUSED: --save-draws 0: the _post.h5 holds the stored posterior "
+                         "(add --no-postprocess for no stored posterior)")
     return cfg
 
 
@@ -297,33 +301,44 @@ def _save_full_npz(stem, model, res, theta):
 
 
 def _write_samples(args, cfg, model, phot, res, theta, summary, stem):
-    """The samples' files, as asked: <stem>.npz (unless --no-full-npz) and the stored posterior
-    <stem>_draws.npz (--save-draws). None of them for a fit with no usable weights (theta None).
-    -> the stored posterior's description for the summary, or None."""
+    """<stem>.npz (unless --no-full-npz), and the stored posterior built (--save-draws; it is
+    written by _postprocess_fit into the _post.h5, else by _write_store). Nothing for a fit with
+    no usable weights (theta None). -> the stored posterior (posterior_store.build_store) or None."""
     if not args.no_full_npz and theta is not None:
         _save_full_npz(stem, model, res, theta)
     if args.save_draws <= 0 or theta is None:
         return None
     # the stored posterior (posterior_store.py), from the same samples and weights, with its
     # own random stream: nothing the fit writes otherwise depends on it
-    t_draws = time.time()
-    log_cols = [n for n in model.free if n in cfg.params and cfg.params[n].status == "free"
-                and cfg.params[n].prior in read_prior_file.LOG_KINDS]
-    store = posterior_store.build_store(theta, res["w"], res["logl"], model.free,
-                                        args.save_draws, args.draws_beta, args.seed,
-                                        log_columns=log_cols)
-    nbytes = posterior_store.write_store(stem + "_draws.npz", store, logZ=summary["logZ"],
-                                         logZ_err=summary["logZ_err"])
-    draws_info = posterior_store.describe(store, nbytes)
-    print(f"[{phot.id}] stored posterior written in {time.time() - t_draws:.2f} s: "
-          f"{draws_info['n']} of {draws_info['n_source']} samples, beta {args.draws_beta:g}, "
-          f"own ESS {draws_info['ess_own']:.0f}, {nbytes / 1e3:.0f} kB", flush=True)
-    return draws_info
+    return posterior_store.build_store(theta, res["w"], res["logl"], model.free,
+                                       args.save_draws, args.draws_beta, args.seed,
+                                       log_columns=store_log_columns(cfg, model.free))
 
 
-def _postprocess_fit(args, model, phot, res, theta, summary, stem):
-    """<stem>_post.h5 (postprocess.py) unless --no-postprocess, only for status ok (a timed-out,
-    capped or non-finite posterior is incomplete); the outcome goes to summary["postprocess"].
+def _write_store(args, phot, store, summary, stem):
+    """The stored posterior's description for the summary (None without one), after writing it
+    to <stem>_draws.npz if it did not go into the _post.h5."""
+    if store is None:
+        return None
+    pp = summary.get("postprocess") or {}
+    if "store_bytes" in pp:
+        info = posterior_store.describe(store, pp["store_bytes"])
+        info["file"] = "_post.h5"
+    else:
+        nbytes = posterior_store.write_store(stem + "_draws.npz", store, logZ=summary["logZ"],
+                                             logZ_err=summary["logZ_err"])
+        info = posterior_store.describe(store, nbytes)
+        info["file"] = "_draws.npz"
+    print(f"[{phot.id}] stored posterior in {info['file']}: {info['n']} of {info['n_source']} "
+          f"samples, beta {args.draws_beta:g}, own ESS {info['ess_own']:.0f}, "
+          f"{info['bytes'] / 1e3:.0f} kB", flush=True)
+    return info
+
+
+def _postprocess_fit(args, model, phot, res, theta, summary, stem, store):
+    """<stem>_post.h5 (postprocess.py, with the stored posterior `store` in it) unless
+    --no-postprocess, only for status ok (a timed-out, capped or non-finite posterior is
+    incomplete); the outcome goes to summary["postprocess"].
     A failure is recorded there, not raised, and keeps the full .npz so postprocess.py can be
     rerun on it."""
     status = summary["status"]
@@ -336,7 +351,7 @@ def _postprocess_fit(args, model, phot, res, theta, summary, stem):
     from minerva_nss.products.postprocess import postprocess
     try:
         summary["postprocess"] = postprocess(model, phot, theta, res["w"], summary,
-                                             stem + "_post.h5", seed=args.seed)
+                                             stem + "_post.h5", args.seed, store)
         pp = summary["postprocess"]
         print(f"[{phot.id}] postprocessed in {pp['postprocess_s']:.1f} s (compute "
               f"{pp['compute_s']:.2f} s, write {pp['write_s']:.2f} s, fsync {pp['fsync_s']:.2f} s, "
@@ -409,7 +424,7 @@ def _report_done(gid, s):
 def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     """One galaxy's fit, exactly as the one-galaxy command line runs it (args: the parsed
     options with --catalog/--id/--out/--tag/--seed/--priors set). Writes <out>/<id>_<tag>.json
-    (and .npz, _draws.npz, _post.h5 as asked) and returns the summary written (None if
+    (and .npz, _post.h5 or _draws.npz as asked) and returns the summary written (None if
     nothing was written). Raises (SystemExit for refusals) on anything that is not this
     galaxy's deterministic input failure. t_fit0: the time process_elapsed_s counts from
     (elapsed_from says which); peak: a started PeakMemory for this fit's peak memory."""
@@ -424,9 +439,10 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     summary, theta = _fit_summary(args, cfg, model, phot, res)
     os.makedirs(args.out, exist_ok=True)
     stem = os.path.join(args.out, f"{phot.id}_{args.tag}")
-    draws_info = _write_samples(args, cfg, model, phot, res, theta, summary, stem)
+    store = _write_samples(args, cfg, model, phot, res, theta, summary, stem)
     # postprocessing before the json: job scripts take the json as "this fit is finished"
-    _postprocess_fit(args, model, phot, res, theta, summary, stem)
+    _postprocess_fit(args, model, phot, res, theta, summary, stem, store)
+    draws_info = _write_store(args, phot, store, summary, stem)
     if draws_info is not None:            # after postprocessing, so _post.h5's copy of the
         summary["draws"] = draws_info     # summary has no "draws" entry
     _record_costs(summary, args, c_fit0, t_fit0, elapsed_from, peak)
@@ -742,11 +758,12 @@ def build_parser():
     p.add_argument("--no-full-npz", action="store_true",
                    help="don't write <id>_<tag>.npz (all weighted samples, ~14 MB); use with "
                         "--save-draws for large test runs where only the draws are copied back")
-    p.add_argument("--save-draws", type=int, default=0,
-                   help="also write <id>_<tag>_draws.npz, the stored posterior (posterior_store.py): "
-                        "this many of the fit's weighted samples, kept without repeats with "
-                        "chance proportional to weight^--draws-beta, each with its weight; read "
-                        "it with posterior_store.load_draws (0 = off)")
+    p.add_argument("--save-draws", type=int, default=posterior_store.DEFAULT_N,
+                   help="the stored posterior (posterior_store.py): this many of the fit's "
+                        "weighted samples, kept without repeats with chance proportional to "
+                        "weight^--draws-beta, each with its weight; in the _post.h5, or in "
+                        "<id>_<tag>_draws.npz without one; read it with posterior_store.load_draws "
+                        "(0 = none, only with --no-postprocess). Default 2000")
     # 0.7 with --save-draws 2000 in the job scripts: re-weighting between two mass priors on 29
     # galaxies, thinning then moves a redshift solution's share by a median 1 percentage point,
     # at ~118 kB a fit
@@ -756,7 +773,8 @@ def build_parser():
                         "tails more often, for re-weighting to other priors). Default 0.7")
     p.add_argument("--no-postprocess", action="store_true",
                    help="don't write <id>_<tag>_post.h5 (postprocess.py: percentiles, SFH, "
-                        "stellar mass, SFRs, model photometry, 1000 draws with their likelihood)")
+                        "stellar mass, SFRs, model photometry, the stored posterior and its 1000 "
+                        "draws); the stored posterior then goes to <id>_<tag>_draws.npz")
     p.add_argument("--include-miri", action="store_true",
                    help="fit MIRI bands too. Off by default: MIRI is fitted only when "
                         "explicitly asked for")

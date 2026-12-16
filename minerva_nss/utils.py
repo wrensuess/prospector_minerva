@@ -4,11 +4,15 @@ efsps), so pipeline_status.py and shards.py can use them on a login node.
   PACKAGE_DIR, ROOT_DIR, DATA_DIR, PRIOR_FILES_DIR   where this package and its files are
   EFSPS_PARENT, add_efsps_to_path   where efsps-photfit is, and making it importable
   weighted_percentiles, weighted_quantiles, kish_ess, WEIGHT_KEEP   posterior summaries
+  store_log_columns                 the parameters the stored posterior quantises in log10
+  wavelength_sha1, spectrum_wavelength   the spectra's wavelength grid: its key, and the grid from DATA_DIR
+  SPEC_PERCENTS                     the spectra's percentiles over the draws
   write_atomic, retry               crash-safe writes and reads that tolerate a flaky filesystem
   git, git_commit                   commit look-up of a checkout
   fit_stem, parse_stem              the <id>_<prior>_seed<S> name of one fit's files
   unfinished_stems                  the fits of a running pass that have not ended
 """
+import glob
 import os
 import re
 import subprocess
@@ -83,6 +87,39 @@ def kish_ess(w):
     w = np.asarray(w, float)
     s = w.sum()
     return float(s * s / np.sum(w * w)) if s > 0 else 0.0
+
+
+#: the percentiles of the spectra over the draws (generate_spectra.py, make_catalog.py): 1 and 2 sigma
+SPEC_PERCENTS = np.array([15.9, 50, 84.1])
+
+
+def wavelength_sha1(wave):
+    """sha1 of a spectrum wavelength grid (float64 bytes): the key of the grid's data files
+    (restframe_filters_<grid>.npz, spectrum_wavelength_<grid>.npz) and of the per-galaxy
+    files' attrs wavelength_sha1."""
+    import hashlib
+    return hashlib.sha1(np.ascontiguousarray(np.asarray(wave, float)).tobytes()).hexdigest()
+
+
+def spectrum_wavelength(sha1):
+    """The stored spectra's observed-frame wavelength grid (A, float64; bin centres) whose
+    wavelength_sha1 is sha1, from DATA_DIR/spectrum_wavelength_*.npz
+    (make_inputs/make_spectrum_wavelength.py)."""
+    for c in sorted(glob.glob(os.path.join(DATA_DIR, "spectrum_wavelength_*.npz"))):
+        d = np.load(c)
+        if str(d["wave_sha1"]) == sha1:
+            return np.asarray(d["wavelength"], float)
+    raise FileNotFoundError(f"no spectrum_wavelength_*.npz in {DATA_DIR} for grid sha1 {sha1}; "
+                            "make one with make_inputs/make_spectrum_wavelength.py")
+
+
+def store_log_columns(cfg, free):
+    """The free parameters whose prior is log-scaled (cfg: a read_prior_file.PriorConfig): the
+    stored posterior quantises them in log10 (run_fits.py, postprocess.py). Imports the prior
+    module when called."""
+    from minerva_nss.priors.read_prior_file import LOG_KINDS
+    return [n for n in free if n in cfg.params and cfg.params[n].status == "free"
+            and cfg.params[n].prior in LOG_KINDS]
 
 
 # ------------------------------------------------------------------ files

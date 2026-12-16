@@ -176,7 +176,7 @@ def _h5_checks(f, js):
     import h5py
     if int(f.attrs.get("format_version", -1)) != FORMAT_VERSION:
         raise _OldFormat(f"format_version {f.attrs.get('format_version')} != {FORMAT_VERSION}")
-    for g in ("draws", "percentiles", "bestfit", "obs", "fit"):
+    for g in ("posterior", "draws", "percentiles", "bestfit", "obs", "fit"):
         if g not in f:
             raise ValueError(f"no {g} group")
     dsets = {}
@@ -188,23 +188,31 @@ def _h5_checks(f, js):
     f.visititems(visit)
     # datasets whose last value is never 0 in a valid file: a zero-filled region (a file cut
     # short and padded, or blocks that never reached the disk) reads as 0 without any HDF5
-    # error. They lie throughout the file (draws/loglike, draws/index and obs/err are written last).
-    for k, ok in (("draws/loglike", lambda v: v == v and v != 0), ("draws/total_mass", lambda v: v > 0),
-                  ("draws/index", lambda v: v > 0), ("obs/err", lambda v: v != v or v > 0),
+    # error. They lie throughout the file (posterior/ early, draws/rows, obs/err late).
+    for k, ok in (("posterior/logl", lambda v: v == v and v != 0),
+                  ("posterior/loglike", lambda v: v == v and v != 0),
+                  ("draws/rows", lambda v: v > 0),
+                  ("obs/err", lambda v: v != v or v > 0),
                   ("bestfit/model_flux", lambda v: v != 0), ("model_flux_percentiles", lambda v: v != 0),
-                  ("spectra/wavelength_rest", lambda v: v > 0), ("spectra/bestfit", lambda v: v != 0),
+                  ("spectra/bestfit", lambda v: v != 0),
                   ("draws/rest_mags", lambda v: v != 0)):
         if k in dsets and dsets[k] and not ok(float(f[k][tuple(s - 1 for s in dsets[k])])):
             raise ValueError(f"{k} ends in an impossible value (zero-filled or cut short)")
     names = json.loads(f["bestfit"].attrs["names"])
     if f["bestfit/theta"].shape != (len(names),):
         raise ValueError("bestfit/theta does not match its names")
-    nd = {s[0] for n, s in dsets.items() if n.startswith("draws/") and s and n != "draws/rest_mags"}
-    if nd != {N_DRAWS}:
-        raise ValueError(f"draws lengths {sorted(nd)} != {N_DRAWS}")
-    missing = [n for n in names if f"draws/{n}" not in dsets]
-    if missing:
-        raise ValueError(f"draws lack {missing[:3]}")
+    if dsets.get("draws/rows") != (N_DRAWS,):
+        raise ValueError(f"draws/rows shape {dsets.get('draws/rows')} != ({N_DRAWS},)")
+    ns = dsets.get("posterior/q", (0, 0))
+    if ns[1:] != (len(names),) or json.loads(f["posterior"].attrs["names"]) != names:
+        raise ValueError("the stored posterior's columns do not match bestfit's names")
+    for k in ("posterior/logl", "posterior/logw", "posterior/loglike"):
+        if dsets.get(k) != ns[:1]:
+            raise ValueError(f"{k} shape {dsets.get(k)} does not match {ns[0]} stored rows")
+    if dsets.get("posterior/derived_q", (None,))[0] != ns[0]:
+        raise ValueError("posterior/derived_q missing or not one row per stored row")
+    if int(f["draws/rows"][()].max()) >= ns[0]:
+        raise ValueError("draws/rows points past the stored posterior")
     nb = dsets["obs/bands"][0]
     for k in ("obs/valid", "obs/flux", "obs/err", "bestfit/model_flux", "model_flux_percentiles"):
         if dsets.get(k, (None,))[0] != nb:
@@ -224,8 +232,9 @@ def _h5_checks(f, js):
         raise ValueError("logZ differs from the fit's json (json and _post.h5 from different fits)")
     if not str(f.attrs.get("spectra", "")).startswith(SPECTRA_DONE):
         return "post"
-    nw = dsets.get("spectra/wavelength_rest", (None,))[0]
-    if nw is None or dsets.get("spectra/bestfit") != (nw,) or dsets.get("spectra/percentiles") != (nw, npc) \
+    nw = dsets.get("spectra/bestfit", (None,))[0]
+    nps = len(f["spectra/percentiles"].attrs.get("percents", ())) if "spectra/percentiles" in f else -1
+    if nw is None or "wavelength_sha1" not in f["spectra"].attrs or dsets.get("spectra/percentiles") != (nw, nps) \
             or dsets.get("draws/rest_mags", (None,))[0] != N_DRAWS:
         raise ValueError("spectra marked done but their datasets are missing or the wrong shape")
     return "spectra"

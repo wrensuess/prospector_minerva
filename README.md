@@ -262,25 +262,46 @@ three steps apply whatever happens in between:
 fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
 (task-list lines first to last), with an index next to it, `<first>-<last>.idx.json`, that
 lists every fit in it. The tar is an ordinary uncompressed tar; inside it each fit has the
-usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5`, `_draws.npz`.
+usual files under `<PRIOR>/`: `<ID>_<PRIOR>_seed<S>.json`, `.log`, `_post.h5` (a fit that was not
+postprocessed has `_draws.npz` instead).
 `pipeline_status.py` and `make_catalog.py` read the fits inside the shards directly, so
 nothing needs unpacking. Runs made before shards (one file per fit in `RESULTS_ROOT/<RUN>/<PRIOR>/`)
 are still read the same way.
 
-**Reading a fit's posterior.** `_draws.npz` holds 2,000 weighted points, not equal-weight
-draws, so never take `np.percentile` of its columns. Use the reader:
+**The release files.** `make_catalog.py` gathers the fits into what team members download: the
+SPS catalogue (FITS), `quant_<prior>.h5` (percentiles of everything) and `sfh_<prior>.h5`, and,
+in parts of 30,000 galaxies, `chains_<prior>_part<NNN>.h5` (1,000 draws per galaxy as plain
+numbers; p(z) is the histogram of z) and `spec_<prior>_part<NNN>.h5` (observed and model
+photometry, best-fit spectrum and its 16/50/84th percentiles, wavelength grid). The catalogue's `part`
+column says which part holds a galaxy. [`examples/plot_galaxy.py`](examples/plot_galaxy.py)
+(and the same cells as `examples/plot_galaxy.ipynb`) plots a galaxy's spectrum, photometry, SFH
+and p(z) from them with numpy, h5py, astropy, matplotlib and sedpy; no per-fit file and none
+of this code is needed.
+
+**One fit's file.** `_post.h5` holds everything a fit made, for the pipeline: percentiles of
+every parameter and derived quantity (from the full posterior), the SFH, the best fit, the
+photometry fitted, the spectra (best fit and 16/50/84th percentiles over the draws, each draw at
+its own redshift; float32 to 0.1%, in observed-frame bins at R ≈ 1000 up to 30 µm that keep the
+flux; the grid is not stored per fit: `minerva_nss/data/spectrum_wavelength_obs_R1000.npz`, named
+by the sha1 in the spectra group's attributes), and the stored posterior.
+
+**Reading a fit's posterior.** The group `posterior/` of `_post.h5` holds 2,000 weighted points,
+not equal-weight draws, so never take `np.percentile` of them. Use the reader:
 
 ```python
 from minerva_nss.products import posterior_store
-d = posterior_store.load_draws("<ID>_<PRIOR>_seed0_draws.npz")
+d = posterior_store.load_draws("<ID>_<PRIOR>_seed0_post.h5")
 d.percentiles("zred")            # 16, 50, 84
 d.prob("zred", 9)                # P(z > 9)
 d.pz(edges)                      # p(z) on your grid
 d.solutions()                    # redshift solutions and their shares
+d.percentiles("stellar_mass")    # also mwa, sfr_10myr/30myr/100myr, ssfr_*, loglike
 d.equal_weight_draws(1000)       # ordinary samples, if you want them
+draws = posterior_store.read_draws("<ID>_<PRIOR>_seed0_post.h5")   # the file's 1,000 draws
 ```
 
-The same calls read the 4,000-draw files of older fits.
+The same calls read a `_draws.npz` and the files of older fits (format 3: the posterior is in
+their `_draws.npz`, or 4,000 equal-weight draws in older ones).
 
 **A new prior without refitting.** `python -m minerva_nss.products.reweight RESULTS --prior minerva_nss/prior_files/NEW.toml` applies
 a new redshift or mass prior to finished fits. It writes the re-weighted numbers and a task

@@ -20,6 +20,13 @@ answers (no fits, no survey data; ~20 s). Runs from any working directory.
     weighted toys they find the input solution weights;
  7. percentiles equal efsps_photfit.fit.weighted_quantiles (the fit summary's) on the full set
     when n >= N; pz, mean, std, prob, ess; equal_weight_draws reproduces the weighted posterior.
+ 8. in a _post.h5 (format 4): the store written into the posterior/ group reads back (path,
+    bytes, open file, open h5py file) exactly as the npz does; the derived columns to half a
+    16-bit step, sSFR = SFR / M*; equal_weight_rows are the rows equal_weight_draws takes, and
+    equal_weight_draws gives what it gave before the rows were split out; read_draws gives the
+    draws' values, log10 columns, total_mass and a fixed redshift, and reads a format-3 file's
+    own draws; load_draws refuses a format-3 _post.h5 (its store is in the _draws.npz), and
+    read_draws a file with draws/rows but no posterior/ group.
 """
 import io
 import os
@@ -258,6 +265,90 @@ check("7e weighted file, n None: as many draws as rows, resampled (not the rows 
 check("7f describe(): the fit JSON's draws section",
       PS.describe(st, nb) == {"format": PS.FORMAT, "n": 2000, "beta": 0.5, "n_source": N,
                               "ess_own": PS.kish_ess(np.exp(st["logw"].astype(float))), "bytes": nb})
+
+# 8. the store inside a _post.h5
+import h5py                                                          # noqa: E402
+st8 = PS.build_store(th, w, ll, names, 2000, 0.7, seed=3, log_columns=["fagn"])
+npz8 = PS.load_draws(dict(st8))
+rng8 = np.random.default_rng(8)
+der8 = {"stellar_mass": rng8.uniform(8, 11, 2000), "mwa": 10 ** rng8.uniform(-2, 1, 2000),
+        **{k: 10 ** rng8.uniform(-3, 2, 2000) for k in PS.SFR_KEYS}}
+ll8 = rng8.normal(-20, 3, 2000)
+with tempfile.TemporaryDirectory() as td8:
+    p8 = os.path.join(td8, "x_post.h5")
+    with h5py.File(p8, "w") as f8:
+        PS.write_store_h5(f8.create_group(PS.H5_GROUP), st8, logZ=-3.5, logZ_err=0.1,
+                          derived=der8, loglike=ll8)
+        f8.create_group("draws").create_dataset("rows", data=npz8.equal_weight_rows(1000, [3, 1]).astype(np.uint16))
+        f8.create_dataset("percentiles/zred", data=np.full(7, 2.0, np.float32))
+    reads = [PS.load_draws(p8), PS.load_draws(open(p8, "rb").read()), PS.load_draws(open(p8, "rb"))]
+    with h5py.File(p8, "r") as f8:
+        reads.append(PS.load_draws(f8))
+        dr8 = PS.read_draws(f8)
+        arrays8 = PS.store_arrays_h5(f8[PS.H5_GROUP])
+    same8 = all(np.array_equal(r.values, npz8.values) and np.array_equal(r.weights, npz8.weights)
+                and np.array_equal(r.logl, npz8.logl) and r.logZ == -3.5 and r.names == names
+                and r.beta == 0.7 and r.seed == 3 for r in reads)
+    check("8a store in posterior/: reads back exactly as the npz (path, bytes, file, h5py)", same8)
+    check("8a' store_arrays_h5 gives the npz's arrays",
+          all(np.array_equal(np.asarray(arrays8[k]), np.asarray(st8[k])) for k in st8 if k != "format"))
+    r8 = reads[0]
+    errs = []
+    for k, (lg, _) in PS.DERIVED.items():
+        x, y = (np.log10(der8[k]), np.log10(r8.column(k))) if lg else (der8[k], r8.column(k))
+        errs.append(np.max(np.abs(x - y)) / ((x.max() - x.min()) / PS.QMAX / 2))
+    check("8b derived columns within half a 16-bit step; loglike float32; sSFR = SFR / M*",
+          max(errs) <= 1.01 and np.allclose(r8.column("loglike"), ll8, rtol=1e-6)
+          and np.allclose(r8.column("ssfr_30myr"), r8.column("sfr_30myr") / 10 ** r8.column("stellar_mass")),
+          f"(worst {max(errs):.2f} half steps)")
+    rows = npz8.equal_weight_rows(1000, seed=5)
+    drawn = npz8.equal_weight_draws(1000, seed=5)
+    rng_old = np.random.default_rng(5)                 # equal_weight_draws as written before the split
+    cum = np.cumsum(npz8.weights); cum /= cum[-1]
+    k_old = np.minimum(np.searchsorted(cum, (rng_old.uniform() + np.arange(1000)) / 1000, side="right"),
+                       len(npz8) - 1)
+    check("8c equal_weight_rows = the rows equal_weight_draws takes; equal_weight_draws unchanged",
+          np.array_equal(np.sort(rows), rows) and np.array_equal(npz8.values[np.sort(k_old)], npz8.values[rows])
+          and np.array_equal(drawn, npz8.values[rng_old.permutation(k_old)]))
+    rr = PS.load_draws(p8)
+    fr = np.asarray(arrays8["q"]).shape[0]
+    with h5py.File(p8, "r") as f8:
+        rws = f8["draws/rows"][()].astype(int)
+    ok8 = (np.array_equal(dr8["logmass"], rr.values[rws, 1]) and np.array_equal(dr8["total_mass"], dr8["logmass"])
+           and np.allclose(dr8["log_fagn"], np.log10(rr.values[rws, 2]))
+           and np.array_equal(dr8["zred"], rr.values[rws, 0]) and dr8["sfr"].shape == (1000, 3)
+           and np.allclose(dr8["ssfr"][:, 2], rr.column("ssfr_100myr")[rws]) and fr == 2000)
+    check("8d read_draws: the draws' rows with log10 columns, total_mass, derived quantities", ok8)
+    # a fixed-redshift fit stores no zred column: read_draws fills it from percentiles/zred
+    st_fix = PS.build_store(th[:, 1:], w, ll, names[1:], 500, 0.7, seed=1)
+    p_fix = os.path.join(td8, "fix_post.h5")
+    with h5py.File(p_fix, "w") as f8:
+        PS.write_store_h5(f8.create_group(PS.H5_GROUP), st_fix, derived={k: v[:500] for k, v in der8.items()},
+                          loglike=ll8[:500])
+        f8.create_dataset("draws/rows", data=np.arange(1000, dtype=np.uint16) % 500)
+        f8.create_dataset("percentiles/zred", data=np.full(7, 2.0, np.float32))
+    dfix = PS.read_draws(p_fix)
+    check("8e read_draws: a fixed redshift comes from percentiles/zred", np.all(dfix["zred"] == 2.0))
+    p3 = os.path.join(td8, "old_post.h5")
+    with h5py.File(p3, "w") as f8:
+        f8.create_dataset("draws/zred", data=np.arange(1000, dtype=np.float32))
+        f8.create_dataset("draws/sfr", data=np.ones((1000, 3), np.float32))
+    d3 = PS.read_draws(p3)
+    try:
+        PS.load_draws(p3)
+        refused = False
+    except ValueError as e:
+        refused = "_draws.npz" in str(e)
+    check("8f format 3: read_draws gives its own draws; load_draws refuses it, naming the _draws.npz",
+          sorted(d3) == ["sfr", "zred"] and np.array_equal(d3["zred"], np.arange(1000)) and refused)
+    with h5py.File(p_fix, "a") as f8:                  # a format-4 file whose store is gone
+        del f8[PS.H5_GROUP]
+    try:
+        PS.read_draws(p_fix)
+        refused_g = False
+    except ValueError as e:
+        refused_g = "no stored posterior" in str(e)
+    check("8g a _post.h5 with draws/rows but no stored posterior: read_draws refuses it", refused_g)
 
 print("RESULT: " + ("PASS" if not FAILS else "FAIL"))
 sys.exit(1 if FAILS else 0)

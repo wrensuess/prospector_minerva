@@ -139,7 +139,7 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
 
 ## Where results go (tasklist_layout.sbatch)
 
-- While an element runs, every per-fit file (json, log, `_post.h5`, `_draws.npz`, work lists,
+- While an element runs, every per-fit file (json, log, `_post.h5`, work lists,
   exit codes, the fit queue, the fit workers' own logs, temporary copies) and the spectra are on
   the node's own disk, `$SLURM_SCRATCH/nss_<arrayjob>_<i>_r<restart>`. Where `$SLURM_SCRATCH` is unset or unusable it
   uses `/dev/shm/$USER/...` (memory: it counts against the job's 40 GB; with the 37.8 GB worst
@@ -150,7 +150,8 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
   recorded in `.state/bad_nodes_<arrayjob>_<i>` and the element requeues itself with it excluded.
 - One file per element on the shared filesystem: `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`,
   an ordinary uncompressed tar of its finished fits (members `<PRIOR>/<ID>_<PRIOR>_seed<S>.json`,
-  `.log`, `_post.h5`, `_draws.npz`; `tar -xf` gives the per-file layout), and its index
+  `.log`, `_post.h5`, and `_draws.npz` for a fit that was not postprocessed; `tar -xf` gives the
+  per-file layout), and its index
   `<first>-<last>.idx.json` (which fits are in it, their state, where each member's bytes are and
   their crc32). One packer appends to it every `PACK_EVERY` (600) s, after each pass and at the
   end: one fsync per append, then the index is replaced atomically. The tar is append-only, so a
