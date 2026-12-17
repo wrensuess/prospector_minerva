@@ -12,6 +12,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 from minerva_nss.production_run import pipeline_status as PS   # noqa: E402
+from minerva_nss.products import posterior_store              # noqa: E402
 
 NAMES = ["zred", "logmass", "dust2"]
 NB = 5
@@ -43,10 +44,15 @@ def write_post(path, logz):
         with h5py.File(tmp, "w") as f:
             f.attrs.update({"format_version": PS.FORMAT_VERSION, "logZ": logz, "percents": pc,
                             "spectra": "not computed", "id": "0", "logZ_err": 0.1, "ess": 100.0})
+            nrow = 50                                      # the stored posterior's rows, as postprocess writes them
+            rng = np.random.default_rng(zlib.crc32(path.encode()))
+            store = posterior_store.build_store(rng.uniform(1, 2, (4 * nrow, len(NAMES))), np.ones(4 * nrow),
+                                                -1.0 - np.arange(4 * nrow), NAMES, nrow)
+            posterior_store.write_store_h5(f.create_group("posterior"), store, logz, 0.1,
+                                           {k: np.ones(nrow) for k in posterior_store.DERIVED},
+                                           np.arange(nrow, dtype=np.float32) + 1)
             d = f.create_group("draws")
-            for n in NAMES + ["total_mass", "loglike"]:
-                d.create_dataset(n, data=np.arange(PS.N_DRAWS, dtype=np.float32) + 1)
-            d.create_dataset("index", data=np.arange(PS.N_DRAWS, dtype=np.int64) + 7)
+            d.create_dataset("rows", data=np.sort(np.arange(PS.N_DRAWS) % nrow).astype(np.uint16))
             p = f.create_group("percentiles")
             for n in NAMES:
                 p.create_dataset(n, data=np.ones(len(pc)))
@@ -74,9 +80,10 @@ def add_spectra(path):
         with h5py.File(tmp, "r+") as f:
             npc = len(f.attrs["percents"])
             g = f.create_group("spectra")
-            g.create_dataset("wavelength_rest", data=np.arange(1.0, 21.0))
+            g.attrs["wavelength_sha1"] = "0" * 40
             g.create_dataset("bestfit", data=np.ones(20, np.float32))
-            g.create_dataset("percentiles", data=np.ones((20, npc), np.float32))
+            g.create_dataset("percentiles", data=np.ones((20, 3), np.float32))
+            g["percentiles"].attrs["percents"] = np.array([15.9, 50, 84.1])
             f["draws"].create_dataset("rest_mags", data=np.ones((PS.N_DRAWS, 10), np.float32))
             f["percentiles"].create_dataset("rest_UVJugi_colors", data=np.ones((4, npc)))
             f.attrs["spectra"] = PS.SPECTRA_DONE + " (rehearsal stub)"

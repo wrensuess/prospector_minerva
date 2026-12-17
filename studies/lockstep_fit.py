@@ -51,6 +51,7 @@ def main():
     fp.add_argument("--id")
     fp.add_argument("--out", default="results")
     fp.add_argument("--tag", default="jax")
+    fp.add_argument("--band-set", default=None)
     fp.add_argument("--strategy", default=None)
     f, _ = fp.parse_known_args(rest)
     if f.strategy is None:                       # run_fits.py defaults to async: pin blackjax
@@ -115,7 +116,8 @@ def main():
     if a.strategy == "async":
         out["async_computed"] = (out["passes"] * out["widths"]).sum(axis=1)
     out["strategy"] = a.strategy
-    path = os.path.join(f.out, f"{run_fits._norm_id(f.id)}_{f.tag}_counts.npz")
+    tag = run_fits.one_galaxy_tag(f.tag, run_fits._band_set(f))   # the fit's own file names
+    path = os.path.join(f.out, f"{run_fits._norm_id(f.id)}_{tag}_counts.npz")
     np.savez_compressed(path, **out)
     used, lock = out["used"].sum(), out["lockstep_cost"].sum()
     msg = (f"[lockstep_fit] {len(nl)} iterations: evaluations needed by the chains {used:,}; "

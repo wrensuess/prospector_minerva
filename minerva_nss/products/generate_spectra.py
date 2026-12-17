@@ -23,22 +23,35 @@ mag left between SpecModel and the network (phot_check_dmag) is the network's ow
 Spectra are computed at the network's reference mass (10^10 Msun formed) and scaled by
 10^(logmass - 10) x mu per draw, as the photometric model is.
 
-Products, per galaxy, from its 1,000 equal-weight draws and its best fit:
-  spectra/wavelength_rest (n_pix,)   rest-frame wavelength, A (the library grid)
-  spectra/percentiles (n_pix, 7) f4  observed-frame f_nu (maggies, magnified) per rest pixel,
-                                     i.e. at lambda_rest x (1 + z) of each draw; percentiles over
-                                     the draws (as postprocess_parrot's modspecs_perc)
-  spectra/bestfit (n_pix,) f4        the same for the best fit (modspec_map); attrs zred
-  spectra/phot_check_dmag (nb,)      per band, median over draws of m(SpecModel) - m(network)
+Products, per galaxy, from its 1,000 equal-weight draws (posterior_store.read_draws: rows of the
+stored posterior; a spectrum is computed once per distinct row) and its best fit. Every array is
+plain float32, readable with h5py alone; the spectra and magnitudes are rounded (fewer mantissa
+bits, ROUND_BITS) so that gzip compresses them:
+  spectra attrs wavelength_sha1      the observed-frame wavelength grid (A): bins at R 1000 from
+                                     0.1 to 30 um, R 100 to 1 cm, from
+                                     minerva_nss/data/spectrum_wavelength_<SPECTRUM_GRID>.npz
+                                     (make_inputs/make_spectrum_wavelength.py); not stored per
+                                     galaxy: utils.spectrum_wavelength(sha1) gives it, and
+                                     make_catalog.py writes it into each collected spectra file
+  spectra/percentiles (n_bin, 3) f4  observed f_nu (maggies, magnified) per observed-frame bin:
+                                     each draw's spectrum at its own z, averaged over each bin
+                                     (weighted by frequency, so a bin keeps the flux it holds);
+                                     the SPEC_PERCENTS (15.9, 50, 84.1; attrs percents) over the
+                                     draws; rounded to <= 0.1% (0.001 mag)
+  spectra/bestfit (n_bin,) f4        the same for the best fit, at its z (modspec_map); attrs zred
+  spectra/phot_check_dmag (nb,) f4   per band, median over draws of m(SpecModel) - m(network)
                                      for the fit's own bands; attrs median / sigma over all
-  draws/rest_mags (K, 10) f4         rest-frame AB mags (names in attrs)
+  draws/rest_mags (K, 10) f4         rest-frame AB mags of the draws (names in attrs), rounded to
+                                     <= 0.0005 mag (below mag 64)
   percentiles/rest_UVJugi (6, 7), rest_UVJugi_colors (4, 7) [U-V, V-J, g-i, u-g],
   rest_gz (2, 7), rest_gz_colors (7,), rest_NUVrJ (3, 7), rest_NUVrJ_colors (2, 7) [NUV-r,
   r-J], and *_map for the best fit: postprocess_parrot's names, shapes and filters (sedpy
   bessell_U/V, twomass_J, synthetic_u/g/i, sdss_g0/z0/r0, galex_NUV, integrated exactly as
   sedpy does; restframe_filters_<grid>.npz, make_inputs/make_restframe_filters.py). As there:
   f_lambda deredshifted to the rest frame (lambda / (1 + z), f x (1 + z)), so the magnitudes
-  include the distance and only colours are distance-free.
+  include the distance and only colours are distance-free. These keep the file's 7 percentiles
+  (attrs percents), from the unrounded magnitudes.
+Only files of postprocess.py's format 4 or later (with the stored posterior) are processed.
 
     python -m minerva_nss.products.generate_spectra --libdir LIB --dir RESULTS                # every *_post.h5 below RESULTS
     python -m minerva_nss.products.generate_spectra --libdir LIB --files a_post.h5 b_post.h5
@@ -66,7 +79,8 @@ import numpy as np
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
-from minerva_nss.utils import DATA_DIR, EFSPS_PARENT, add_efsps_to_path, git_commit, unfinished_stems, write_atomic   # noqa: E402
+from minerva_nss.utils import (DATA_DIR, EFSPS_PARENT, add_efsps_to_path, git_commit, spectrum_wavelength,   # noqa: E402
+                               SPEC_PERCENTS, unfinished_stems, wavelength_sha1, write_atomic)
 from minerva_nss.provenance import code_version                                                                       # noqa: E402
 add_efsps_to_path()
 EFSPS_SRC = os.environ.get("EFSPS_SRC", os.path.join(os.path.dirname(os.path.abspath(EFSPS_PARENT)), "E-FSPS"))
@@ -80,7 +94,28 @@ QPAH_TEMPLATE_MAX = 4.5799       # E-FSPS's q_PAH template grid ends at float32(
 AB_FNU = 3.631e-20               # sedpy ab_gnu, erg/s/cm^2/Hz
 C_AA = 2.998e18                  # sedpy lightspeed, A/s
 DONE = "computed"
+#: float32 mantissa bits kept (of 23): spectra 9 (relative error <= 2^-10, i.e. 0.001 mag),
+#: rest-frame magnitudes 16 (<= 0.0005 mag below mag 64); the rest of the bits are zero, which
+#: gzip removes
+ROUND_BITS = {"spectra": 9, "rest_mags": 16}
+SPECTRUM_GRID = "obs_R1000"      # the stored spectra's grid: DATA_DIR/spectrum_wavelength_<SPECTRUM_GRID>.npz
+MIN_FORMAT = 4                   # postprocess.py's first format with the stored posterior
+GZ = dict(compression="gzip", compression_opts=6, shuffle=True)
 # Timing: each galaxy's line reports its read, compute, copy, write, fsync and rename times.
+
+
+def round_float32(x, keep_bits):
+    """x as float32 with its mantissa rounded to keep_bits bits (round half up on the bit
+    pattern; 0, inf and NaN stay as they are): relative error <= 2^-(keep_bits + 1)."""
+    x = np.array(x, np.float32)
+    drop = 23 - int(keep_bits)
+    if drop <= 0:
+        return x
+    i = x.view(np.uint32)
+    finite = np.isfinite(x)
+    r = (i + np.uint32(1 << (drop - 1))) & np.uint32((0xFFFFFFFF << drop) & 0xFFFFFFFF)
+    i[finite] = r[finite]
+    return x
 
 
 def _p(x):
@@ -221,6 +256,8 @@ class Spectra:
             enable_fast_lines(self.model)
         self.fast_lines = bool(fast_lines)
         self._fns, self._emus = {}, {}
+        self.wave_sha1 = wavelength_sha1(self.wave)
+        self._spectrum_grid()
         rf = self._rest_filter_file()
         if list(rf["names"]) != REST_FILTERS or int(rf["n_wave"]) != self.wave.size:
             raise ValueError(f"rest-frame filter table does not match this library's grid")
@@ -232,13 +269,34 @@ class Spectra:
                        "fast_lines": self.fast_lines, "emulator_md5": self.emu.md5,
                        **code_record()}
 
+    def _spectrum_grid(self):
+        """The stored spectra's observed-frame bins (grid_edges, grid_wave, grid_sha1), and the
+        library pixels' edges (cells halfway between pixels) for rebinning onto them."""
+        path = os.path.join(DATA_DIR, f"spectrum_wavelength_{SPECTRUM_GRID}.npz")
+        d = np.load(path)
+        self.grid_edges, self.grid_sha1 = np.asarray(d["edges"], float), str(d["wave_sha1"])
+        self.grid_wave = spectrum_wavelength(self.grid_sha1)
+        w = self.wave
+        mid = np.sqrt(w[1:] * w[:-1])
+        self.cell_edges = np.concatenate([[w[0] ** 2 / mid[0]], mid, [w[-1] ** 2 / mid[-1]]])
+
+    def observed(self, spec, z):
+        """(n, n_pix) spectra on the library's rest-frame grid (f_nu as observed) at redshifts
+        z (n,) -> (n, n_bin): the mean f_nu over each observed-frame bin, weighted by frequency
+        (each library pixel holds its value over its cell; a bin outside a spectrum's coverage
+        is 0). The integral is taken over frequency from the low-frequency end, in float64."""
+        xb = 1.0 / self.grid_edges[::-1]                     # bin edges in frequency (1/A), rising
+        out = np.empty((spec.shape[0], self.grid_wave.size), np.float32)
+        for i in range(spec.shape[0]):
+            xc = 1.0 / (self.cell_edges[::-1] * (1.0 + float(z[i])))   # cell edges, rising
+            cum = np.concatenate([[0.0], np.cumsum(spec[i, ::-1].astype(float) * np.diff(xc))])
+            out[i] = (np.diff(np.interp(xb, xc, cum)) / np.diff(xb))[::-1]
+        return out
+
     def _rest_filter_file(self):
-        import hashlib
-        cands = sorted(glob.glob(os.path.join(DATA_DIR, "restframe_filters_*.npz")))
-        sha = hashlib.sha1(np.ascontiguousarray(self.wave).tobytes()).hexdigest()
-        for c in cands:
+        for c in sorted(glob.glob(os.path.join(DATA_DIR, "restframe_filters_*.npz"))):
             d = np.load(c)
-            if str(d["wave_sha1"]) == sha:
+            if str(d["wave_sha1"]) == self.wave_sha1:
                 return d
         raise FileNotFoundError(f"no restframe_filters_*.npz in {DATA_DIR} for this wavelength grid; "
                                 f"make one with make_inputs/make_restframe_filters.py")
@@ -330,18 +388,26 @@ def _check_fixed(sp, path, priors):
 
 
 def read_galaxy(sp, path):
-    """What the spectra need from a _post.h5: percentiles, the draws' free inputs and logmass,
-    the best fit's, the bands, which were fitted and mu."""
+    """What the spectra need from a _post.h5: percentiles, the draws' distinct rows of the stored
+    posterior (and which row each draw is), their free inputs and logmass, the best fit's, the
+    bands, which were fitted and mu."""
     import h5py
+    from minerva_nss.products.posterior_store import read_draws
     with h5py.File(path, "r") as f:
+        fv = int(f.attrs.get("format_version", -1))
+        if fv < MIN_FORMAT:
+            raise ValueError(f"format {fv}: spectra are added only to files of format "
+                             f"{MIN_FORMAT} or later (postprocess.py); refit, or regenerate it "
+                             "with its _draws.npz (postprocess.py --regenerate --draws)")
         percents = f.attrs["percents"][()]
-        dg = f["draws"]
-        names = [n for n in sp.free if n in dg]
-        missing = [n for n in sp.free if n not in dg]
+        dr = read_draws(f)
+        missing = [n for n in sp.free if n not in dr]
         if missing:
             raise ValueError(f"draws lack {missing}")
-        vals = {n: dg[n][()].astype(float) for n in names}
-        lm = dg["logmass"][()].astype(float)
+        rows = f["draws/rows"][()]
+        _, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
+        vals = {n: np.asarray(dr[n], float)[first] for n in sp.free}
+        lm = np.asarray(dr["logmass"], float)[first]
         bnames = json.loads(f["bestfit"].attrs["names"])
         bt = f["bestfit/theta"][()]
         best = {n: np.array([bt[bnames.index(n)]]) if n in bnames else None for n in sp.free}
@@ -351,21 +417,26 @@ def read_galaxy(sp, path):
         bands = [x.decode() if isinstance(x, bytes) else str(x) for x in f["obs/bands"][()]]
         valid = f["obs/valid"][()].astype(bool)
         mu = float(f["obs"].attrs["mu"])
-    return dict(percents=percents, vals=vals, lm=lm, best=best, lm_best=lm_best, bands=bands,
-                valid=valid, mu=mu)
+    return dict(percents=percents, vals=vals, lm=lm, inverse=inverse, best=best, lm_best=lm_best,
+                bands=bands, valid=valid, mu=mu)
 
 
 def compute_spectra(sp, g):
     """Spectra, rest-frame magnitudes and the photometry check of the draws (rows :K) and the
-    best fit (row K), and their percentiles."""
-    allv = {n: np.concatenate([g["vals"][n], g["best"][n]]) for n in sp.free}
+    best fit (row K), and their percentiles. Computed once per distinct stored row, then
+    repeated for every draw of that row."""
+    uniq = {n: np.concatenate([g["vals"][n], g["best"][n]]) for n in sp.free}
     bands = g["bands"]
-    spec, phot = sp.predict(allv, bands)                       # per 1e10 Msun formed
-    net = sp.network(allv, bands)
+    spec, phot = sp.predict(uniq, bands)                       # per 1e10 Msun formed
+    net = sp.network(uniq, bands)
     scale = 10.0 ** (np.concatenate([g["lm"], [g["lm_best"]]]) - 10.0) * g["mu"]
-    spec_obs = spec * scale[:, None].astype(np.float32)
-    mags = sp.rest_mags(spec_obs, allv["zred"])
-    K = len(g["lm"])
+    spec_u = spec * scale[:, None].astype(np.float32)
+    mags_u = sp.rest_mags(spec_u, uniq["zred"])
+    nu = len(g["lm"])
+    take = np.concatenate([g["inverse"], [nu]])                # each draw's row, then the best fit
+    allv = {n: v[take] for n, v in uniq.items()}
+    mags, phot, net = mags_u[take], phot[take], net[take]
+    K = take.size - 1
     # SpecModel photometry vs the network the fit used, on the fit's valid, non-faint bands
     with np.errstate(divide="ignore", invalid="ignore"):
         dm = -2.5 * np.log10(phot / net)
@@ -375,55 +446,84 @@ def compute_spectra(sp, g):
     allb = dm[:K][bright[:K]]
     rp = _rest_products(mags[:K])
     rb = _rest_products(mags[K:])
-    spec_perc = np.percentile(spec_obs[:K], g["percents"], axis=0).T.astype(np.float32)
+    spec_bin = sp.observed(spec_u, uniq["zred"])[take]         # each at its z, the stored grid
+    spec_perc = np.percentile(spec_bin[:K], SPEC_PERCENTS, axis=0).T
     rest_perc = {k: np.percentile(v, g["percents"], axis=0).T for k, v in rp.items()}
-    return dict(K=K, allv=allv, spec_obs=spec_obs, mags=mags, dm_band=dm_band, allb=allb,
+    return dict(K=K, allv=allv, spec_bin=spec_bin, mags=mags, dm_band=dm_band, allb=allb,
                 rp=rp, rb=rb, spec_perc=spec_perc, rest_perc=rest_perc)
 
 
+def _is_spectra_part(name):
+    """The objects generate_spectra writes: left out when a file is copied to add them again."""
+    return (name == "spectra" or name.startswith("spectra/") or name == "draws/rest_mags"
+            or name.startswith("percentiles/rest_"))
+
+
+def _copy_without_spectra(src, dst):
+    """Every attribute and object of the open file src into the empty file dst, except the
+    spectra parts (a redo writes them again): dst holds no free space, unlike a file edited in
+    place. The data are copied as stored (no recompression)."""
+    def copy_attrs(a, b):
+        for k, v in a.attrs.items():
+            b.attrs[k] = v
+    copy_attrs(src, dst)
+    for k in src:
+        if _is_spectra_part(k):
+            continue
+        if k in ("draws", "percentiles"):
+            g = dst.create_group(k)
+            copy_attrs(src[k], g)
+            for m in src[k]:
+                if not _is_spectra_part(f"{k}/{m}"):
+                    src.copy(src[k][m], g, name=m)
+        else:
+            src.copy(src[k], dst, name=k)
+
+
 def _write_spectra(f, sp, c):
-    """Replace the spectra products in an open _post.h5 (r+)."""
+    """Write the spectra products into an open _post.h5 that has none (_copy_without_spectra)."""
     K, rp, allb = c["K"], c["rp"], c["allb"]
-    for k in ("spectra",):
-        if k in f:
-            del f[k]
-    for k in list(rp) + [k + "_map" for k in rp]:
-        if f"percentiles/{k}" in f:
-            del f[f"percentiles/{k}"]
-    if "draws/rest_mags" in f:
-        del f["draws/rest_mags"]
     g = f.create_group("spectra")
-    g.create_dataset("wavelength_rest", data=sp.wave, compression="gzip", shuffle=True)
-    g.create_dataset("percentiles", data=c["spec_perc"], compression="gzip", shuffle=True)
-    g.create_dataset("bestfit", data=c["spec_obs"][K], compression="gzip", shuffle=True)
+    nb = ROUND_BITS["spectra"]
+    g.attrs["wavelength_sha1"] = sp.grid_sha1     # the grid: utils.spectrum_wavelength(sha1)
+    g.create_dataset("percentiles", data=round_float32(c["spec_perc"], nb),
+                     chunks=c["spec_perc"].shape, **GZ)               # one chunk: compresses best
+    g.create_dataset("bestfit", data=round_float32(c["spec_bin"][K], nb), **GZ)
     g["bestfit"].attrs["zred"] = float(c["allv"]["zred"][K])
-    g["percentiles"].attrs["units"] = ("observed f_nu, maggies (magnified), per rest-frame "
-                                       "pixel: lambda_obs = wavelength_rest x (1 + z) per draw")
-    g.create_dataset("phot_check_dmag", data=c["dm_band"])
+    g["percentiles"].attrs["percents"] = SPEC_PERCENTS
+    g["percentiles"].attrs["units"] = ("observed f_nu, maggies (magnified), per observed-frame "
+                                       "bin (grid: attrs wavelength_sha1 of the group), each "
+                                       "draw at its own z; columns: the percentiles in attrs percents")
+    for k in ("percentiles", "bestfit"):
+        g[k].attrs["precision"] = f"rounded to {nb} mantissa bits: relative error <= 2^-{nb + 1} (0.001 mag)"
+    g.create_dataset("phot_check_dmag", data=np.asarray(c["dm_band"], np.float32))
     g.attrs.update({"phot_check_median": float(np.median(allb)) if allb.size else np.nan,
                     "phot_check_sigma": float(0.5 * np.subtract(*np.percentile(allb, [84, 16])))
                     if allb.size else np.nan,
                     "phot_check_note": "m(SpecModel) - m(network), fit's valid non-faint bands",
                     "config": json.dumps(sp.config, default=str)})
-    d = f["draws"].create_dataset("rest_mags", data=c["mags"][:K].astype(np.float32))
+    d = f["draws"].create_dataset("rest_mags", data=round_float32(c["mags"][:K],
+                                                                  ROUND_BITS["rest_mags"]), **GZ)
     d.attrs["names"] = json.dumps(REST_FILTERS)
+    d.attrs["units"] = "rest-frame AB mag, rounded to <= 0.0005 mag (below mag 64)"
     pg = f["percentiles"]
     for k, v in rp.items():
-        pg.create_dataset(k, data=c["rest_perc"][k])
-        pg.create_dataset(k + "_map", data=c["rb"][k][0])
+        pg.create_dataset(k, data=np.asarray(c["rest_perc"][k], np.float32))
+        pg.create_dataset(k + "_map", data=np.asarray(c["rb"][k][0], np.float32))
     f.attrs["spectra"] = (f"{DONE} {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}: "
                           f"E-FSPS SpecModel, {sp.config['library']}, cosmo {sp.cosmo}")
 
 
 def write_spectra(path, sp, c):
-    """Add the spectra to path through a temporary copy: copy, write, fsync, rename; a killed
-    run leaves the old file intact. Returns the times at the end of each step."""
+    """Add the spectra to path through a temporary copy: copy (object by object, into a new file),
+    write, fsync, rename; a killed run leaves the old file intact. Returns the times at the end
+    of each step."""
     import h5py
     tmp = f"{path}.spectra_tmp.{os.getpid()}"
-    shutil.copy2(path, tmp)
-    t_copy = time.time()
     try:
-        with h5py.File(tmp, "r+") as f:
+        with h5py.File(path, "r") as src, h5py.File(tmp, "w", libver=("v110", "v110")) as f:
+            _copy_without_spectra(src, f)                      # postprocess.LIBVER: as written
+            t_copy = time.time()
             _write_spectra(f, sp, c)
         t_write = time.time()
         fd = os.open(tmp, os.O_RDONLY)                         # on disk before it becomes real

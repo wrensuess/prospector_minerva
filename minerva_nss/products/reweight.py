@@ -5,7 +5,8 @@ A products tool: it reads fits, it does not fit; the fitter never imports it.
         [--from-prior TAG] [--out-csv T.csv] [--refit-list REFIT.txt] [--write-weights DIR]
         [--min-ess-frac F] [--min-ess N] [--max-khat K]
 
-RESULTS is a folder of fits (<id>_<tag>.json with <id>_<tag>_draws.npz, as run_fits.py writes
+RESULTS is a folder of fits (<id>_<tag>.json with the stored posterior in <id>_<tag>_post.h5, or
+in <id>_<tag>_draws.npz for fits without one and fits before format 4, as run_fits.py writes
 them) or a shard folder (shards.py; read in place). Output: one CSV row per fit and a refit
 list in the job scripts' format (CATALOG ID PRIOR SEED, the catalogue's file name, PRIOR the new
 prior file's name), for the fits whose re-weighting cannot be trusted.
@@ -431,9 +432,10 @@ def summarise(draws, weights=None):
 
 # ------------------------------------------------------------------ fits on disk / in shards
 def iter_fits(src, from_prior=None):
-    """(stem, summary dict, _draws.npz source or None) for every fit in a folder of fits or a
-    shard folder (shards.read_fits, read in place). Fits with bad input are left out in both:
-    a refit would end the same way. from_prior: only stems <id>_<from_prior>_seed<S>."""
+    """(stem, summary dict, stored-posterior source or None) for every fit in a folder of fits or
+    a shard folder (shards.read_fits, read in place). The source is the _draws.npz if there is
+    one, else the _post.h5 (format 4 holds the store). Fits with bad input are left out in both:
+    a refit would end the same way. from_prior: only stems <id>_<from_prior>[_<band set>]_seed<S>."""
     from minerva_nss.production_run import shards
     # verify: a damaged copy is left out, or replaced by its intact previous entry
     fits, problems, _ = shards.read_fits(src, verify=True) if os.path.isdir(src) else ({}, [], 0)
@@ -449,7 +451,8 @@ def iter_fits(src, from_prior=None):
             tar = shards.paths(src, name)[0]
             try:
                 js = json.loads(shards.read_member(tar, mm[".json"]))
-                dr = shards.read_member(tar, mm["_draws.npz"]) if "_draws.npz" in mm else None
+                suf = next((s for s in ("_draws.npz", "_post.h5") if s in mm), None)
+                dr = shards.read_member(tar, mm[suf]) if suf else None
             except shards.ShardError as err:
                 print(f"WARNING {stem}: {err}; left out", flush=True)
                 continue
@@ -466,8 +469,9 @@ def iter_fits(src, from_prior=None):
                 continue
         if not isinstance(js, dict) or "status" not in js or js["status"] == "bad_input":
             continue                     # bad input: nothing to re-weight or refit (as in shards)
-        dn = f[:-5] + "_draws.npz"
-        yield stem, js, dn if os.path.exists(dn) else None
+        dn = next((f[:-5] + s for s in ("_draws.npz", "_post.h5") if os.path.exists(f[:-5] + s)),
+                  None)
+        yield stem, js, dn
 
 
 def _want(stem, from_prior):
@@ -508,13 +512,16 @@ def reweight_fit(stem, summary, draws_src, new_cfg, min_ess_frac=MIN_ESS_FRAC, m
         if summary.get("status") != "ok":
             raise Refused(f"fit status {summary.get('status')}")
         if draws_src is None:
-            raise Refused("no stored posterior (_draws.npz)")
+            raise Refused("no stored posterior (_post.h5 or _draws.npz)")
         try:
             old_cfg = FC.config_for_fit(summary, what=stem)
         except FC.PriorConfigError as e:
             raise Refused(f"the fit's prior: {e}") from None
         check_fit(summary, old_cfg)
-        draws = PS.load_draws(draws_src)
+        try:
+            draws = PS.load_draws(draws_src)
+        except ValueError as e:              # e.g. a format-3 _post.h5 without its _draws.npz
+            raise Refused(str(e)) from None
         w, info = reweight_draws(draws, old_cfg, new_cfg)
         old = summarise(draws)
         new = summarise(draws, w)
@@ -563,10 +570,11 @@ def _fmt(v):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("results", help="a folder of fits (<id>_<tag>.json + _draws.npz) or a shard folder")
+    ap.add_argument("results", help="a folder of fits (<id>_<tag>.json + _post.h5 or _draws.npz) or a "
+                    "shard folder")
     ap.add_argument("--prior", required=True, help="the new prior file (prior_files/<name>.toml)")
     ap.add_argument("--from-prior", default=None,
-                    help="only fits of this prior tag (stems <id>_<TAG>_seed<S>)")
+                    help="only fits of this prior tag (stems <id>_<TAG>[_<BANDSET>]_seed<S>)")
     ap.add_argument("--out-csv", default=None, help="the table (default reweight_<new prior>.csv "
                                                     "in the current folder)")
     ap.add_argument("--refit-list", default=None, help="the refit task list (default "

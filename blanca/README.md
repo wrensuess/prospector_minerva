@@ -117,8 +117,10 @@ gives an Lmod error.
     `.idx.json`; see "Where results go"). The default `RESULTS_ROOT` is `nss_test/results` (so
     older runs are found where they are), but production runs must set it to scratch, since
     `/projects` has ~27 GB free. Task-list and catalogue paths stay relative to `nss_test/`.
-    E.g. 1052 fits, 100 per element:
-    `mkdir -p /scratch/alpine/$USER/nss_results && sbatch --array=0-10 --export=ALL,TASKLIST=blanca/runs/benchmark/pp_specz1k_tasks.txt,RUN=specz1k_pp,CHUNK=100,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
+    Every run needs its manifest first (see "The run manifest" below). E.g. 1052 fits, 100 per
+    element, from `nss_test/` (the manifest, seconds), then from `nss_test/blanca` (the array):
+    `mkdir -p /scratch/alpine/$USER/nss_results && python -m minerva_nss.production_run.run_manifest write --tasklist blanca/runs/benchmark/pp_specz1k_tasks.txt --band-set bb_mb --results-root /scratch/alpine/$USER/nss_results --run specz1k_pp --out blanca/specz1k_pp_manifest.json`
+    `cd blanca && sbatch --array=0-10 --export=ALL,MANIFEST=blanca/specz1k_pp_manifest.json,CHUNK=100 tasklist_layout.sbatch`
     Submit each element once: a second job for the same lines while the first is still in
     `squeue` (running, pending or requeued) stops at once with exit 7 (see "Exit status").
 12. **Catalogues after the arrays: `catalog_runs.sbatch`**, with a dependency on them (it
@@ -137,9 +139,57 @@ land in the submit directory (`nss_test/blanca/`); the fits' logs and outputs ar
 `RESULTS_ROOT/<RUN>/shards/` (default `nss_test/results/<RUN>/shards/`); runs made before
 shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
 
+## The run manifest
+
+Every run of `tasklist_layout.sbatch` has a manifest: one small JSON
+(`minerva_nss/production_run/run_manifest.py`) that fixes what the run is, so that every fit of
+it is made the same way and can be checked against it. It holds the run name and
+`RESULTS_ROOT`, the task list (its sha256 and line count), each catalogue (sha256, size, rows,
+the band columns fitted, dropped and left out, the selection `use_phot` = 1), the band set
+(`bb`, `bb_mb` or `bb_mb_miri`), the sampler and product settings, each prior file's content and
+hash, the seed (the same for every galaxy of the run), the code commits (this repository,
+efsps-photfit, E-FSPS via `$EFSPS_SRC`), the emulator's md5 and the library versions. Its own
+sha256 (of these values) names it.
+
+- Write it on the login node from `nss_test/`, from a clean checkout (seconds, plus ~1-2 s per
+  catalogue for its sha256): every task-list id must be in its catalogue with `use_phot` = 1 and
+  every line at one seed. Defaults: band set `bb_mb`, the production sampler, 2,000 stored draws,
+  no full `.npz`, postprocessing and spectra; other settings are options of `write`
+  (`--n-live`, `--num-delete`, `--full-npz`, ...; `--help` lists them):
+  `python -m minerva_nss.production_run.run_manifest write --tasklist <TASKLIST> --band-set bb_mb --results-root /scratch/alpine/$USER/nss_results --run <RUN> --out blanca/<RUN>_manifest.json`
+- Check it, and later the run's results, on a compute node (seconds; the catalogues' sha256 and
+  every task-list id are read): this node's code and libraries, the prior files, the task list,
+  the catalogues and the selection, and every finished fit in `RESULTS_ROOT/<RUN>` (shard index
+  entries and per-file jsons), which must all be made under this manifest. It ends `RESULT: PASS`
+  or `RESULT: FAIL` with the reasons:
+  `cd /projects/$USER/nss_blanca/nss_test && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python -m minerva_nss.production_run.run_manifest check --manifest blanca/<RUN>_manifest.json`
+- Submit with `MANIFEST=<the manifest>`. RUN, RESULTS_ROOT, TASKLIST and SPECTRA come from it
+  (given as well, they must agree, else exit 9). The first element copies it to
+  `RESULTS_ROOT/<RUN>/manifest.json` (the first copy wins); every later start, requeue or
+  resubmission runs under that copy, so a resubmission needs `MANIFEST` again or just `RUN`
+  (and `RESULTS_ROOT`). A `MANIFEST` that differs from the run folder's copy stops the element
+  (exit 9) and nothing is refitted: a run's results all come from one manifest, so a new
+  manifest needs a new RUN. A job without any manifest stops with exit 9 and says how to write one.
+- At its start each element checks, in seconds, this node's code, efsps-photfit and E-FSPS
+  commits, emulator, libraries and `NSS_EMU_DTYPE`, the prior files, the catalogues' size, rows
+  and band columns (their sha256 only once per run: the first element that passes leaves the
+  stamp `.state/catalogs_sha256_checked`), and the fit workers' options: `EXTRA` adds to the
+  default `--no-full-npz` (`EXTRA=--full-npz` undoes it), and an option the manifest fixes
+  otherwise (`--n-live`, `--save-draws`, ...) stops the element. Then `pipeline_status.py
+  --prepare` refuses a task list that is not the manifest's and fits made under another manifest
+  (or none, or with another prior file or band set): state `OTHER_MANIFEST`. Any of these stops
+  the element with exit 9 before any work, and nothing is refitted.
+- Each fit worker runs with `--manifest` (band set, sampler and products from it) and records
+  the manifest's sha256 in the fit's json and in its shard index entry. The fits' files are
+  named `<ID>_<PRIOR>_<BANDSET>_seed<S>`; runs made before manifests keep their names
+  `<ID>_<PRIOR>_seed<S>` and are read as before.
+- The 1% second-seed spot check is its own run, with its own manifest (seed 1, run
+  `<RUN>_seed1`) and task list (the galaxies `run_manifest` picks):
+  `python -m minerva_nss.production_run.run_manifest write --spot-check-of blanca/<RUN>_manifest.json --tasklist-out blanca/<RUN>_seed1_tasks.txt --out blanca/<RUN>_seed1_manifest.json`
+
 ## Where results go (tasklist_layout.sbatch)
 
-- While an element runs, every per-fit file (json, log, `_post.h5`, `_draws.npz`, work lists,
+- While an element runs, every per-fit file (json, log, `_post.h5`, work lists,
   exit codes, the fit queue, the fit workers' own logs, temporary copies) and the spectra are on
   the node's own disk, `$SLURM_SCRATCH/nss_<arrayjob>_<i>_r<restart>`. Where `$SLURM_SCRATCH` is unset or unusable it
   uses `/dev/shm/$USER/...` (memory: it counts against the job's 40 GB; with the 37.8 GB worst
@@ -149,8 +199,9 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
   check at the start (a few create/write/fsync/rename, with a timeout) fails, the node is
   recorded in `.state/bad_nodes_<arrayjob>_<i>` and the element requeues itself with it excluded.
 - One file per element on the shared filesystem: `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`,
-  an ordinary uncompressed tar of its finished fits (members `<PRIOR>/<ID>_<PRIOR>_seed<S>.json`,
-  `.log`, `_post.h5`, `_draws.npz`; `tar -xf` gives the per-file layout), and its index
+  an ordinary uncompressed tar of its finished fits (members `<PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>.json`,
+  `.log`, `_post.h5`, and `_draws.npz` for a fit that was not postprocessed; `tar -xf` gives the
+  per-file layout), and its index
   `<first>-<last>.idx.json` (which fits are in it, their state, where each member's bytes are and
   their crc32). One packer appends to it every `PACK_EVERY` (600) s, after each pass and at the
   end: one fsync per append, then the index is replaced atomically. The tar is append-only, so a
@@ -164,8 +215,9 @@ shards have them as files in `RESULTS_ROOT/<RUN>/<PRIOR>/`.
   log stays `<PRIOR>/<stem>.log`.
 - A requeue (preemption, time limit) loses only what finished since the last pack and the fits
   in flight; the next run reads its own shard's index and redoes the rest.
+- `RESULTS_ROOT/<RUN>/manifest.json`: the run's manifest (see "The run manifest").
 - `RESULTS_ROOT/<RUN>/.state/`: the element's lock, its requeue and breaker counters, failure
-  counts (`<stem>.json`) and bad nodes: a few small files.
+  counts (`<stem>.json`), bad nodes and the catalogues' checked stamp: a few small files.
 - Why a tar and a JSON index (not HDF5 or zip): appending never rewrites what is there (HDF5
   rewrites its metadata in place, so a kill mid-write can damage earlier fits; zip rewrites its
   central directory at the end of the file), the standard library writes and reads it, `tar`
@@ -329,7 +381,8 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
   its logs packed under `failed_logs/`, and the element exits 3. Fix the cause, delete that
   `.state` file and resubmit the element.
 - A task-list line without exactly `CATALOG ID PRIOR SEED`, or a PRIOR without its `minerva_nss/prior_files/<PRIOR>.toml`, stops the element with exit 9 and
-  the line number in the `.out`.
+  the line number in the `.out`; so does anything the run manifest refuses (see "The run
+  manifest"; the `.out` says which).
 - The `.out` is appended across restarts (`--open-mode=append`); each run starts with
   `===== <date> on <node>, job <id>_<i> (id <jobid>), restart <n>` and an element that ends
   for good ends with `===== <date> exit <code>`.
@@ -346,7 +399,7 @@ killed after 60 s; a zero-filled tail hung h5py in a test) or crash.
 | 6 | circuit breaker tripped twice in a row (or its requeue failed); nothing was charged | read the diagnosis, fix node/setup, resubmit |
 | 7 | another live job holds this element's lock (duplicate submission); nothing touched | none, or cancel the other job |
 | 8 | `pipeline_status.py` itself failed (Python error or bad arguments) | read the `.out`; a bug |
-| 9 | malformed task-list line (line number in the `.out`), a PRIOR without its file, or the element's lines overlap another shard of the run (CHUNK changed) | fix the task list, or resubmit with the run's CHUNK (or a new RUN) |
+| 9 | malformed task-list line (line number in the `.out`), a PRIOR without its file, the element's lines overlap another shard of the run (CHUNK changed), or the run manifest refuses (no manifest, a `MANIFEST` other than the run folder's copy, settings that disagree with it, this node's code or environment, a catalogue, prior file, task list or `EXTRA` option that is not the manifest's, results made under another manifest) | fix the task list, or resubmit with the run's CHUNK; for the manifest, what the `.out` says (a new manifest needs a new RUN) |
 
 A requeued run has no exit status of its own: `scontrol requeue` of a running job puts it back
 to PENDING under the same job id and Slurm stops the running script (Slurm docs: `scontrol
@@ -358,8 +411,9 @@ show `REQUEUED`. (A bash error before the first status could give 1, 2 or 127.)
 `pipeline_status.py`'s own codes (0 done, 10 work left, 11 given up, 12 circuit breaker, 13
 malformed task list, 14 a pack failed, 15 a pack skipped while another runs, 16 a pack refused
 because another job changed the shard, 17 prepare stopped by read errors that persisted, 18
-prepare refused overlapping shards) avoid Python's 1
-(uncaught exception) and 2 (usage error).
+prepare refused overlapping shards, 19 refused under the run manifest: an unusable manifest, a
+task list or prior file that is not the manifest's, another manifest in the run folder, or fits in
+state `OTHER_MANIFEST`) avoid Python's 1 (uncaught exception) and 2 (usage error).
 
 Catch-up by hand (normally unnecessary): `make_catalog.py` writes `missing_spectra.txt`
 for galaxies without spectra; resubmitting their elements does them (the only way for fits in
@@ -371,10 +425,13 @@ shards, listed as `<shard>.tar:<member>`), or, for a run made before shards, run
 On a compute node, not the login node (CURC: no heavy file work there): `srun` on CASA's node,
 ~10 s plus the wait for a slot. Every fit of the task list, or `--first/--last` for one
 element's lines; `--list` prints each fit's state and why; `--results-root` if the run was
-submitted with `RESULTS_ROOT`:
+submitted with `RESULTS_ROOT`. It uses the run folder's `manifest.json` (or `--manifest M`); a run
+made before manifests has none and is read as before:
 `cd /projects/$USER/nss_blanca/nss_test && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python -m minerva_nss.production_run.pipeline_status --root . --run <RUN> --tasklist <TASKLIST> --results-root /scratch/alpine/$USER/nss_results`
-It prints `DONE n, FIT n, POST n, SPEC n, BAD_INPUT n, GAVE_UP n` and how many are in how many
-shards, then any `DAMAGED` shard or fit, `BAD_INPUT` and `GAVE UP` fits with their reasons. Fits
+It prints `DONE n, FIT n, POST n, SPEC n, BAD_INPUT n, GAVE_UP n` (and `OTHER_MANIFEST n` under a
+manifest) and how many are in how many shards, then any `DAMAGED` shard or fit, `BAD_INPUT`,
+`OTHER_MANIFEST` and `GAVE UP` fits with their reasons, and exits 19 if the manifest refuses
+anything (see "The run manifest"). Fits
 finished but not packed yet show as `FIT` (they are on a node's disk). It reads one index per
 shard (and stats its tar), so it takes seconds: 230,000 fits in 1,150 shards in 3.5 s on the
 Mac (`tests/test_pipeline_status.py`, 2026-12-07). `--verify` also reads every packed member and
@@ -431,12 +488,13 @@ fails with that reason. Restart 2 pass 1 needs fits waiting in the queue while w
 go, so the test runs with fewer lb slots than fits: `--ntasks=5` and `LB_SLOTS=4` (4 fit lines
 at once, as in the Mac rehearsal; with 20 slots every fit is claimed in the first second and no
 worker ever takes a second one, and the stage gives up). The task list
-`blanca/restart_test_tasks.txt` has 20 lines: one id that is not in its catalogue (expect
-`BAD_INPUT`, not retried; never frozen to be killed: `CHAOS_BAD_IDS`), and 19 spec-z galaxies
-(`use_phot` = 1); restart 1 needs 7 of them, restart 2 pass 1 about 10 (5 to finish, one held
-per worker, one left in the queue). `CHUNK=20`, one element. Fits with 200 live points
-(`EXTRA="--n-live 200 --num-delete 20"`: quick, and without `--no-full-npz`, so the full `.npz`
-is kept and the postprocessing rerun is exercised), `FIT_BUDGET_S=600` (~3x a 200-live-point
+`blanca/restart_test_tasks.txt` has 19 spec-z galaxies (`use_phot` = 1; a manifest refuses an
+id that is not in its catalogue, so `BAD_INPUT` is exercised by the fake rehearsal, not here);
+restart 1 needs 7 of them, restart 2 pass 1 about 10 (5 to finish, one held per worker, one
+left in the queue). `CHUNK=19`, one element. Fits with 200 live points and the full `.npz`
+kept, so the postprocessing rerun is exercised: both are in the manifest (`--n-live 200
+--num-delete 20 --full-npz`) and in `EXTRA` (`--full-npz` undoes the default `--no-full-npz`).
+`FIT_BUDGET_S=600` (~3x a 200-live-point
 fit), `--time=01:00:00`: no fit starts later than 40 min into a run, and restart 2 runs about 8
 rounds of 4 fits before the monkey's time-limit signal. A missing catalogue (every fit of a pass
 failing inside its worker: the breaker's other branch) is not part of this job; it is checked on
@@ -451,9 +509,10 @@ node failure) during the test is not: that run ends without the test's own reque
 later stage runs one restart late. `check_restart_test.py` detects it (check 0a) and fails; rerun
 from scratch. So use `blanca-casa`, as below, not the preemptable partition. From
 `nss_test/blanca`, after `module load slurm/blanca`:
-`rm -rf /scratch/alpine/$USER/nss_results/restart_test && sbatch --array=0 --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --ntasks=5 --mem=20G --time=01:00:00 --export=ALL,TASKLIST=blanca/restart_test_tasks.txt,RUN=restart_test,CHUNK=20,LB_SLOTS=4,EXTRA="--n-live 200 --num-delete 20",CHAOS=1,FIT_BUDGET_S=600,RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
+`rm -rf /scratch/alpine/$USER/nss_results/restart_test && cd .. && /projects/$USER/software/anaconda/envs/nss/bin/python -m minerva_nss.production_run.run_manifest write --tasklist blanca/restart_test_tasks.txt --band-set bb_mb --results-root /scratch/alpine/$USER/nss_results --run restart_test --n-live 200 --num-delete 20 --full-npz --out blanca/restart_test_manifest.json && cd blanca`
+`sbatch --array=0 --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --ntasks=5 --mem=20G --time=01:00:00 --export=ALL,MANIFEST=blanca/restart_test_manifest.json,CHUNK=19,LB_SLOTS=4,EXTRA="--full-npz",CHAOS=1,FIT_BUDGET_S=600 tasklist_layout.sbatch`
 When `squeue` no longer lists it:
-`cd .. && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python blanca/check_restart_test.py --root . --run restart_test --tasklist blanca/restart_test_tasks.txt --results-root /scratch/alpine/$USER/nss_results --out blanca/nss_tasklist_<jobid>_0.out`
+`cd .. && srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:10:00 --ntasks=1 --mem=4G /projects/$USER/software/anaconda/envs/nss/bin/python blanca/check_restart_test.py --root . --run restart_test --tasklist blanca/restart_test_tasks.txt --results-root /scratch/alpine/$USER/nss_results --expect-bad-input 0 --out blanca/nss_tasklist_<jobid>_0.out`
 It must end `RESULT: PASS`. A run that did not go as designed ends `RESULT: FAIL (the test did
 not run as designed: ...)` with the reason above it: rerun it. History: the per-file version
 passed on Blanca 2026-11-16 (job 29641695, bgpu-casa1, 18/18, ~35 min); the shard version ran on
@@ -492,7 +551,7 @@ It must end `REHEARSAL RESULT: PASS`. With the real fitter and spectra (only Slu
 loadbalance faked; the private catalogues must sit at the top of the code folder the job runs
 in, which the repository does not hold: run it from an unpacked bundle's `nss_test/`, which has them; and `--efsps-env ~/envs/efsps --efsps-src
 <E-FSPS> --efsps-lib <slim library> --efsps-parent <efsps-photfit>`): `--mode real-chaos
---tasklist blanca/restart_test_tasks.txt --extra "--n-live 200 --num-delete 20"` plays the
+--tasklist blanca/restart_test_tasks.txt --extra "--full-npz" --manifest-options "--n-live 200 --num-delete 20 --full-npz"` plays the
 whole restart test (33 min on the Mac; PASS 2026-12-08, every stage acted on the real workers); `--mode missing --tasklist blanca/restart_test_tasks.txt`
 has 6 fits name a catalogue that is not there and 2 good ones: every fit of the missing one fails
 inside its worker, which goes on to its next fit; the breaker trips twice (no failure recorded),
@@ -518,6 +577,9 @@ Blanca (`module load slurm/blanca` first).
 3. Blanca, submit (seconds):
    `mkdir -p /scratch/alpine/$USER/nss_results && sbatch --array=0-99 --export=ALL,TASKLIST=blanca/load_test_tasks.txt,RUN=load_test,CHUNK=20,EXTRA="--no-full-npz --n-live 200 --num-delete 20",RESULTS_ROOT=/scratch/alpine/$USER/nss_results tasklist_layout.sbatch`
    EXTRA holds spaces but no comma, so `--export` keeps it whole.
+   (Run before manifests. To repeat it now, each seed is its own run with its own manifest
+   ("The run manifest" above): seeds 0 and 1 are two task lists, two `run_manifest write`, two
+   submissions with `MANIFEST=`.)
 4. Blanca, while it runs and at the end: the queue (seconds), the status by hand (~10 s plus
    the wait for a slot; prints how long it took), the element states (seconds) and the slowest
    packs (seconds):

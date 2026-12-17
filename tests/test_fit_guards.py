@@ -46,6 +46,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repos
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 from minerva_nss.fit.sampler import run_nss_core   # noqa: E402
 from minerva_nss.utils import DATA_DIR             # noqa: E402
+from minerva_nss.fit.read_photometry import DEFAULT_BAND_SET as BS   # noqa: E402  one-galaxy names end in it
 
 PY = sys.executable
 SMALL = ["--n-live", "200", "--num-delete", "20", "--n-prior-start", "20000"]
@@ -173,13 +174,13 @@ def test_cli(out, cat, gid, nan_id):
     for tag, flags, want in (("capped", ["--max-iterations", "3"], "capped"),
                              ("timed", ["--max-seconds", "1"], "timed_out")):
         rc, wall = run(base + ["--id", gid, "--tag", tag] + flags, os.path.join(out, f"{gid}_{tag}.log"))
-        js = os.path.join(out, f"{gid}_{tag}.json")
+        js = os.path.join(out, f"{gid}_{tag}_{BS}.json")
         try:
             s = strict_json(js)
             detail = (f"exit {rc}, status {s.get('status')}, {s.get('iterations')} iterations, "
                       f"timed_out {s.get('timed_out')}, postprocess {s.get('postprocess')}")
             ok = (rc == 0 and s.get("status") == want and "skipped" in (s.get("postprocess") or {})
-                  and not os.path.exists(os.path.join(out, f"{gid}_{tag}_post.h5")))
+                  and not os.path.exists(os.path.join(out, f"{gid}_{tag}_{BS}_post.h5")))
             ok &= not prov_problems(s.get("provenance", {}), cat)
         except Exception as e:
             ok, detail = False, f"exit {rc}, json: {e!r}"
@@ -187,7 +188,7 @@ def test_cli(out, cat, gid, nan_id):
 
     absent = "999999999"
     rc, _ = run(base + ["--id", absent, "--tag", "absent"], os.path.join(out, "absent.log"))
-    js = os.path.join(out, f"{absent}_absent.json")
+    js = os.path.join(out, f"{absent}_absent_{BS}.json")
     s = strict_json(js) if os.path.exists(js) else {}
     check("3a absent id -> bad_input, exit 0", rc == 0 and s.get("status") == "bad_input"
           and "logZ" not in s and s.get("id") == absent and not prov_problems(s.get("provenance", {}), cat)
@@ -197,7 +198,7 @@ def test_cli(out, cat, gid, nan_id):
     all_nan_copy(cat, nan_id, nan_cat)
     rc, _ = run([PY, "-m", "minerva_nss.fit.run_fits", "--catalog", nan_cat, "--out", out,
                  "--id", nan_id, "--tag", "allnan"] + SMALL, os.path.join(out, "allnan.log"))
-    js = os.path.join(out, f"{nan_id}_allnan.json")
+    js = os.path.join(out, f"{nan_id}_allnan_{BS}.json")
     s = strict_json(js) if os.path.exists(js) else {}
     check("3b every band NaN -> bad_input, exit 0", rc == 0 and s.get("status") == "bad_input"
           and "logZ" not in s, f"exit {rc}, {s.get('status')}: {s.get('reason')}")
@@ -205,7 +206,7 @@ def test_cli(out, cat, gid, nan_id):
     rc, _ = run(base[:3] + ["--catalog", os.path.join(out, "no_such_catalog.fits"), "--out", out,
                             "--id", gid, "--tag", "nocat"] + SMALL, os.path.join(out, "nocat.log"))
     check("3c missing catalogue file -> non-zero exit, no json", rc != 0 and not os.path.exists(
-        os.path.join(out, f"{gid}_nocat.json")), f"exit {rc}")
+        os.path.join(out, f"{gid}_nocat_{BS}.json")), f"exit {rc}")
 
 
 # ------------------------------------------------------------------ 4. real galaxies
@@ -220,14 +221,14 @@ def test_real(out):
             continue
         rc, wall = run([PY, "-m", "minerva_nss.fit.run_fits", "--catalog", cat, "--id", gid,
                         "--tag", "guard", "--out", out] + SMALL, os.path.join(out, f"{gid}_guard.log"))
-        js = os.path.join(out, f"{gid}_guard.json")
+        js = os.path.join(out, f"{gid}_guard_{BS}.json")
         try:
             s = strict_json(js)
         except Exception as e:
             check(f"4 {gid}", False, f"exit {rc}: {e!r}")
             continue
         probs = prov_problems(s.get("provenance", {}), cat)
-        post = os.path.join(out, f"{gid}_guard_post.h5")
+        post = os.path.join(out, f"{gid}_guard_{BS}_post.h5")
         try:
             with h5py.File(post, "r") as f:
                 hp = json.loads(f["fit"].attrs["provenance"])
@@ -272,13 +273,13 @@ def test_catalog(out, guard_dir):
     ok_ids = ["1174326", "1212906", "1197855", "1152437"]
     for gid in ok_ids:
         for suf in (".json", "_post.h5"):
-            shutil.copy(os.path.join(guard_dir, f"{gid}_guard{suf}"), ind)
+            shutil.copy(os.path.join(guard_dir, f"{gid}_guard_{BS}{suf}"), ind)
     # 1212906 as written before the status field: still "ok"
-    s = strict_json(os.path.join(ind, "1212906_guard.json"))
+    s = strict_json(os.path.join(ind, f"1212906_guard_{BS}.json"))
     s.pop("status")
-    json.dump(s, open(os.path.join(ind, "1212906_guard.json"), "w"), indent=1)
+    json.dump(s, open(os.path.join(ind, f"1212906_guard_{BS}.json"), "w"), indent=1)
     # the capped and timed-out fits of part 2, renamed to other test9 ids
-    tmpl = strict_json(os.path.join(guard_dir, "1197855_capped.json"))
+    tmpl = strict_json(os.path.join(guard_dir, f"1197855_capped_{BS}.json"))
     want = {gid: "ok" for gid in ok_ids}
     for gid, st, extra in (("1113001", "capped", {}),
                            ("1169924", "timed_out", {"timed_out": True}),
@@ -286,13 +287,13 @@ def test_catalog(out, guard_dir):
                            ("1192179", "bad_input", None),
                            ("1241601", "timed_out", "old")):
         if extra is None:
-            d = dict(strict_json(os.path.join(guard_dir, "1192179_allnan.json")), id=gid)
+            d = dict(strict_json(os.path.join(guard_dir, f"1192179_allnan_{BS}.json")), id=gid)
         elif extra == "old":                     # before the status field, timed out
             d = {k: v for k, v in tmpl.items() if k != "status"}
             d.update(id=gid, timed_out=True)
         else:
             d = dict(tmpl, id=gid, status=st, **extra)
-        json.dump(d, open(os.path.join(ind, f"{gid}_guard.json"), "w"), indent=1)
+        json.dump(d, open(os.path.join(ind, f"{gid}_guard_{BS}.json"), "w"), indent=1)
         want[gid] = st
     cout = os.path.join(out, "cat_out")
     shutil.rmtree(cout, ignore_errors=True)
@@ -312,7 +313,7 @@ def test_catalog(out, guard_dir):
     check("5c ok = 1 exactly for status ok", all((okd[g] == 1) == (want[g] == "ok") for g in want), "")
     check("5d timed_out dataset", timed["1169924"] == 1 and timed["1241601"] == 1
           and timed["1197855"] == 0, "")
-    me = strict_json(os.path.join(guard_dir, "1197855_guard.json"))["provenance"]
+    me = strict_json(os.path.join(guard_dir, f"1197855_guard_{BS}.json"))["provenance"]
     check("5e provenance in HDF5 attrs", list(prov["nss_commit"]) == [me["nss_commit"]]
           and list(prov["emulator_md5"]) == [me["emulator_md5"]], f"{prov['nss_commit']}")
     fcat = os.path.join(cout, "sps_catalog", "minerva_uds_test9_SPScatalog_spsv2.0.fits")

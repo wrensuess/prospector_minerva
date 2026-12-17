@@ -4,11 +4,17 @@ efsps), so pipeline_status.py and shards.py can use them on a login node.
   PACKAGE_DIR, ROOT_DIR, DATA_DIR, PRIOR_FILES_DIR   where this package and its files are
   EFSPS_PARENT, add_efsps_to_path   where efsps-photfit is, and making it importable
   weighted_percentiles, weighted_quantiles, kish_ess, WEIGHT_KEEP   posterior summaries
+  store_log_columns                 the parameters the stored posterior quantises in log10
+  wavelength_sha1, spectrum_wavelength   the spectra's wavelength grid: its key, and the grid from DATA_DIR
+  SPEC_PERCENTS                     the spectra's percentiles over the draws
   write_atomic, retry               crash-safe writes and reads that tolerate a flaky filesystem
   git, git_commit                   commit look-up of a checkout
-  fit_stem, parse_stem              the <id>_<prior>_seed<S> name of one fit's files
+  BAND_SET_NAMES                    the band sets a fit can use (read_photometry.py defines them)
+  EMULATOR_PATH                     the emulator file the fits load
+  fit_tag, fit_stem, parse_stem     the <id>_<prior>_<band set>_seed<S> name of one fit's files
   unfinished_stems                  the fits of a running pass that have not ended
 """
+import glob
 import os
 import re
 import subprocess
@@ -31,6 +37,8 @@ PRIOR_FILES_DIR = os.path.join(PACKAGE_DIR, "prior_files")
 # ------------------------------------------------------------------ efsps-photfit
 #: the folder holding the efsps_photfit package (a clone of efsps-photfit)
 EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
+#: the emulator file every fit loads (its md5 is recorded with each fit and in a run manifest)
+EMULATOR_PATH = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 
 
 def add_efsps_to_path():
@@ -83,6 +91,39 @@ def kish_ess(w):
     w = np.asarray(w, float)
     s = w.sum()
     return float(s * s / np.sum(w * w)) if s > 0 else 0.0
+
+
+#: the percentiles of the spectra over the draws (generate_spectra.py, make_catalog.py): 1 and 2 sigma
+SPEC_PERCENTS = np.array([15.9, 50, 84.1])
+
+
+def wavelength_sha1(wave):
+    """sha1 of a spectrum wavelength grid (float64 bytes): the key of the grid's data files
+    (restframe_filters_<grid>.npz, spectrum_wavelength_<grid>.npz) and of the per-galaxy
+    files' attrs wavelength_sha1."""
+    import hashlib
+    return hashlib.sha1(np.ascontiguousarray(np.asarray(wave, float)).tobytes()).hexdigest()
+
+
+def spectrum_wavelength(sha1):
+    """The stored spectra's observed-frame wavelength grid (A, float64; bin centres) whose
+    wavelength_sha1 is sha1, from DATA_DIR/spectrum_wavelength_*.npz
+    (make_inputs/make_spectrum_wavelength.py)."""
+    for c in sorted(glob.glob(os.path.join(DATA_DIR, "spectrum_wavelength_*.npz"))):
+        d = np.load(c)
+        if str(d["wave_sha1"]) == sha1:
+            return np.asarray(d["wavelength"], float)
+    raise FileNotFoundError(f"no spectrum_wavelength_*.npz in {DATA_DIR} for grid sha1 {sha1}; "
+                            "make one with make_inputs/make_spectrum_wavelength.py")
+
+
+def store_log_columns(cfg, free):
+    """The free parameters whose prior is log-scaled (cfg: a read_prior_file.PriorConfig): the
+    stored posterior quantises them in log10 (run_fits.py, postprocess.py). Imports the prior
+    module when called."""
+    from minerva_nss.priors.read_prior_file import LOG_KINDS
+    return [n for n in free if n in cfg.params and cfg.params[n].status == "free"
+            and cfg.params[n].prior in LOG_KINDS]
 
 
 # ------------------------------------------------------------------ files
@@ -139,26 +180,56 @@ def git_commit(path):
 
 
 # ------------------------------------------------------------------ fit names
-#: <id>_<prior tag>_seed<S>: the id has no "_" in it; the prior tag may
+#: the band sets (read_photometry.BAND_SETS says which bands each fits), shortest first
+BAND_SET_NAMES = ("bb", "bb_mb", "bb_mb_miri")
+#: <id>_<prior tag>_seed<S>: the id has no "_" in it; the prior tag may, and ends in
+#: _<band set> for a fit made with one
 STEM_RE = re.compile(r"^(?P<id>[^_]+)_(?P<prior>.+)_seed(?P<seed>-?\d+)$")
 
 
-def fit_stem(obj_id, prior, seed):
-    """The base name of one fit's files: <id>_<prior>_seed<seed>."""
-    return f"{obj_id}_{prior}_seed{seed}"
+def split_band_set(prior_tag):
+    """(prior, band set) of the part of a fit's name between id and seed: a trailing
+    _bb, _bb_mb or _bb_mb_miri is the band set; (prior_tag, None) if there is none."""
+    for b in sorted(BAND_SET_NAMES, key=len, reverse=True):
+        if prior_tag.endswith("_" + b) and len(prior_tag) > len(b) + 1:
+            return prior_tag[:-len(b) - 1], b
+    return prior_tag, None
+
+
+def fit_tag(prior, seed, band_set=None):
+    """The part of a fit's name after its id: <prior>_<band set>_seed<seed>, or
+    <prior>_seed<seed> without a band set. A prior name ending in a band set's name is refused
+    (ValueError): names would be ambiguous."""
+    if split_band_set(prior)[1] is not None:
+        raise ValueError(f"prior name {prior!r} ends in a band set's name "
+                         f"({', '.join('_' + b for b in BAND_SET_NAMES)}): fit names would be "
+                         "ambiguous; rename the prior file")
+    if band_set is not None and band_set not in BAND_SET_NAMES:
+        raise ValueError(f"unknown band set {band_set!r}: one of {', '.join(BAND_SET_NAMES)}")
+    return f"{prior}_{band_set}_seed{seed}" if band_set else f"{prior}_seed{seed}"
+
+
+def fit_stem(obj_id, prior, seed, band_set=None):
+    """The base name of one fit's files: <id>_<prior>_<band set>_seed<seed>, or
+    <id>_<prior>_seed<seed> without a band set (fits made before band sets). See fit_tag."""
+    return f"{obj_id}_{fit_tag(prior, seed, band_set)}"
 
 
 def parse_stem(stem):
-    """(id, prior, seed) of a fit's base name, or None if it is not one."""
+    """(id, prior, seed, band set) of a fit's base name (band set None for a name without one),
+    or None if it is not one."""
     m = STEM_RE.match(stem)
-    return (m.group("id"), m.group("prior"), int(m.group("seed"))) if m else None
+    if not m:
+        return None
+    prior, band_set = split_band_set(m.group("prior"))
+    return m.group("id"), prior, int(m.group("seed")), band_set
 
 
 # ------------------------------------------------------------------ a pass of the job script
 def unfinished_stems(pass_dir, lists=("w.fit", "w.post")):
-    """The fits named in a pass folder's task lists (w.fit, w.post: lines CATALOG ID PRIOR SEED)
-    that have not ended: no <stem>.rc and no <stem>.skip in the pass folder. A missing list
-    counts as empty."""
+    """The fits named in a pass folder's task lists (w.fit, w.post: lines CATALOG ID PRIOR SEED
+    BANDSET, or CATALOG ID PRIOR SEED for fits named without a band set) that have not ended:
+    no <stem>.rc and no <stem>.skip in the pass folder. A missing list counts as empty."""
     out = set()
     for k in lists:
         try:
@@ -167,8 +238,8 @@ def unfinished_stems(pass_dir, lists=("w.fit", "w.post")):
         except FileNotFoundError:
             continue
         for f in rows:
-            if len(f) == 4:
-                s = fit_stem(f[1], f[2], f[3])
+            if len(f) in (4, 5):
+                s = fit_stem(f[1], f[2], f[3], f[4] if len(f) == 5 else None)
                 if not (os.path.exists(os.path.join(pass_dir, s + ".rc")) or
                         os.path.exists(os.path.join(pass_dir, s + ".skip"))):
                     out.add(s)

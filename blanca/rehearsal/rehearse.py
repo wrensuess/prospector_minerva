@@ -7,6 +7,9 @@ workers is 4 lines), so that several workers take turns on one pass's queue.
 It plays Slurm's part: starts the element, sends USR1 before the time limit to the job shell only
 (as --signal=B:USR1), and on a `scontrol requeue` sends SIGTERM to every process of the run, then
 SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (same job id).
+Every run gets a run manifest (run_manifest.py write --allow-dirty: the tree may have local changes
+while the job script is developed), passed as MANIFEST; the fake fits' task lists name a small CSV
+catalogue made here (every id with use_phot = 1; the fake fitter still makes id 9999999 bad input).
 
   --mode chaos (default): the restart test (blanca/chaos_monkey.sh, chaos_stages.py, CHAOS=1) on
       elements of the size of blanca/restart_test_tasks.txt (20 lines, the BAD_INPUT id first),
@@ -23,19 +26,33 @@ SIGKILL after KILLWAIT s, and starts the next run with SLURM_RESTART_COUNT + 1 (
         r1_gave_up: 4 fits, too few for restart 1;  r2_gave_up: 9 fits, too few for restart 2;
         too_many_workers: 20 lb slots for 20 lines (restart 2 has no worker that takes a second fit);
         preempted: Slurm preempts restart 1 4 s into it (a real preemption: the stages shift).
-      About 4 min.
+      Then two runs of the run manifest (no chaos):
+        resubmit: a run finished under manifest A; resubmitted with another manifest B for the same
+          RUN -> exit 9, nothing refitted; resubmitted with RUN only -> runs under the run folder's
+          copy (A), exit 0, nothing refitted;
+        foreign: a finished fit made under another manifest (and one made before manifests, named
+          without a band set) in the run folder -> the element stops (exit 9) before any fit, and
+          the status by hand lists them as OTHER_MANIFEST (exit 19).
+      About 5 min.
   --mode load: N elements of K fits at once, no chaos; then the status by hand, timed.
 
   --mode real: the same as load, with --tasklist's fits run by the real run_fits.py (its fit
       workers, --worker) and generate_spectra.py (only Slurm and loadbalance faked).
+
+  In the real modes the manifest is written for --tasklist's lines whose id is in its catalogue with
+  use_phot = 1 (a manifest refuses the others; restart_test_tasks.txt's id 9999999 is left out,
+  so real-chaos expects no BAD_INPUT); --manifest-options are passed to `run_manifest write` (an
+  EXTRA option the manifest fixes, e.g. --n-live, must be given there too).
 
     python blanca/rehearsal/rehearse.py --work /path/to/empty/scratch/folder [--mode load -n 8 -k 12]
 Ends RESULT: PASS or RESULT: FAIL. Nothing is written outside --work.
 """
 import argparse
 import glob
+import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -59,6 +76,9 @@ exec "{py}" "$@"
 """
 
 
+CATALOG = "rehearsal.csv"                      # the fake fits' catalogue, in --work
+
+
 def setup(work, n_lines_per_el, n_el, bad_line=None):
     for d in ("env/nss/bin", "env/efsps/bin", "efsps_src/efsps", "lib/slim", "slurm/jobs", "slurm/refs",
               "slurm/requests", "results", "node_local", "shm", "out"):
@@ -71,23 +91,59 @@ def setup(work, n_lines_per_el, n_el, bad_line=None):
     open(os.path.join(work, "lib/slim/weights.bin"), "wb").write(os.urandom(4 << 20))
     open(os.path.join(work, "not_a_folder"), "w").write("a file, so no folder can be made below it\n")
     tl = os.path.join(work, "tasks.txt")
+    cat = os.path.join(work, CATALOG)
+    k, ids = 0, []
+    for e in range(n_el):
+        for j in range(n_lines_per_el):
+            k += 1
+            ids.append(9999999 if (bad_line and k == bad_line) else 100000 + k)
+    with open(cat, "w") as fh:                 # every id with use_phot = 1 (a manifest needs that)
+        fh.write("id,use_phot,f_f444w,e_f444w\n" + "".join(f"{i},1,100.0,10.0\n" for i in ids))
     with open(tl, "w") as fh:
-        k = 0
-        for e in range(n_el):
-            for j in range(n_lines_per_el):
-                k += 1
-                gid = 9999999 if (bad_line and k == bad_line) else 100000 + k
-                fh.write(f"rehearsal.csv {gid} production 0\n")
+        fh.writelines(f"{cat} {i} production 0\n" for i in ids)
     return tl
+
+
+def write_manifest(work, tl, run, env, out="manifest.json", base=None, options=()):
+    """The run's manifest (run_manifest.py write --allow-dirty), in the job's environment, for
+    task list tl (catalogue paths relative to base, default the code folder); its path."""
+    path = os.path.join(work, out)
+    cats = sorted({l.split()[0] for l in open(tl) if l.strip()})
+    fields = [a for c in cats if "minerva" not in os.path.basename(c).lower() for a in ("--field", f"{c}=REHEARSAL")]
+    r = subprocess.run([sys.executable, "-m", "minerva_nss.production_run.run_manifest", "write",
+                        "--tasklist", tl, "--results-root", env["RESULTS_ROOT"], "--run", run,
+                        "--base", base or NSS, "--allow-dirty", "--out", path, *fields, *options],
+                       capture_output=True, text=True, cwd=base or NSS, env=env)
+    if r.returncode != 0:
+        raise SystemExit(f"rehearsal: could not write the manifest for {tl}:\n{r.stdout}{r.stderr}")
+    return path
+
+
+def code_path(path, base=NSS):
+    """A task list's catalogue path, resolved against the code folder."""
+    return path if os.path.isabs(path) else os.path.join(base, path)
+
+
+def manifest_tasklist(src, dst, base=NSS):
+    """A copy of task list src with only the lines a manifest takes (id in its catalogue with
+    use_phot = 1); how many lines were left out."""
+    sys.path.insert(0, NSS)
+    from minerva_nss.production_run import run_manifest as RM
+    lines = [l for l in open(src) if l.strip()]
+    sel = {c: RM.catalog_selection(RM.resolve(c, base))[0] for c in {l.split()[0] for l in lines}}
+    norm = RM._id_normaliser()
+    keep = [l for l in lines if sel[l.split()[0]].get(norm(l.split()[1])) == 1]
+    open(dst, "w").writelines(keep)
+    return len(lines) - len(keep)
 
 
 def base_env(work, tl, run, chunk):
     env = dict(os.environ)
     env.update({
         "NSS_ROOT": NSS, "NSS_ENV": f"{work}/env/nss", "EFSPS_ENV": f"{work}/env/efsps",
-        "EFSPS_SRC": f"{work}/efsps_src", "EFSPS_LIB": f"{work}/lib/slim", "EFSPS_PARENT": f"{work}/efsps_src",
+        "EFSPS_SRC": f"{work}/efsps_src", "EFSPS_LIB": f"{work}/lib/slim",
         "CURC_LB_BIN": f"{HERE}/bin", "PATH": f"{HERE}/bin:{os.environ['PATH']}",
-        "FAKE_SLURM": f"{work}/slurm", "TIMEV": " ", "EXTRA": "", "TASKLIST": tl, "RUN": run,
+        "FAKE_SLURM": f"{work}/slurm", "TIMEV": " ", "EXTRA": "--full-npz", "TASKLIST": tl, "RUN": run,
         "RESULTS_ROOT": f"{work}/results", "CHUNK": str(chunk), "LOCAL_BASE": f"{work}/node_local",
         "SHM_BASE": f"{work}/shm", "SLURM_ARRAY_JOB_ID": ARRAY,
         "LB_WORKERS": "4", "FAKE_SPEC_S": "1.5", "POLL_S": "1", "WORKER_FITS": "4", "LB_SLOTS": "4",
@@ -95,6 +151,7 @@ def base_env(work, tl, run, chunk):
         "TRAP_PACK_S": "30", "MIN_RUN_S": "30", "PACK_TIMEOUT": "60", "SHARED_TIMEOUT": "20", "PREPARE_TIMEOUT": "60",
     })
     env.pop("SLURM_SCRATCH", None)
+    env["MANIFEST"] = write_manifest(work, tl, run, env, options=("--full-npz",))   # full .npz: postprocessing reruns
     return env
 
 
@@ -209,7 +266,8 @@ def scenario(work, name, k, env_all, chaos_until=99, killwait=10.0):
 
 def checker(el, runs=None):
     cmd = [sys.executable, f"{NSS}/blanca/check_restart_test.py", "--root", NSS, "--run", "restart_test",
-           "--tasklist", el.tl, "--results-root", f"{el.work}/results", "--out", el.out]
+           "--tasklist", el.tl, "--results-root", f"{el.work}/results", "--out", el.out,
+           "--expect-bad-input", str(getattr(el, "expect_bad_input", 1))]
     if runs:
         cmd += ["--runs", runs]
     return subprocess.run(cmd, capture_output=True, text=True)
@@ -329,8 +387,94 @@ def run_chaos(a):
                             "a CHAOS stage gave up")
     ok = check_not_designed(short[3], ok, "restart 1 ended without any of the test's own requeues",
                             "0a no real preemption", "a real preemption", in_out=False)
+    ok = run_manifest_runs(work, ok)
     print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
+
+
+def run_once(el, max_s=300.0):
+    """Start el and drive it until it ends (requeues included); how its last run ended."""
+    el.start()
+    t0 = time.time()
+    while True:
+        st = el.step()
+        if st is not None:
+            return st
+        if time.time() - t0 > max_s:
+            return el._stop("STOPPED")
+        time.sleep(0.2)
+
+
+def submission(work, name, env, array, jid):
+    """Element 0 submitted as array job `array` (job id jid) with env."""
+    el = Element(work, dict(env, SLURM_ARRAY_JOB_ID=array), 0, 10.0, lambda r: 1800.0, lambda r: {},
+                 log=lambda m: print(f"({name}) {m}", flush=True))
+    el.ref, el.jid, el.out = f"{array}_0", jid, f"{work}/out/nss_tasklist_{array}_0.out"
+    return el
+
+
+def run_manifest_runs(work, ok):
+    """The run manifest's two runs (module docstring): resubmit and foreign."""
+    sys.path.insert(0, HERE)
+    import fake_outputs as FO
+    from minerva_nss.utils import fit_stem
+    # resubmit: finished under manifest A; then manifest B for the same RUN; then RUN only
+    w = os.path.join(work, "resubmit")
+    tl = setup(w, 4, 1)
+    env = dict(base_env(w, tl, "resubmit", 4), CHAOS="0")
+    st1 = run_once(submission(w, "resubmit", env, ARRAY, "1000"))
+    idx = os.path.join(w, "results", "resubmit", "shards", "0000001-0000004.idx.json")
+    idx1 = open(idx).read() if os.path.exists(idx) else ""
+    m_b = write_manifest(w, tl, "resubmit", env, out="manifest_b.json", options=("--full-npz", "--n-live", "500"))
+    el2 = submission(w, "resubmit", dict(env, MANIFEST=m_b), "997", "3001")
+    st2 = run_once(el2)
+    out2 = open(el2.out).read()
+    idx2 = open(idx).read() if os.path.exists(idx) else ""
+    run_copy = json.load(open(os.path.join(w, "results", "resubmit", "manifest.json")))
+    env3 = {k: v for k, v in env.items() if k != "MANIFEST"}
+    el3 = submission(w, "resubmit", env3, "996", "3002")
+    st3 = run_once(el3)
+    out3 = open(el3.out).read()
+    idx3 = open(idx).read() if os.path.exists(idx) else ""
+    ran3 = glob.glob(f"{w}/node_local/nss_996_0_r*/work/*/worker*.log")
+    ok = show("resubmit: one run, one manifest", [
+        ("the run under manifest A ended COMPLETED with its 4 fits packed", st1 == "COMPLETED"
+         and len(json.loads(idx1 or "{}").get("fits", {})) == 4, st1),
+        ("resubmitted with manifest B: exit 9, nothing refitted (the shard unchanged)",
+         st2 == "FAILED:9" and "is not this run's manifest" in out2 and idx2 == idx1, st2),
+        ("the run folder keeps manifest A", run_copy["sha256"] == json.load(open(env["MANIFEST"]))["sha256"], ""),
+        ("resubmitted with RUN only: runs under the run folder's copy, exit 0, nothing refitted",
+         st3 == "COMPLETED" and f"manifest {w}/results/resubmit/manifest.json" in out3 and idx3 == idx1
+         and not ran3, f"{st3}; {len(ran3)} worker log(s)"),
+    ], ok)
+    # foreign: a fit made under another manifest, and one from before manifests, in the run folder
+    w = os.path.join(work, "foreign")
+    tl = setup(w, 4, 1)
+    env = dict(base_env(w, tl, "foreign", 4), CHAOS="0")
+    man = json.load(open(env["MANIFEST"]))
+    d = os.path.join(w, "results", "foreign", "production")
+    os.makedirs(d)
+    FO.write_json(os.path.join(d, fit_stem("100002", "production", 0, "bb_mb") + ".json"),
+                  {"status": "ok", "logZ": 1.0, "manifest": {"sha256": "f" * 64, "run": "elsewhere"},
+                   "photometry": {"band_set": "bb_mb"},
+                   "prior": {"file_sha256": man["defines"]["priors"]["production"]["sha256"]}})
+    FO.write_json(os.path.join(d, fit_stem("100003", "production", 0) + ".json"), {"status": "ok", "logZ": 1.0})
+    el = submission(w, "foreign", env, ARRAY, "1000")
+    st = run_once(el)
+    out = open(el.out).read()
+    ran = glob.glob(f"{w}/node_local/*/work/*/worker*.log")
+    r = subprocess.run([sys.executable, "-m", "minerva_nss.production_run.pipeline_status", "--root", NSS,
+                        "--run", "foreign", "--tasklist", tl, "--results-root", f"{w}/results"],
+                       capture_output=True, text=True, cwd=NSS)
+    listed = [l for l in r.stdout.splitlines() if l.strip().startswith("OTHER_MANIFEST")]
+    ok = show("foreign: results under another manifest", [
+        ("the element stopped (exit 9) before any fit", st == "FAILED:9" and "another manifest" in out
+         and not ran, f"{st}; {len(ran)} worker log(s)"),
+        ("by hand: both listed as OTHER_MANIFEST, exit 19", r.returncode == 19 and len(listed) == 2
+         and any("100002" in l for l in listed) and any("100003" in l for l in listed),
+         f"exit {r.returncode}: {listed}"),
+    ], ok)
+    return ok
 
 
 def run_load(a):
@@ -339,12 +483,12 @@ def run_load(a):
     env = base_env(work, tl, "load_test", a.k)
     env["PACK_EVERY"] = str(a.pack_every)
     if a.mode == "real":                       # the real fits and spectra; only Slurm and lb faked
-        tl = os.path.abspath(a.tasklist)
+        tl = real_tasklist(a, work)
         n_lines = sum(1 for l in open(tl) if l.strip())
         a.n, a.k = -(-n_lines // a.k), a.k
-        env.update(TASKLIST=tl, NSS_ENV=a.nss_env, EFSPS_ENV=a.efsps_env, EFSPS_SRC=a.efsps_src,
-                   EFSPS_LIB=a.efsps_lib, EFSPS_PARENT=a.efsps_parent, EXTRA=a.extra, FIT_BUDGET_S="600",
-                   LB_WORKERS=str(a.workers), LB_SLOTS=str(a.workers))
+        real_env(a, env)
+        env.update(TASKLIST=tl)
+        env["MANIFEST"] = write_manifest(work, tl, "load_test", env, options=shlex.split(a.manifest_options))
     crash = f"{work}/slurm/crash_first_drain"
     if a.mode == "load":                       # element 0's first spectra drain dies at import
         open(crash, "w").close()
@@ -398,6 +542,16 @@ def run_load(a):
     return 0 if ok else 1
 
 
+def real_tasklist(a, work):
+    """--tasklist as a manifest takes it (manifest_tasklist), in work."""
+    tl = os.path.join(work, "tasks_real.txt")
+    n = manifest_tasklist(os.path.abspath(a.tasklist), tl)
+    if n:
+        print(f"{n} line(s) of {a.tasklist} left out: their id is not in the catalogue with use_phot = 1 "
+              "(a manifest refuses them)", flush=True)
+    return tl
+
+
 def real_env(a, env):
     """The real fitter and spectra in env (only Slurm and lb faked)."""
     env.update(NSS_ENV=a.nss_env, EFSPS_ENV=a.efsps_env, EFSPS_SRC=a.efsps_src, EFSPS_LIB=a.efsps_lib,
@@ -411,10 +565,13 @@ def run_real_chaos(a):
     on --tasklist (blanca/restart_test_tasks.txt), as on Blanca (4 lb slots, WORKER_FITS 10); runs
     get 3600 s (restart 4: 70 s, the watchdog). Then check_restart_test.py."""
     el = scenario(a.work, "real", 1, {})
-    tl = os.path.abspath(a.tasklist)
+    tl = real_tasklist(a, el.work)
     k = sum(1 for l in open(tl) if l.strip())
     el.env_all.update(real_env(a, dict(el.env_all)), TASKLIST=tl, CHUNK=str(k), WORKER_FITS="10")
+    el.env_all["MANIFEST"] = write_manifest(el.work, tl, "restart_test", el.env_all,
+                                            options=shlex.split(a.manifest_options))
     el.env, el.tl = el.env_all, tl
+    el.expect_bad_input = sum(1 for l in open(tl) if l.split()[1] == "9999999")
     el.limits = lambda r: 70.0 if r == 4 else 3600.0
     first = el.extra_env                       # restart 4 (70 s here) must still start a pass, whose
     el.extra_env = lambda r: dict(first(r), **({"FIT_BUDGET_S": "10"} if r == 4 else {}))   # scan hangs
@@ -435,57 +592,41 @@ def run_real_chaos(a):
 
 
 def run_missing(a):
-    """A catalogue that is not there (the real fitter): --n-missing task lines name a missing
-    catalogue, followed by the first --n-good lines of --tasklist. Every fit of the missing one
-    fails inside its worker (the worker goes on to its next fit); that is most of the pass, so
-    the circuit breaker trips (no failure recorded), the finished fits are packed, the element
-    requeues once, trips again and stops with exit 6."""
+    """A catalogue that went missing after the run's manifest was written (the real setup): the
+    manifest names a copy of --tasklist's first catalogue, with its first --n-missing lines, and
+    the first --n-good lines of --tasklist; the copy is removed before the job starts. The
+    element's start check finds the catalogue missing and stops it (exit 9) before any fit: no
+    fit runs, no failure is recorded, nothing is packed."""
     w = a.work
-    tl = os.path.join(w, "tasks_missing.txt")
     setup(w, 1, 1)
-    good = [l for l in open(a.tasklist) if l.strip() and not l.split()[1].startswith("9999999")][:a.n_good]
+    src = real_tasklist(a, w)
+    lines = [l for l in open(src) if l.strip()]
+    cat0 = lines[0].split()[0]
+    gone = os.path.join(w, "minerva_missing_catalogue" + os.path.splitext(cat0)[1])
+    shutil.copy(code_path(cat0), gone)
+    tl = os.path.join(w, "tasks_missing.txt")
     with open(tl, "w") as fh:
-        for j in range(a.n_missing):
-            fh.write(f"minerva_missing_catalogue.fits {1000001 + j} production 0\n")
-        fh.writelines(good)
-    k = a.n_missing + len(good)
+        fh.writelines([f"{gone} {' '.join(l.split()[1:])}\n" for l in lines if l.split()[0] == cat0][:a.n_missing])
+        fh.writelines(lines[:a.n_good])
+    k = sum(1 for l in open(tl) if l.strip())
     env = real_env(a, base_env(w, tl, "missing_catalogue", k))
     env["TASKLIST"] = tl
+    env["MANIFEST"] = write_manifest(w, tl, "missing_catalogue", env, options=shlex.split(a.manifest_options))
+    os.remove(gone)
     el = Element(w, env, 0, a.killwait, lambda r: 3600.0, lambda r: {})
     el.start()
     t0 = time.time()
     while el.step() is None and time.time() - t0 < a.max_s:
         time.sleep(0.5)
     out = open(el.out).read()
-    sys.path.insert(0, NSS)
-    from minerva_nss.production_run import pipeline_status as PS
-    r = PS.Run(NSS, "missing_catalogue", tl, results_root=f"{w}/results")
-    states, fails = {}, {}
-    for line in r.lines:
-        f = r.classify(line, spectra=True, max_fails=10 ** 9)
-        states[os.path.basename(f.stem)] = f.state
-        fails[os.path.basename(f.stem)] = r.fails(f.stem)
-    nfail = {b: s.get("fits", 0) for b, s in fails.items() if s.get("fits", 0)}
-    wlogs = glob.glob(f"{w}/node_local/*/work/*/worker*.log")
-    went_on = [p for p in wlogs if re.search(r"rc 1 .*\n(.*\n)*.* rc 0 ", open(p).read())]
-    fit_logs = glob.glob(f"{w}/node_local/*/res/*/100000[1-9]_production_seed0.log")
-    why = ""
-    for p in fit_logs:
-        tb = [l for l in open(p) if "Error" in l or "error" in l]
-        if tb:
-            why = tb[-1].strip()[:200]
-            break
-    good_b = [f"{l.split()[1]}_{l.split()[2]}_seed{l.split()[3]}" for l in good]
-    ok = show("a missing catalogue (real fitter)", [
+    fit_logs = glob.glob(f"{w}/node_local/*/res/*/*_seed*.log")
+    state_files = glob.glob(f"{w}/results/missing_catalogue/.state/*_seed*.json")
+    ok = show("a catalogue missing at the job's start (real setup)", [
         ("runs", True, " ".join(f"r{x}:{s}({t}s)" for x, s, t in el.ends)),
-        ("why a fit of the missing catalogue failed (its log)", bool(why), why),
-        ("the circuit breaker tripped, then tripped again: exit 6", el.ends and el.ends[-1][1] == "FAILED:6"
-         and out.count("CIRCUIT BREAKER") >= 2, f"{out.count('CIRCUIT BREAKER')} trips"),
-        ("no failure recorded for any fit (the breaker records none)", not nfail, str(nfail)),
-        (f"the {len(good_b)} good fits finished and packed (DONE)", all(states.get(b) == "DONE" for b in good_b),
-         {b: states.get(b) for b in good_b}),
-        ("a worker went on to a good fit after a failed one (rc 1 then rc 0 in one worker's log)",
-         bool(went_on), f"{len(went_on)} worker log(s)"),
+        ("the start check names the missing catalogue", "minerva_missing_catalogue" in out and "not found" in out, ""),
+        ("the element stopped with exit 9, once", [e[1] for e in el.ends] == ["FAILED:9"], ""),
+        ("no fit ran, no failure recorded, nothing packed", not fit_logs and not state_files
+         and not glob.glob(f"{w}/results/missing_catalogue/shards/*.tar"), f"{len(fit_logs)} fit log(s)"),
     ], True)
     print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
@@ -497,10 +638,13 @@ def main():
     p.add_argument("--mode", choices=("chaos", "load", "real", "real-chaos", "missing"), default="chaos",
                    help="real: --tasklist's fits with the real run_fits.py and generate_spectra.py; real-chaos: "
                         "the restart test with them; missing: a missing catalogue with them")
-    p.add_argument("--n-missing", type=int, default=6, help="missing: lines naming the missing catalogue")
+    p.add_argument("--n-missing", type=int, default=6, help="missing: lines naming the missing catalogue's copy")
     p.add_argument("--n-good", type=int, default=2, help="missing: good lines from --tasklist")
     p.add_argument("--tasklist", help="real: the task list (catalogue paths relative to the code folder)")
     p.add_argument("--extra", default="--no-full-npz", help="real: EXTRA, extra run_fits.py options")
+    p.add_argument("--manifest-options", default="",
+                   help="real: options of `run_manifest write` (sampler and product settings: an EXTRA "
+                        "option the manifest fixes must be given here too)")
     p.add_argument("--workers", type=int, default=4, help="real: fake lb's workers")
     p.add_argument("--nss-env", default=os.path.dirname(os.path.dirname(sys.executable)))
     p.add_argument("--efsps-env", default=None)

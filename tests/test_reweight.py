@@ -25,7 +25,8 @@ UNCOVER test galaxy only to build the fitter's own model; ~1 min). Runs from any
  6. the command line on a synthetic folder of three fake fits (a stored prior record and a store
     each; one fine, one timed out, one whose posterior the new prior barely overlaps) and on the
     same fits packed into a shard: the table, the refit list in the job scripts' format, the
-    --write-weights files.
+    --write-weights files; with the stores inside _post.h5 files instead (format 4), the same
+    table.
 """
 import csv
 import json
@@ -391,6 +392,33 @@ ids3 = [r["id"] for r in csv.DictReader(open(out3))]
 refit3 = open(os.path.join(tmp, "refit_tophat.txt")).read()
 check("6h a bad-input fit (folder of files) is left out of the table and the refit list",
       "1000004" not in ids3 and "1000004" not in refit3 and len(ids3) == 3, f"{ids3}")
+
+# format 4: the store inside the _post.h5 (no _draws.npz), as a folder and as a shard
+import h5py                                                    # noqa: E402
+import shutil                                                  # noqa: E402
+fits4 = os.path.join(tmp, "fits4")
+os.makedirs(fits4)
+for s in stems:
+    b = os.path.join(fits4, os.path.basename(s))
+    shutil.copy(s + ".json", b + ".json")
+    with np.load(s + "_draws.npz") as z, h5py.File(b + "_post.h5", "w") as f4:
+        PS.write_store_h5(f4.create_group(PS.H5_GROUP), {k: z[k] for k in z.files},
+                          float(z["logZ"]), float(z["logZ_err"]))
+out4 = os.path.join(tmp, "t4.csv")
+RW.main([fits4, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out4])
+tab4 = list(csv.DictReader(open(out4)))
+sd4 = os.path.join(tmp, "run4", "shards")
+os.makedirs(sd4)
+tarp4, idxp4 = SH.paths(sd4, SH.shard_name(1, 3))
+SH.append(tarp4, idxp4, [(os.path.basename(s), {"state": "DONE", "spectra": False, "prior": "production",
+                                                "logZ": -50.0},
+                          [(suf, os.path.join(fits4, os.path.basename(s)) + suf)
+                           for suf in (".json", "_post.h5")]) for s in stems], job="t")
+RW.main([sd4, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out4])
+tab4s = list(csv.DictReader(open(out4)))
+key = lambda tb: [(r["stem"], r["ess"], r["refit"], r["z50"], r["dlogZ"]) for r in tb]
+check("6i the store read from the _post.h5 (format 4; folder and shard): the same table",
+      key(tab4) == key(tab) and key(tab4s) == key(tab))
 
 print(f"({time.time() - T0:.0f} s)")
 print("RESULT: " + ("PASS" if not FAILS else "FAIL"))

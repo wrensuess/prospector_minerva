@@ -9,7 +9,7 @@
 # fits are picked by id prefix (UDS ids start with 1, COSMOS with 2; the field is read from the
 # catalogue's name, any case), because make_catalog.py
 # needs one band set per catalogue. One catalogue per seed (seed s = the fits *_seed<s>_post.h5).
-# Output: RESULTS_ROOT/<RUN>/catalog/<catalogue stem>_seed<s>/ (quant/sfh/chains/spec h5 and
+# Output: RESULTS_ROOT/<RUN>/catalog/<catalogue stem>_seed<s>/ (quant_, sfh_ h5, chains_, spec_ parts and
 # sps_catalog/*.fits), and RESULTS_ROOT/<RUN>/catalog/fit_report.txt (pipeline_status.py's count of
 # every fit's state, damaged shards, BAD_INPUT and given-up fits, and the fits not done). The fits
 # are read from the shards (read in place, never unpacked) and from the per-file layout of runs

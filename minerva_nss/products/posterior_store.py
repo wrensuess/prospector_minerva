@@ -1,4 +1,8 @@
-"""The stored posterior of one fit, `<id>_<tag>_draws.npz`, and the one reader for it.
+"""The stored posterior of one fit, and the one reader for it.
+
+Where it is: the group `posterior/` of the fit's `<id>_<tag>_post.h5` (postprocess.py), or, for a
+fit without a _post.h5 (run_fits.py --no-postprocess, or postprocessing failed), the file
+`<id>_<tag>_draws.npz`. Both hold the same arrays.
 
 What is stored (format "weighted_store_v1", written by run_fits.py --save-draws N)
 ---------------------------------------------------------------------------------
@@ -18,26 +22,38 @@ at most half a step: about 1e-5 of the column's range), log L (float32) and the 
 (float32). Also: the parameter names, the fit's log Z and its error, beta, the number of
 samples the fit had (n_source) and the seed. About 50 bytes a sample after compression.
 
+In a _post.h5 each row also carries the quantities derived from it (DERIVED: surviving stellar
+mass, mass-weighted age and the SFRs over 10, 30 and 100 Myr, quantised the same way) and its
+photometric log-likelihood at its own mass (loglike, float32); the reader adds the sSFRs.
+
 How to use it
 -------------
 ALWAYS through this module: the rows are NOT equal-weight draws.
 
     from minerva_nss.products.posterior_store import load_draws
-    d = load_draws("<id>_<tag>_draws.npz")       # also a shard member's bytes, or an open file
+    d = load_draws("<id>_<tag>_post.h5")         # or _draws.npz; also a shard member's bytes,
+                                                  # an open file or an open h5py file
     d.percentiles("zred", (16, 50, 84))           # weighted, as the fit summary computes them
     d.solutions()                                 # redshift solutions with their weights
     d.pz(edges)                                   # p(z) on a grid
     d.mean("logmass"), d.std("logmass"), d.ess()  # weighted mean / sd, Kish effective size
     x = d.equal_weight_draws(4000)                # plain equal-weight draws, for unweighted code
+    d.percentiles("stellar_mass")                 # a derived quantity (a _post.h5 only)
+
+    draws = read_draws("<id>_<tag>_post.h5")      # the file's 1,000 equal-weight draws, as a dict
+
+Without this module, a _post.h5 column is decoded as value = lo + q (hi - lo) / 65535, then
+10**value where log_scale is set (the group's attrs "decode" says the same).
 
 Equal-weight draws files (OLD_FORMAT: 4,000 float32 draws, keys draws, names, logZ, logZ_err)
 are read by the same reader with equal weights; for them equal_weight_draws() with no n returns
 the stored rows exactly, so numbers computed from them do not change.
 
-The fitter writes this file; this module needs only numpy (no JAX, no efsps), so studies,
-products and status tools all read it the same way.
+The fitter writes the store; this module needs only numpy and h5py (no JAX, no efsps), so
+studies, products and status tools all read it the same way.
 """
 import io
+import json
 import math
 import os
 
@@ -52,6 +68,23 @@ QMAX = 65535
 #: the store's random numbers: numpy Generator seeded from (fit seed, this offset), a stream of
 #: its own (no JAX key, no other generator of the fit is touched)
 SEED_OFFSET = 20261209
+#: the store of the job scripts (run_fits.py --save-draws, --draws-beta defaults)
+DEFAULT_N, DEFAULT_BETA = 2000, 0.7
+#: a _post.h5's group holding the store
+H5_GROUP = "posterior"
+#: quantities derived from each row (postprocess.py), stored with the row in a _post.h5: name ->
+#: (quantised in log10, meaning)
+DERIVED = {"stellar_mass": (False, "log10 surviving stellar mass, Msun"),
+           "mwa": (True, "formed-mass-weighted age, Gyr"),
+           "sfr_10myr": (True, "SFR averaged over the last 10 Myr, Msun/yr"),
+           "sfr_30myr": (True, "SFR averaged over the last 30 Myr, Msun/yr"),
+           "sfr_100myr": (True, "SFR averaged over the last 100 Myr, Msun/yr")}
+SFR_KEYS = ("sfr_10myr", "sfr_30myr", "sfr_100myr")
+#: log10 columns the draws carry for the linear parameters (postprocess.py, make_catalog.py)
+LOG_OF = {"log_fagn": "fagn", "log_agn_tau": "agn_tau", "log_duste_gamma": "duste_gamma"}
+DECODE = ("value = lo + q * (hi - lo) / 65535 per column, then 10**value where log_scale is 1; "
+          "rows are weighted (exp(logw)), not equal-weight draws. "
+          "Reader: minerva_nss.products.posterior_store.load_draws")
 #: SOL_* : the redshift-solution finder's constants (those of studies/seed_noise.py)
 SOL_BIN, SOL_SEP, SOL_DIP, SOL_WMIN = 0.02, math.log10(1 + 0.15), 0.5, 0.02
 
@@ -180,6 +213,67 @@ def write_store(path, store, logZ=np.nan, logZ_err=np.nan):
     return os.path.getsize(path)
 
 
+def quantise_columns(cols, log_names=()):
+    """{name: (n,) values} -> (q (n, k) uint16, lo, hi, log_scale), as the store's columns."""
+    parts = [_quantise(v, k in log_names) for k, v in cols.items()]
+    return (np.stack([c[0] for c in parts], axis=1), np.array([c[1] for c in parts], float),
+            np.array([c[2] for c in parts], float), np.array([c[3] for c in parts], bool))
+
+
+def write_store_h5(g, store, logZ=np.nan, logZ_err=np.nan, derived=None, loglike=None):
+    """The store into the open h5py group g (H5_GROUP of a _post.h5): the npz's arrays as
+    datasets, its scalars as attrs. derived: {DERIVED name: (n,)} for each row, and loglike (n,)
+    the row's photometric log-likelihood at its own mass (postprocess.py)."""
+    n = int(np.asarray(store["q"]).shape[0])
+
+    def put(name, data):                     # one chunk per dataset: compresses best
+        data = np.asarray(data)
+        g.create_dataset(name, data=data, chunks=data.shape, compression="gzip", shuffle=True)
+    g.attrs.update({"format": str(store["format"]), "names": json.dumps(list(map(str, store["names"]))),
+                    "beta": float(store["beta"]), "n_source": int(store["n_source"]),
+                    "seed": int(store["seed"]),
+                    "logZ": np.nan if logZ is None else float(logZ),
+                    "logZ_err": np.nan if logZ_err is None else float(logZ_err),
+                    "decode": DECODE})
+    put("q", np.asarray(store["q"], np.uint16))
+    g.create_dataset("lo", data=np.asarray(store["lo"], float))
+    g.create_dataset("hi", data=np.asarray(store["hi"], float))
+    g.create_dataset("log_scale", data=np.asarray(store["log_scale"]).astype(np.uint8))
+    put("logl", np.asarray(store["logl"], np.float32))
+    g["logl"].attrs["meaning"] = "the fit's log-likelihood (mass integrated out)"
+    put("logw", np.asarray(store["logw"], np.float32))
+    if derived is not None:
+        if set(derived) != set(DERIVED) or any(np.shape(v) != (n,) for v in derived.values()):
+            raise ValueError(f"derived needs {list(DERIVED)} with {n} rows each")
+        q, lo, hi, ls = quantise_columns({k: derived[k] for k in DERIVED},
+                                         [k for k, (lg, _) in DERIVED.items() if lg])
+        put("derived_q", q)
+        g.create_dataset("derived_lo", data=lo)
+        g.create_dataset("derived_hi", data=hi)
+        g.create_dataset("derived_log_scale", data=ls.astype(np.uint8))
+        g["derived_q"].attrs["names"] = json.dumps(list(DERIVED))
+        g["derived_q"].attrs["meaning"] = json.dumps({k: m for k, (_, m) in DERIVED.items()})
+    if loglike is not None:
+        put("loglike", np.asarray(loglike, np.float32))
+        g["loglike"].attrs["meaning"] = ("photometric log-likelihood at the row's own mass "
+                                         "(efsps-photfit FitModel.loglike), no prior")
+
+
+def store_arrays_h5(g):
+    """The store's arrays (as the npz holds them) from the h5py group g."""
+    a = g.attrs
+    return {"format": str(a["format"]), "names": np.array(json.loads(a["names"])),
+            "q": g["q"][()], "lo": g["lo"][()], "hi": g["hi"][()],
+            "log_scale": g["log_scale"][()].astype(bool), "logl": g["logl"][()],
+            "logw": g["logw"][()], "beta": float(a["beta"]), "n_source": int(a["n_source"]),
+            "seed": int(a["seed"]), "logZ": float(a["logZ"]), "logZ_err": float(a["logZ_err"])}
+
+
+def storage_bytes(g):
+    """Bytes the datasets of the h5py group g take in the file (compressed)."""
+    return int(sum(g[k].id.get_storage_size() for k in g))
+
+
 def describe(store, nbytes=None):
     """The fit JSON's "draws" section: format, n, beta, n_source, ess_own, bytes."""
     v = np.exp(np.asarray(store["logw"], float))
@@ -195,11 +289,15 @@ class PosteriorDraws:
 
     format: FORMAT or OLD_FORMAT; names (list); values (N, d) (an OLD_FORMAT file's stored array
     as it is, float32); weights (N,) normalised; logl (N,) or None (OLD_FORMAT); logZ, logZ_err;
-    beta, n_source, seed (None for OLD_FORMAT); nbytes (file size, if read from a file)."""
+    beta, n_source, seed (None for OLD_FORMAT); nbytes (file size, if read from a file); extra
+    {name: (N,)}: from a _post.h5, the DERIVED quantities, ssfr_10myr/30myr/100myr (1/yr) and
+    loglike, read by name like the parameters but not part of values."""
 
     def __init__(self, names, values, weights=None, logl=None, fmt=FORMAT, logZ=np.nan,
-                 logZ_err=np.nan, beta=None, n_source=None, seed=None, nbytes=None):
+                 logZ_err=np.nan, beta=None, n_source=None, seed=None, nbytes=None, extra=None):
         self.names = [str(x) for x in names]
+        #: per-row quantities that are not parameters (a _post.h5's derived columns and loglike)
+        self.extra = dict(extra or {})
         self.values = values
         n = values.shape[0]
         if weights is None:
@@ -228,11 +326,13 @@ class PosteriorDraws:
             raise KeyError(f"no parameter {name!r} (have {self.names})") from None
 
     def column(self, name):
-        """One parameter's stored values (row order; use with .weights)."""
+        """One parameter's (or extra quantity's) stored values (row order; use with .weights)."""
+        if name not in self.names and name in self.extra:
+            return self.extra[name]
         return self.values[:, self.index(name)]
 
     def has(self, name):
-        return name in self.names
+        return name in self.names or name in self.extra
 
     @property
     def equal_weights(self):
@@ -243,7 +343,7 @@ class PosteriorDraws:
         """The same rows with other weights (e.g. re-weighted to another prior)."""
         return PosteriorDraws(self.names, self.values, weights, self.logl, self.format,
                               self.logZ, self.logZ_err, self.beta, self.n_source, self.seed,
-                              self.nbytes)
+                              self.nbytes, self.extra)
 
     # -- weighted statistics -------------------------------------------------------------
     def ess(self):
@@ -299,13 +399,21 @@ class PosteriorDraws:
             if self.equal_weights:
                 return self.values
             n = N
-        n = int(n)
         rng = np.random.default_rng(seed)
+        k = self._systematic_rows(int(n), rng)
+        return self.values[rng.permutation(k)]
+
+    def equal_weight_rows(self, n, seed=0):
+        """Sorted row numbers of n equal-weight draws: the rows equal_weight_draws(n, seed) takes
+        (systematic resampling, numpy Generator from `seed`), in row order. A _post.h5 stores
+        those of its draws (draws/rows; read_draws)."""
+        return np.sort(self._systematic_rows(int(n), np.random.default_rng(seed)))
+
+    def _systematic_rows(self, n, rng):
         cum = np.cumsum(self.weights)
         cum /= cum[-1]
         k = np.searchsorted(cum, (rng.uniform() + np.arange(n)) / n, side="right")
-        k = np.minimum(k, N - 1)
-        return self.values[rng.permutation(k)]
+        return np.minimum(k, len(self) - 1)
 
 
 def weighted_solutions(z, w=None):
@@ -372,26 +480,101 @@ def _scalar(v, kind=float):
     return kind(v.item()) if v.size == 1 else v
 
 
+HDF5_SIGNATURE = b"\x89HDF\r\n\x1a\n"
+
+
 def load_draws(src):
-    """A fit's stored posterior -> PosteriorDraws. src: a path, bytes (e.g. a shard member), an
-    open binary file, an np.load result, a dict of arrays, or a PosteriorDraws (returned as it
-    is). Reads the store (FORMAT) and OLD_FORMAT files of equal-weight draws."""
+    """A fit's stored posterior -> PosteriorDraws. src: a _post.h5 or _draws.npz (a path, its
+    bytes, e.g. a shard member, or an open binary file), an open h5py file or group, an np.load
+    result, a dict of arrays, or a PosteriorDraws (returned as it is). Reads the store (FORMAT),
+    with its derived quantities from a _post.h5, and OLD_FORMAT files of equal-weight draws."""
     if isinstance(src, PosteriorDraws):
         return src
     nbytes = None
+    if hasattr(src, "attrs") and hasattr(src, "keys"):            # an open h5py file or group
+        return _from_h5(src)
     if isinstance(src, (str, os.PathLike)):
         nbytes = os.path.getsize(src)
+        with open(src, "rb") as fh:
+            h5 = fh.read(8) == HDF5_SIGNATURE
+        if h5:
+            import h5py
+            with h5py.File(src, "r") as f:
+                return _from_h5(f)
         with np.load(src) as z:
             return _from_arrays({k: z[k] for k in z.files}, nbytes)
     if isinstance(src, (bytes, bytearray, memoryview)):
         nbytes = len(src)
         src = io.BytesIO(bytes(src))
     if hasattr(src, "read"):
+        pos = src.tell()
+        h5 = src.read(8) == HDF5_SIGNATURE
+        src.seek(pos)
+        if h5:
+            import h5py
+            with h5py.File(src, "r") as f:
+                return _from_h5(f)
         with np.load(src) as z:
             return _from_arrays({k: z[k] for k in z.files}, nbytes)
     if hasattr(src, "files"):                    # an open NpzFile
         return _from_arrays({k: src[k] for k in src.files}, nbytes)
     return _from_arrays(dict(src), nbytes)
+
+
+def _from_h5(f):
+    """PosteriorDraws from a _post.h5 (open file) or its H5_GROUP group."""
+    g = f[H5_GROUP] if H5_GROUP in f else f
+    if "q" not in g or "format" not in g.attrs:
+        raise ValueError("this _post.h5 holds no stored posterior (a file before format 4 has it "
+                         "in the fit's _draws.npz)")
+    d = _from_arrays(store_arrays_h5(g), storage_bytes(g))
+    if "derived_q" in g:
+        names = json.loads(g["derived_q"].attrs["names"])
+        vals = _dequantise(g["derived_q"][()], g["derived_lo"][()][None, :],
+                           g["derived_hi"][()][None, :],
+                           g["derived_log_scale"][()].astype(bool)[None, :])
+        d.extra.update({k: vals[:, j] for j, k in enumerate(names)})
+        if "stellar_mass" in d.extra:
+            ms = 10.0 ** d.extra["stellar_mass"]
+            d.extra.update({"s" + k: d.extra[k] / ms for k in SFR_KEYS if k in d.extra})
+    if "loglike" in g:
+        d.extra["loglike"] = g["loglike"][()].astype(float)
+    return d
+
+
+def read_draws(f):
+    """The equal-weight draws of a _post.h5 (an open h5py file, or a path), as a dict of arrays
+    named as the file's draws/ group of format 3: every free parameter, log_fagn, log_agn_tau,
+    log_duste_gamma, zred (also for a fixed redshift), total_mass, stellar_mass, mwa, sfr and
+    ssfr (K, 3) (10, 30, 100 Myr), loglike, and rest_mags (K, 10) once generate_spectra.py has
+    run. From format 4 on they are the stored posterior's rows draws/rows (picked by
+    PosteriorDraws.equal_weight_rows); before, the file's own draws/ datasets."""
+    if isinstance(f, (str, os.PathLike)):
+        import h5py
+        with h5py.File(f, "r") as h:
+            return read_draws(h)
+    dg = f["draws"]
+    if "rows" not in dg:                                           # format 3: the draws themselves
+        return {k: dg[k][()] for k in dg}
+    if H5_GROUP not in f:
+        raise ValueError("this _post.h5 has draws/rows but no stored posterior (posterior/) to "
+                         "pick them from")
+    d = _from_h5(f)
+    rows = dg["rows"][()].astype(np.int64)
+    out = {n: d.values[rows, j] for j, n in enumerate(d.names)}
+    for lname, lin in LOG_OF.items():
+        if lin in out:
+            out[lname] = np.log10(out[lin])
+    if "zred" not in out:                                          # a fixed-redshift fit
+        out["zred"] = np.full(rows.size, float(f["percentiles/zred"][3]))
+    out["total_mass"] = out["logmass"]
+    for k in ("stellar_mass", "mwa", "loglike"):
+        out[k] = d.extra[k][rows]
+    out["sfr"] = np.stack([d.extra[k][rows] for k in SFR_KEYS], axis=1)
+    out["ssfr"] = np.stack([d.extra["s" + k][rows] for k in SFR_KEYS], axis=1)
+    if "rest_mags" in dg:
+        out["rest_mags"] = dg["rest_mags"][()]
+    return out
 
 
 def _from_arrays(d, nbytes=None):

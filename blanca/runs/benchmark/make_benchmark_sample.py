@@ -62,7 +62,7 @@ Writes (PRIVATE; MINERVA data never goes in this repo):
         tasklist_layout.sbatch), PRIOR = production
         (minerva_nss/prior_files/production.toml), SEED = 0
   <OUT>/benchmark_tasks_miri.txt                  the same lines for galaxies with n_miri > 0
-        (the MIRI run, EXTRA="--no-full-npz --include-miri")
+        (the MIRI run, band set bb_mb_miri)
 
   ~/envs/nss/bin/python blanca/runs/benchmark/make_benchmark_sample.py [--specz CSV] [--out DIR]
   (needs DarkPhoenix; ~1 min)
@@ -191,7 +191,7 @@ def field_block(field, P, sz, s1k):
     out["snr_tot"] = np.sqrt(snr2)
     # MIRI: counted only (for the BB+MB+MIRI band set); never read into a fit here
     # mophongo SUPER catalogues (2026-11-20): f_/e_<band> = mophongo, _ap = aperture; the same
-    # rule as read_photometry.py with include_miri (flag_mophongo == 0, e = max(e, e_ap))
+    # rule as read_photometry.py with band set bb_mb_miri (flag_mophongo == 0, e = max(e, e_ap))
     miri = sorted(c[len("flag_mophongo_"):] for c in names if c.startswith("flag_mophongo_"))
     cnt = np.zeros(len(rows), int)
     for b in miri:
@@ -287,7 +287,7 @@ def main():
     out.to_csv(os.path.join(a.out, "benchmark_sample.csv"), index=False, float_format="%.10g")
     with open(os.path.join(a.out, "benchmark_tasks.txt"), "w") as fh:
         fh.write("\n".join(tasks) + "\n")
-    # the MIRI run (same fits with --include-miri): only galaxies with >= 1 usable MIRI band; for
+    # the MIRI run (same fits with band set bb_mb_miri): only galaxies with >= 1 usable MIRI band; for
     # the others the no-MIRI fit is the answer (PRODUCTION_PLAN S7)
     tm = [t for t, n in zip(tasks, out.n_miri) if n > 0]
     with open(os.path.join(a.out, "benchmark_tasks_miri.txt"), "w") as fh:

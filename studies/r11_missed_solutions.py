@@ -36,11 +36,11 @@ Run (EFSPS_PARENT set, from any folder; outputs for MINERVA galaxies go outside 
       --windows 3.0:3.8 --out RESULTS_DIR
   python studies/r11_missed_solutions.py track --catalog CAT.fits --id 2187194 --seed 0 \\
       --strategy blackjax --tag blackjax_seed0 --out RESULTS_DIR --track-out RESULTS_DIR
-  python studies/r11_missed_solutions.py summary --track RESULTS_DIR/2187194_blackjax_seed0_track.npz \\
+  python studies/r11_missed_solutions.py summary --track RESULTS_DIR/2187194_blackjax_bb_mb_seed0_track.npz \\
       --windows 3.0:3.8
 
 census options: --catalog, --id, --seeds (e.g. 0-9 or 0,3,7), --out, --n-live, --n-prior-start,
---priors, --mass-coord, --include-miri, --windows (defaults: run_fits.py's). track takes every
+--priors, --mass-coord, --band-set, --windows (defaults: run_fits.py's). track takes every
 run_fits.py one-galaxy option (--out required here) plus --track-out.
 
 Test: test_r11_missed_solutions.py.
@@ -67,6 +67,7 @@ from minerva_nss.fit.sampler import prior_start, run_nss_jax                    
 from minerva_nss.fit.likelihood import phot_args                                   # noqa: E402
 from minerva_nss.fit.read_photometry import read_photometry                        # noqa: E402
 from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior   # noqa: E402
+from minerva_nss.utils import BAND_SET_NAMES                                       # noqa: E402
 
 _T0 = time.time()
 DEFAULT_WINDOWS = "3.0:3.8,9.3:9.9"
@@ -133,10 +134,10 @@ def check_z(name, z_ours, z_theta):
                            f"to {np.max(np.abs(z_ours - z_theta)):.3g}")
 
 
-def build_model(catalog, gid, priors, include_miri=False, mass_prior="tabulated"):
+def build_model(catalog, gid, priors, band_set="bb_mb", mass_prior="tabulated"):
     """The model run_fits.fit_one builds for this galaxy (its steps, the fitter's functions)."""
     cfg = read_prior_file.as_config(priors)
-    phot = read_photometry(catalog, [gid], include_miri=include_miri)[0]
+    phot = read_photometry(catalog, [gid], band_set=band_set)[0]
     cfg = cfg.resolve_redshift(catalog, phot.id)
     model = run_fits.build(phot, priors=cfg, emu=fit_engine.EMULATORS.get(phot.bands))
     fit_engine.EMULATORS.put(model.emu)
@@ -180,7 +181,7 @@ def cmd_census(a):
     if n_total <= n_live:
         raise SystemExit("--n-prior-start must exceed --n-live (the census is of the prior start)")
     windows = parse_windows(a.windows)
-    model, phot = build_model(a.catalog, a.id, a.priors, a.include_miri)
+    model, phot = build_model(a.catalog, a.id, a.priors, a.band_set)
     # the engine's sampler settings are part of its key only; the prior start does not use them
     n_inner = 32 if mass_coord == "marginal" else 130            # fit_one's defaults
     eng, _ = fit_engine.EngineRegistry().get(model, mass_coord, n_live,
@@ -347,8 +348,11 @@ def cmd_track(a, rest):
         p.error("track runs one fit: no --worker")
     if args.catalog is None or args.id is None or args.out is None:
         p.error("track needs --catalog, --id and --out")
-    args.tag = "jax" if args.tag is None else args.tag          # run_fits.main's defaults
-    args.seed = 0 if args.seed is None else args.seed
+    if args.include_miri or args.manifest:
+        p.error("track takes --band-set (no --include-miri) and no --manifest")
+    args.manifest_data = None
+    args.seed = 0 if args.seed is None else args.seed          # run_fits.main's defaults
+    args.tag = run_fits.one_galaxy_tag("jax" if args.tag is None else args.tag, args.band_set)
     pm = fit_engine.PeakMemory()
     pm.start()
     reg = TrackingRegistry()
@@ -425,7 +429,7 @@ def build_parser():
     c.add_argument("--priors", default=None, help="default: run_fits.py's (production)")
     c.add_argument("--mass-coord", choices=["cdf", "marginal"], default=None,
                    help="default: run_fits.py's")
-    c.add_argument("--include-miri", action="store_true")
+    c.add_argument("--band-set", choices=BAND_SET_NAMES, default="bb_mb")
     c.add_argument("--windows", default=DEFAULT_WINDOWS, help="z windows lo:hi,lo:hi")
     t = sub.add_parser("track", help="a fit as run_fits.py runs it, recording the live set; takes "
                                      "every run_fits.py one-galaxy option")

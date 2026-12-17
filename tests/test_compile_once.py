@@ -55,7 +55,7 @@ from minerva_nss.fit.async_update import nss_algorithm                          
 from efsps_photfit.emulator import ARSINH_A, ARSINH_B, REF_LOGMASS                 # noqa: E402
 from minerva_nss.fit.likelihood import JaxLogLike, phot_args                       # noqa: E402
 from minerva_nss.fit.mass_integrated_likelihood import MassMarginal                # noqa: E402
-from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR                            # noqa: E402
+from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR, fit_stem                  # noqa: E402
 from minerva_nss.fit.build_model import build                                      # noqa: E402
 from minerva_nss.fit.read_photometry import read_photometry                        # noqa: E402
 from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior   # noqa: E402
@@ -487,7 +487,7 @@ def run(cmd, log, env=None):
 
 
 def put(q, cat, gid, prior, seed, outdir):
-    stem = f"{gid}_{prior}_seed{seed}"
+    stem = fit_stem(gid, prior, seed, "bb_mb")          # the worker's default band set
     with open(os.path.join(q, "." + stem), "w") as fh:
         fh.write(f"{os.path.join(CATS, cat)} {gid} {prior} {seed} {outdir}\n")
     os.rename(os.path.join(q, "." + stem), os.path.join(q, stem))
@@ -670,7 +670,7 @@ def test_h(out):
     q3, pd = os.path.join(base, "q3"), os.path.join(base, "pd")
     os.makedirs(q3)
     od = os.path.join(base, "fits")
-    os.makedirs(os.path.join(od, "1_production_seed0.log"))
+    os.makedirs(os.path.join(od, "1_production_bb_mb_seed0.log"))
     put(q3, os.path.join(base, "no_such.fits"), "1", "production", 0, od)
     put(q3, os.path.join(base, "no_such.fits"), "2", "production", 0, od)
     args = NJ.build_parser().parse_args(["--worker", "--queue", q3, "--pass-dir", pd,
@@ -680,7 +680,7 @@ def test_h(out):
         rc_w = NJ.worker_main(args)
     rcs = {n: open(os.path.join(pd, n)).read().strip() for n in sorted(os.listdir(pd)) if n.endswith(".rc")}
     check("h a fit log that cannot be opened: rc 1, traceback in the worker's log, the worker goes on",
-          rc_w == 0 and rcs == {"1_production_seed0.rc": "1", "2_production_seed0.rc": "1"}
+          rc_w == 0 and rcs == {"1_production_bb_mb_seed0.rc": "1", "2_production_bb_mb_seed0.rc": "1"}
           and "IsADirectoryError" in err.getvalue() and "cannot open the fit's log" in outp.getvalue(),
           f"worker exit {rc_w}; rc files {rcs}")
 

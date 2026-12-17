@@ -15,7 +15,7 @@
 4. cost: time per likelihood row, against the standard 26-d likelihood.
 
   EFSPS_PARENT=... python tests/test_mass_integrated_likelihood.py --catalog minerva_uds_test9.fits --id 1197855 \
-      [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE]
+      [--live <diag_*.npz from diagnose_nss.py>] [--priors FILE] [--band-set bb|bb_mb|bb_mb_miri]
 """
 import argparse
 import os
@@ -31,6 +31,7 @@ import jax.numpy as jnp
 jax.config.update("jax_enable_x64", True)
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from minerva_nss.utils import BAND_SET_NAMES
 CATS = os.path.join(os.environ["NSS_PRIVATE"], "catalogs") if os.environ.get("NSS_PRIVATE") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")   # the private minerva_*.fits subsets: $NSS_PRIVATE/catalogs on the Mac, the top of nss_test/ in a Blanca bundle
 
 
@@ -116,13 +117,15 @@ def main():
     ap.add_argument("--n-acc", type=int, default=100)
     ap.add_argument("--priors", default=None,
                     help="prior file (default minerva_nss/prior_files/production.toml)")
+    ap.add_argument("--band-set", choices=BAND_SET_NAMES, default="bb_mb",
+                    help="the bands read from the catalogue (default bb_mb)")
     a = ap.parse_args()
     from minerva_nss.fit.build_model import build
     from minerva_nss.fit.read_photometry import read_photometry
     from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior
     from minerva_nss.fit.mass_integrated_likelihood import MassMarginal
     from minerva_nss.fit.jax_prior_transform import truncnorm_ppf, truncated_t2_ppf
-    model = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
+    model = build(read_photometry(a.catalog, [a.id], band_set=a.band_set)[0], priors=a.priors)
     print(model.nss_prior_config.summary_line())
     use_tabulated_mass_prior(model)
     mm = MassMarginal(model, dust_cap="none")       # the brute force has no A_V cap
@@ -303,7 +306,7 @@ def main():
         for _ in range(200):
             k_mid = np.sqrt(k_lo * k_hi)
             k_lo, k_hi = (k_mid, k_hi) if snr_k(k_mid) > target else (k_lo, k_mid)
-        mod_f = build(read_photometry(a.catalog, [a.id])[0], priors=a.priors)
+        mod_f = build(read_photometry(a.catalog, [a.id], band_set=a.band_set)[0], priors=a.priors)
         use_tabulated_mass_prior(mod_f)
         mod_f._var_obs = (k_hi * ev) ** 2 + (floor * fv) ** 2
         mmf = MassMarginal(mod_f, dust_cap="none")
