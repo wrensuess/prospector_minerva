@@ -124,10 +124,12 @@ gives an Lmod error.
     Submit each element once: a second job for the same lines while the first is still in
     `squeue` (running, pending or requeued) stops at once with exit 7 (see "Exit status").
 12. **Catalogues after the arrays: `catalog_runs.sbatch`**, with a dependency on them (it
-    reports every fit's state with `pipeline_status.py`, then builds the collected HDF5 files
-    and FITS catalogues per catalogue and seed, reading the shards in place and the per-file
-    layout of older runs); pass the arrays' `RESULTS_ROOT`:
-    `sbatch --dependency=afterany:<arrayjob> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp:blanca/runs/benchmark/pp_specz1k_tasks.txt catalog_runs.sbatch`
+    reports every fit's state with `pipeline_status.py`, then builds each field's release
+    files from the run's config, reading the shards in place); pass the arrays'
+    `RESULTS_ROOT` and the run name; `FIELDS=UDS` builds one field (one job per field):
+    `sbatch --dependency=afterany:<arrayjob> --export=ALL,RESULTS_ROOT=/scratch/alpine/$USER/nss_results,RUNS=specz1k_pp catalog_runs.sbatch`
+    A resubmitted or requeued job keeps the parts already written. A run made before
+    run configs is given as `RUNS=<run>:<task list>`.
 13. Other checks:
     - the one-core profile (`profile_nss.sbatch`) and 20 seeds of one galaxy in the production
       layout (`fullfit_layout.sbatch`) are superseded: the scripts are in `legacy/blanca/`

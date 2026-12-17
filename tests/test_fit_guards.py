@@ -287,7 +287,9 @@ def test_catalog(out, guard_dir):
                            ("1192179", "bad_input", None),
                            ("1241601", "timed_out", "old")):
         if extra is None:
-            d = dict(strict_json(os.path.join(guard_dir, f"1192179_allnan_{BS}.json")), id=gid)
+            # the all-NaN copy of part 3, as a bad-input fit of test9 (the catalogue it records)
+            d = dict(strict_json(os.path.join(guard_dir, f"1192179_allnan_{BS}.json")), id=gid,
+                     catalog=os.path.abspath(cat))
         elif extra == "old":                     # before the status field, timed out
             d = {k: v for k, v in tmpl.items() if k != "status"}
             d.update(id=gid, timed_out=True)
