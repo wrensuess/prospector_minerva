@@ -346,8 +346,8 @@ copy the shards back as they are.
 The exact commands, where results go and how to copy them back are in
 [`blanca/README.md`](blanca/README.md). Not built yet: a single driver that writes the task
 list from a catalogue and submits only what is missing (plan task O2); until then the task
-list and array ranges are made by hand. `catalog_runs.sbatch` so far knows only the UDS and
-COSMOS fields (it picks a catalogue's fits by id prefix). The packed layout passes every test on the Mac and was run
+list and array ranges are made by hand. `catalog_runs.sbatch` builds each field of a run from
+the run config's catalogues, and a second submission carries on where the first stopped. The packed layout passes every test on the Mac and was run
 twice on Blanca, 100 elements and 2,000 fits each (2026-12-07): short fits first (36 min),
 then production-length fits (32 min; postprocessing 2.7 s per fit; all fits done with
 spectra). Each job asks for 40 GB of memory (4 spectra and 16 fits at their measured peaks);

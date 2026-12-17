@@ -13,11 +13,12 @@ Per parameter:
   R-hat   max(bulk, folded). Accept < 1.01 (PRODUCTION_PLAN.md §3); warn above 1.04
           (scatter twice the accepted level: sqrt(1 + 0.28^2)).
 
-Redshift solutions: the main solution is zref +- 0.3 (1 + zref), zref = the pooled median
-of the fits' redshift draws that lie in the densest solution. Per fit, the weight of the
-main solution; across fits, its mean and scatter (this is where runs disagree on how much
-the secondary solutions count). Then R-hat again inside the main solution only, from the
-fits with at least MIN_IN draws there: does the main solution converge on its own?
+Redshift solutions: found on the pooled draws by the products' finder (find_solutions); per
+fit, each solution's weight, and across fits its mean and scatter (this is where runs disagree
+on how much the secondary solutions count). The main solution is zref +- 0.3 (1 + zref), zref =
+the pooled median of the fits' redshift draws that lie in the densest solution; per fit its
+weight, then R-hat again inside it only, from the fits with at least MIN_IN draws there: does
+the main solution converge on its own?
 
   python studies/analyze_rhat.py <dir> [<dir> ...]       (e.g. results/blanca_layout_*_k130_*)
 """
@@ -28,6 +29,9 @@ import sys
 import numpy as np
 from scipy.special import ndtri
 from scipy.stats import rankdata
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from minerva_nss.products.posterior_store import solution_table  # noqa: E402
 
 OK, WARN, MIN_IN = 1.01, 1.04, 200
 
@@ -74,34 +78,15 @@ def main_solution(z):
     return float(np.median(sel))
 
 
-def find_solutions(z, min_weight=0.005, depth=0.2):
-    """Redshift solutions in pooled draws: peaks of a smoothed density in log10(1+z),
-    split at minima lower than `depth` x the smaller neighbouring peak. Returns the edges
-    (in z) between solutions and each solution's pooled median; solutions holding less
-    than `min_weight` of the pooled draws are merged into their neighbour."""
-    x = np.log10(1 + z.ravel())
-    bins = np.arange(x.min() - 0.02, x.max() + 0.025, 0.005)
-    h, e = np.histogram(x, bins)
-    k = np.exp(-0.5 * (np.arange(-6, 7) / 2.0) ** 2)
-    s = np.convolve(h, k / k.sum(), mode="same")
-    c = 0.5 * (e[1:] + e[:-1])
-    peaks = [i for i in range(1, len(s) - 1) if s[i] >= s[i - 1] and s[i] > s[i + 1]]
-    cuts = []
-    for a, b in zip(peaks[:-1], peaks[1:]):
-        m = a + int(np.argmin(s[a:b + 1]))
-        if s[m] < depth * min(s[a], s[b]):
-            cuts.append(c[m])
-    while True:
-        edges = np.concatenate([[-np.inf], cuts, [np.inf]])
-        w = np.array([np.mean((x >= lo) & (x < hi)) for lo, hi in zip(edges[:-1], edges[1:])])
-        if len(cuts) == 0 or w.min() >= min_weight:
-            break
-        j = int(np.argmin(w))                        # merge the lightest into a neighbour
-        cuts.pop(min(j, len(cuts) - 1) if j > 0 else 0)
-    edges_z = 10 ** edges - 1
-    meds = [float(np.median(z.ravel()[(x >= lo) & (x < hi)]))
-            for lo, hi in zip(edges[:-1], edges[1:])]
-    return edges_z, meds
+def find_solutions(z):
+    """Redshift solutions in pooled draws, from the products' finder
+    (posterior_store.solution_table: neighbouring peaks are checked again after every merge,
+    so a small peak between two solutions cannot join them). Returns the edges (in z) between
+    solutions, -1 and inf at the ends, and each solution's pooled median, by increasing z.
+    Draws in a bump under the finder's 2% cut go to the solution on their side of the edge."""
+    rows = sorted(solution_table(np.ravel(z))["solutions"], key=lambda r: r["z_median"])
+    cuts = [r["z_hi"] for r in rows[:-1]]
+    return np.array([-1.0] + cuts + [np.inf]), [r["z_median"] for r in rows]
 
 
 def solution_report(D, names):

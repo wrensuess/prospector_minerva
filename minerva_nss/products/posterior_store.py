@@ -35,6 +35,7 @@ ALWAYS through this module: the rows are NOT equal-weight draws.
                                                   # an open file or an open h5py file
     d.percentiles("zred", (16, 50, 84))           # weighted, as the fit summary computes them
     d.solutions()                                 # redshift solutions with their weights
+    d.solution_table()                            # the same, with ranges and best log L
     d.pz(edges)                                   # p(z) on a grid
     d.mean("logmass"), d.std("logmass"), d.ess()  # weighted mean / sd, Kish effective size
     x = d.equal_weight_draws(4000)                # plain equal-weight draws, for unweighted code
@@ -388,6 +389,13 @@ class PosteriorDraws:
         gives exactly seed_noise.solutions."""
         return weighted_solutions(self.column(name), None if self.equal_weights else self.weights)
 
+    def solution_table(self, name="zred"):
+        """The redshift solutions of solutions() with each one's range, weighted median z, best
+        log L and number of rows, and the weight left unlisted (module function
+        solution_table)."""
+        return solution_table(self.column(name), None if self.equal_weights else self.weights,
+                              self.logl)
+
     # -- plain draws -----------------------------------------------------------------------
     def equal_weight_draws(self, n=None, seed=0):
         """(n, d) equal-weight draws. With equal weights (an OLD_FORMAT file) and n None (or n equal
@@ -416,17 +424,11 @@ class PosteriorDraws:
         return np.minimum(k, len(self) - 1)
 
 
-def weighted_solutions(z, w=None):
-    """seed_noise.solutions generalised to weights (None: equal weights, exactly the original)."""
-    z = np.asarray(z, float)
-    ok = np.isfinite(z)
-    if w is not None:
-        w = np.asarray(w, float)[ok]
-        if w.size and np.all(w == w[0]):
-            w = None                              # equal weights: exactly the unweighted finder
-    z = z[ok]
-    if z.size == 0:
-        return 0, []
+def _solution_segments(z, w):
+    """The finder of weighted_solutions, up to the segments: z (finite), w (None: equal weights)
+    -> (idx: each value's 0.02-dex bin, seg: each value's segment (solution) number, cuts: the
+    valley bin between neighbouring segments (it belongs to the left one), lo: the first bin's
+    lower edge in log10(1 + z))."""
     x = np.log10(1 + z)
     lo = math.floor(x.min() / SOL_BIN) * SOL_BIN
     nb = int(math.ceil((x.max() - lo) / SOL_BIN)) + 1
@@ -454,8 +456,28 @@ def weighted_solutions(z, w=None):
                 break
     cuts = [a + int(np.argmin(hs[a:b + 1])) for a, b in zip(peaks[:-1], peaks[1:])]
     seg = np.searchsorted(np.array(cuts), idx, side="left")  # valley bin goes left
+    return idx, seg, cuts, lo
+
+
+def _finite_weighted(z, w):
+    """(finite z, their weights or None for equal weights, the mask of finite z)."""
+    z = np.asarray(z, float)
+    ok = np.isfinite(z)
+    if w is not None:
+        w = np.asarray(w, float)[ok]
+        if w.size and np.all(w == w[0]):
+            w = None                              # equal weights: exactly the unweighted finder
+    return z[ok], w, ok
+
+
+def weighted_solutions(z, w=None):
+    """seed_noise.solutions generalised to weights (None: equal weights, exactly the original)."""
+    z, w, _ = _finite_weighted(z, w)
+    if z.size == 0:
+        return 0, []
+    _, seg, cuts, _ = _solution_segments(z, w)
     sols = []
-    for k in range(len(peaks)):
+    for k in range(len(cuts) + 1):
         m = seg == k
         if w is None:
             wk = m.sum() / z.size
@@ -467,6 +489,42 @@ def weighted_solutions(z, w=None):
             sols.append((float(zk), float(wk)))
     sols.sort(key=lambda t: -t[1])
     return len(sols), sols
+
+
+def solution_table(z, w=None, logl=None):
+    """The redshift solutions of weighted_solutions (the same finder, the same solutions and
+    weights), with more about each: a list, largest weight first, of dicts
+      z_lo, z_hi   the solution's range: from valley to valley (bin edges of the 0.02-dex
+                   histogram), and at the two ends the lowest and highest z of its rows
+      weight       its share of the posterior
+      z_median     its weighted median z
+      best_logl    the highest log L among its rows (None without logl)
+      n_rows       its rows,
+    and the weight in segments under the 2% cut (SOL_WMIN), which are not listed.
+    -> {"solutions": [...], "weight_unlisted": float}; no rows: no solutions."""
+    z_all = np.asarray(z, float)
+    z, w, ok = _finite_weighted(z_all, w)
+    if z.size == 0:
+        return {"solutions": [], "weight_unlisted": 0.0}
+    ll = None if logl is None else np.asarray(logl, float)[ok]
+    _, seg, cuts, lo = _solution_segments(z, w)
+    edge = lambda c: float(10.0 ** (lo + (c + 1) * SOL_BIN) - 1.0)   # upper edge of bin c
+    rows, unlisted = [], 0.0
+    for k in range(len(cuts) + 1):
+        m = seg == k
+        wk = float(m.sum() / z.size if w is None else w[m].sum() / w.sum())  # as weighted_solutions
+        if not m.any() or wk < SOL_WMIN:
+            unlisted += wk
+            continue
+        zk = (float(np.median(z[m])) if w is None
+              else float(weighted_quantiles(z[m], w[m], (0.5,))[0]))
+        rows.append({"z_lo": float(z[m].min()) if k == 0 else edge(cuts[k - 1]),
+                     "z_hi": float(z[m].max()) if k == len(cuts) else edge(cuts[k]),
+                     "weight": float(wk), "z_median": zk,
+                     "best_logl": None if ll is None else float(np.max(ll[m])),
+                     "n_rows": int(m.sum())})
+    rows.sort(key=lambda r: -r["weight"])
+    return {"solutions": rows, "weight_unlisted": float(unlisted)}
 
 
 def _get(d, k, default=None):

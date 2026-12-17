@@ -1,4 +1,4 @@
-"""Gather every per-galaxy postprocessing file (<id>_<tag>_post.h5, postprocess.py) into
+"""Gather one field's per-galaxy postprocessing files (<id>_<tag>_post.h5, postprocess.py) into
 the collected HDF5 files and the FITS SPS catalogue. One script, one read of each file:
 it does the job of the dynesty pipeline's save_perc.py, save_sfh.py, save_chain.py (+ split
 runs and combine_chain.py), save_spec.py and save_final_catalog.py.
@@ -50,10 +50,43 @@ downloaded together:
                      from generate_spectra.py (masked for galaxies it has not reached yet).
   missing_spectra.txt lists galaxies without spectra: generate_spectra.py --list catches up (for fits
                      in shards, given as <shard>.tar:<member>, rerunning their array element does).
-  failed_files.txt, duplicate_ids.txt   (only if there are any)
-Unreadable files keep their row with ok = 0 and NaN data, and are listed in failed_files.txt;
-they are masked in the FITS catalogue. A fit whose spectra are on another wavelength grid than
-the run's is post_unusable.
+  failed_files.txt   every fit without a usable row, with the reason (only if there are any)
+  refit_list.txt     the same fits as task-list lines CATALOG ID PRIOR SEED: a damaged, unreadable
+                     or older-format _post.h5, one without its stored posterior, one whose json
+                     and _post.h5 disagree, one made from another catalogue (only if any)
+  duplicate_ids.txt  fits left out because a newer fit of the same id was chosen (only if any)
+  other_fits.txt     fits under --indir left out: made under another config, in no task-list
+                     line, or recording no catalogue (only if any)
+Unusable files keep their row with ok = 0 and NaN data; they are masked in the FITS catalogue.
+A fit whose spectra are on another wavelength grid than the run's is post_unusable.
+
+Which fits: one field per build. Under a run config (--config-used, default
+--indir/config_used.json, production_run/run_config.py) the field is --field or the config's
+catalogue --catalog names (either may be left out if the config has one catalogue); the
+catalogue file on disk must be the config's (sha256, size, rows, band columns) and so must the
+task list. A fit is the field's if a task-list line names that catalogue with the fit's id, prior and seed, and it was
+made under this config (its shard index entry or json; other_fits.txt lists the rest). Without
+a config (runs made before run configs) --catalog is required and a fit is the field's if its
+json records that catalogue (by file name). Either way the catalogue each fit's json records is
+checked against the field's; ids are never used to guess a field.
+
+Validation: every _post.h5 gets the status tool's full check (pipeline_status.py: format, groups,
+the stored posterior's shapes, zero-filled or cut-short data, json and file in agreement): a
+shard member after its crc32, in this process; a loose per-fit file, which has no crc32, in a
+child process that is killed if HDF5 hangs on it. A file that fails gets a masked row, a line in
+failed_files.txt and one in refit_list.txt. An older-format file (format 3) is refused the same
+way unless --accept-old-format, which reads it as before.
+
+Resuming: the rows (the fits found, in id order) and their parts are fixed before any file is
+read. Each part's chains_ and spec_ files and its rows of quant_ and sfh_ (in the hidden staging
+folder OUT/.build/) are written under temporary names and renamed when complete; then a record
+of what went into the part (OUT/.build/partNNN.json: the build settings, the common layout and
+every fit's place in its shard or file) is written. A build killed part-way and started again
+skips every part whose record still matches and gives the same files as an uninterrupted
+build; a rerun after new fits redoes only the parts whose fits changed (adding a fit moves the
+rows after it, so the parts from it on). quant_, sfh_, the FITS catalogue and the lists are
+written at the end, also under temporary names. --rebuild starts over. One builder per --out at
+a time (a lock in OUT/.build/).
 
 Fit status (run_fits.STATUSES): every fit is found from its <id>_<tag>.json as well as its
 _post.h5, so a fit with no _post.h5 (timed out, capped, non-finite, bad input, or
@@ -61,30 +94,34 @@ postprocessing failed) still gets its row, masked, with its status; never a sile
 missing or silently good row. The status comes from the json ("status"), else from the
 _post.h5's copy of the summary; a summary without a status field counts as "ok" if it has
 logZ and timed_out is false. "post_unusable": the fit says ok but its _post.h5 is
-missing, unreadable or not in the common layout (failed_files.txt says which).
+missing, unusable or not in the common layout, or it was made from another catalogue
+(failed_files.txt says which).
 Where the fits are: --indir is searched for the per-galaxy files (<PRIOR>/<id>_<tag>_post.h5
 and .json, the layout of runs not packed into shards) AND for shards (any
 shards/<first>-<last>.tar with its .idx.json below --indir: the Blanca task-list jobs' one file
-per array element, shards.py); shard members are read in place, crc32-checked, nothing is unpacked. The same fit
-in a shard and as files counts once, from the shard; the same fit in two shards, from the one
-packed last.
+per array element, shards.py); shard members are read in place, crc32-checked, nothing is
+unpacked. The same fit in a shard and as files counts once, from the shard; the same fit in two
+shards, from the one packed last.
 Provenance (provenance.py): the distinct nss commits, dirty flags, efsps-photfit commits,
 emulator md5s, prior files, run configs (sha256 and run name), band sets and library versions
 of all fits, with counts, go into the HDF5 attrs ("provenance", JSON) and the FITS header; a run
 whose fits disagree on the nss commit, emulator md5, prior file, config or band set is reported
 with a WARNING.
 
-    python -m minerva_nss.products.make_catalog --indir RESULTS --catalog PHOT.fits --out OUT [--workers 20]
+    python -m minerva_nss.products.make_catalog --indir RES --field UDS --out OUT [--workers 20]
+    python -m minerva_nss.products.make_catalog --indir RES --catalog PHOT.fits --out OUT
 """
 import argparse
 import calendar
 import fnmatch
 import functools
 import glob
+import hashlib
 import io
 import json
 import os
 import re
+import sys
 import time
 from collections import OrderedDict
 from datetime import date
@@ -130,11 +167,20 @@ PROV_KEYS = OrderedDict([("nss_commit", "NSS_GIT"), ("nss_dirty", "NSS_DIRT"),
                          ("v_jax", "V_JAX"), ("v_jaxlib", "V_JAXLIB"), ("v_blackjax", "V_BLACKJ"),
                          ("v_numpy", "V_NUMPY"), ("v_scipy", "V_SCIPY"), ("v_h5py", "V_H5PY"),
                          ("v_astropy", "V_ASTROP")])
+#: the staging records' layout: a build with another value redoes every part
+BUILD_FORMAT = 1
+STAGE = ".build"                   # the staging folder inside --out
+#: the lists a build writes (each only if it has lines; an earlier build's copy is removed)
+LISTS = ("failed_files.txt", "refit_list.txt", "missing_spectra.txt", "duplicate_ids.txt",
+         "other_fits.txt")
+GZIP = dict(compression="gzip", shuffle=True)     # the release files
+STAGE_KW = dict(compression="lzf", shuffle=True)  # the staging rows of quant_ and sfh_ (fast)
 
-
+from minerva_nss.production_run import pipeline_status as PS   # noqa: E402
+from minerva_nss.production_run import run_config as RC   # noqa: E402
 from minerva_nss.production_run import shards as SH   # noqa: E402
 from minerva_nss.products.posterior_store import read_draws   # noqa: E402
-from minerva_nss.utils import SPEC_PERCENTS, spectrum_wavelength   # noqa: E402
+from minerva_nss.utils import SPEC_PERCENTS, parse_stem, spectrum_wavelength, write_atomic   # noqa: E402
 
 
 # a fit's file is a path, or a member of a shard: ("shard", tar path, [offset, size, crc32], name, mtime)
@@ -151,10 +197,21 @@ def src_bytes(src):
     return SH.read_member(src[1], src[2])
 
 
+def src_ident(src, indir):
+    """What identifies a fit's file for the staging records: a shard member's place and crc32, or
+    a file's path, size and modification time (relative to indir)."""
+    if src is None:
+        return None
+    if isinstance(src, str):
+        st = os.stat(src)
+        return [os.path.relpath(src, indir), st.st_size, st.st_mtime_ns]
+    return [os.path.relpath(src[1], indir)] + list(src[2])
+
+
 def shard_sources(indir):
-    """{stem path as the per-file layout would have it: (_post.h5 source or None, json source or None)}
-    from every shard folder below indir (shards.read_fits: the newest copy of each fit; a
-    damaged shard or fit is reported and left out)."""
+    """{stem path as the per-file layout would have it: [_post.h5 source or None, json source or
+    None, index entry]} from every shard folder below indir (shards.read_fits: the newest copy of
+    each fit; a damaged shard or fit is reported and left out)."""
     out = {}
     sdirs = sorted({os.path.dirname(p) for p in glob.glob(os.path.join(indir, "**", "shards", "*"),
                                                           recursive=True)})
@@ -166,11 +223,11 @@ def shard_sources(indir):
             tarp = SH.paths(sdir, name)[0]
             t = e.get("packed_utc") or ""
             mt = calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ")) if t else 0.0
-            pair = [None, None]
+            srcs = [None, None, e]
             for suf, k in (("_post.h5", 0), (".json", 1)):
                 if suf in e["m"]:
-                    pair[k] = ("shard", tarp, e["m"][suf], f"{name}.tar:{e['prior']}/{stem}{suf}", mt)
-            out[os.path.join(os.path.dirname(sdir), e["prior"], stem)] = pair
+                    srcs[k] = ("shard", tarp, e["m"][suf], f"{name}.tar:{e['prior']}/{stem}{suf}", mt)
+            out[os.path.join(os.path.dirname(sdir), e["prior"], stem)] = srcs
     return out
 
 
@@ -216,23 +273,30 @@ def prov_brief(summary, prov):
     return {k: str(v) for k, v in out.items()}
 
 
-def read_entry(entry):
-    """entry = (id, _post.h5 path or None, json path or None) -> read_one's dict (rows with
-    data) or a dict without data; always with status, timed_out and prov."""
-    gid, post, js = entry
+def read_json_src(src):
+    """A fit's json (dict) from a file or shard member; raises if unreadable."""
+    if isinstance(src, str):
+        with open(src) as fh:
+            return json.load(fh)
+    return json.loads(src_bytes(src))
+
+
+def read_entry(entry, opts):
+    """entry = (id, _post.h5 source or None, json source or None, task-list line) -> read_one's
+    dict (rows with data) or a dict without data; always with status, timed_out, prov and line.
+    opts: cat_name (the field's catalogue file name), accept_old."""
+    gid, post, js, line = entry
     summ, jerr = None, None
     if js is not None:
         try:
-            if isinstance(js, str):
-                with open(js) as fh:
-                    summ = json.load(fh)
-            else:
-                summ = json.loads(src_bytes(js))
+            summ = read_json_src(js)
+            if not isinstance(summ, dict):
+                summ, jerr = None, "json is not an object"
         except Exception as e:
             jerr = f"{type(e).__name__}: {e}"
     status = fit_status(summ) if summ is not None else None
     if post is not None and status in (None, "ok"):
-        r = read_one(post)
+        r = read_one(post, summ, opts)
         if summ is None and "error" not in r:                   # no json: the copy in the h5
             summ = json.loads(r["summary"])
             status = fit_status(summ)
@@ -241,16 +305,21 @@ def read_entry(entry):
         r = {"path": src_name(js or post)}
         prov = None
     summ = summ or {}
+    made_from = summ.get("catalog")
+    if made_from and os.path.basename(made_from) != opts.cat_name:
+        r = {"path": r["path"], "error": f"made from catalogue {os.path.basename(made_from)}, not "
+             f"{opts.cat_name}"}
+        status = "post_unusable"
     if status is None:
         status = "unknown"
-        r.setdefault("error", jerr or "no readable json or _post.h5")
+        r.setdefault("error", f"json unreadable ({jerr})" if jerr else "no readable json or _post.h5")
     elif status == "ok" and "error" in r:
         status = "post_unusable"
     elif status == "ok" and post is None:
         status = "post_unusable"
         r["error"] = "status ok but no _post.h5"
     r.update(id=gid, status=status, timed_out=bool(summ.get("timed_out", False)),
-             prov=prov_brief(summ, summ.get("provenance") or prov))
+             prov=prov_brief(summ, summ.get("provenance") or prov), line=line)
     if status != "ok":
         r["no_data"] = True
     return r
@@ -270,61 +339,98 @@ def _pick(g, spec):
     return g[spec][()]
 
 
-def read_one(path):
-    """-> dict of everything one galaxy contributes, or {'error': ...}."""
+def open_h5(src):
+    """A fit's _post.h5 opened read-only: the file, or a shard member's bytes (crc32-checked)."""
+    return h5py.File(src if isinstance(src, str) else io.BytesIO(src_bytes(src)), "r")
+
+
+def check_post(f, summ, accept_old):
+    """ValueError (the reason) unless the open _post.h5 passes the status tool's full check
+    (format, groups, the stored posterior's shapes, zero-filled or cut-short data, agreement with
+    the json summ). An older format passes only with accept_old."""
     try:
-        with h5py.File(path if isinstance(path, str) else io.BytesIO(src_bytes(path)), "r") as f:
-            a = f.attrs
-            pg, dg = f["percentiles"], read_draws(f)
-            out = {"path": src_name(path), "id": int(a["id"]), "logZ": float(a["logZ"]),
-                   "logZ_err": float(a["logZ_err"]), "ess": float(a["ess"]),
-                   "spectra": str(a["spectra"])}
-            free = json.loads(f["bestfit"].attrs["names"])
-            qnames, chain_cols = layout_of(free)
-            out["quant"] = {k: (_pick(pg, OLD_QUANT[k]) if k in OLD_QUANT else pg[k][()])
-                            for k in qnames}
-            out["chain_cols"] = chain_cols
-            summ = json.loads(f["fit"].attrs["summary_json"])
-            # fixed parameters (zred aside: a fixed-z run fixes it per galaxy) from the stored prior
-            rec = summ.get("prior")
-            out["fixed"] = None if rec is None else \
-                {k: v for k, v in (rec.get("fixed") or {}).items() if k != "zred"}   # None: no stored prior
-            out["rest"] = {k: pg[k][()] for k in REST_KEYS if k in pg}
-            out["has_spectra"] = "spectra/bestfit" in f
-            out["spec_best"] = f["spectra/bestfit"][()] if out["has_spectra"] else None
-            if out["has_spectra"]:
-                g = f["spectra"]
-                # the grid: its sha1 (format 4), or the grid itself (format 3)
-                out["wave_sha1"] = str(g.attrs["wavelength_sha1"]) if "wavelength_sha1" in g.attrs else None
-                out["wave_rest"] = None if out["wave_sha1"] else g["wavelength_rest"][()]
-                pcs = [round(float(x), 6) for x in g["percentiles"].attrs.get("percents", a["percents"])]
-                miss = [x for x in SPEC_PERCENTS if round(float(x), 6) not in pcs]
-                if miss:
-                    raise ValueError(f"spectra/percentiles lack the percentiles {miss}")
-                out["spec_perc"] = g["percentiles"][()][:, [pcs.index(round(float(x), 6)) for x in SPEC_PERCENTS]]
-            out["agebins_max"] = float(f["sfh_grid"].attrs["agebins_max"])
-            out["sfh"] = pg["sfh"][()].T                       # (7, 100), the dynesty sfh file's layout
-            out["mformed_cum"] = pg["mformed_cum"][()].T
-            out["mformed_cum_frac"] = pg["mformed_cum_frac"][()].T
-            cols = [dg[OLD_QUANT[c][0]][:, OLD_QUANT[c][1]] if isinstance(OLD_QUANT.get(c), tuple)
-                    else dg[c] for c in chain_cols]
-            out["chains"] = np.stack(cols, axis=1).astype(np.float32)
-            b = f["bestfit"]
-            out.update(zred_ml=float(b.attrs["zred"]), chi2=float(b.attrs["chi2"]),
-                       nbands=int(b.attrs["nbands"]), modmag_map=b["model_flux"][()],
-                       modmag_perc=f["model_flux_percentiles"][()],
-                       obsmag=f["obs/flux"][()], obsmag_unc=f["obs/err"][()],
-                       bands=[x.decode() if isinstance(x, bytes) else str(x)
-                              for x in f["obs/bands"][()]],
-                       percents=a["percents"][()],
-                       summary=f["fit"].attrs["summary_json"])
-            if "provenance" in f["fit"].attrs:
-                out["provenance"] = json.loads(f["fit"].attrs["provenance"])
+        PS._h5_checks(f, summ)
+    except PS._OldFormat as e:
+        if not accept_old:
+            raise ValueError(f"older format ({e}): refit it")
+
+
+def check_loose_file(path, summ, accept_old):
+    """check_post for a per-fit file (no crc32 to vouch for its bytes): in a child process that is
+    killed if HDF5 hangs on a damaged file (pipeline_status.post_info)."""
+    st, det = PS.post_info(path, summ, waits=(0.0,))
+    if st == "old_format" and not accept_old:
+        raise ValueError(f"older format ({det}): refit it")
+    if st not in ("post", "spectra", "old_format"):
+        raise ValueError(det or "no _post.h5")
+
+
+def read_one(path, summ, opts):
+    """-> dict of everything one galaxy contributes, or {'error': ...}, after the full check of
+    its _post.h5. summ: the fit's json (None if it has none), checked against the file."""
+    try:
+        if isinstance(path, str):
+            check_loose_file(path, summ, opts.accept_old)
+        with open_h5(path) as f:
+            if not isinstance(path, str):
+                check_post(f, summ, opts.accept_old)
+            out = read_post(f, path)
         if out["id"] != file_id(path):
             raise ValueError(f"file name id {file_id(path)} != stored id {out['id']}")
         return out
     except Exception as e:                                     # recorded, never silent
         return {"path": src_name(path), "error": f"{type(e).__name__}: {e}"}
+
+
+def read_post(f, path):
+    """Everything one galaxy contributes, from its open (checked) _post.h5; path: its source."""
+    a = f.attrs
+    pg, dg = f["percentiles"], read_draws(f)
+    out = {"path": src_name(path), "id": int(a["id"]), "logZ": float(a["logZ"]),
+           "logZ_err": float(a["logZ_err"]), "ess": float(a["ess"]),
+           "spectra": str(a["spectra"])}
+    free = json.loads(f["bestfit"].attrs["names"])
+    qnames, chain_cols = layout_of(free)
+    out["quant"] = {k: (_pick(pg, OLD_QUANT[k]) if k in OLD_QUANT else pg[k][()])
+                    for k in qnames}
+    out["chain_cols"] = chain_cols
+    summ = json.loads(f["fit"].attrs["summary_json"])
+    # fixed parameters (zred aside: a fixed-z run fixes it per galaxy) from the stored prior
+    rec = summ.get("prior")
+    out["fixed"] = None if rec is None else \
+        {k: v for k, v in (rec.get("fixed") or {}).items() if k != "zred"}   # None: no stored prior
+    out["rest"] = {k: pg[k][()] for k in REST_KEYS if k in pg}
+    out["has_spectra"] = "spectra/bestfit" in f
+    out["spec_best"] = f["spectra/bestfit"][()] if out["has_spectra"] else None
+    if out["has_spectra"]:
+        g = f["spectra"]
+        # the grid: its sha1 (format 4), or the grid itself (format 3)
+        out["wave_sha1"] = str(g.attrs["wavelength_sha1"]) if "wavelength_sha1" in g.attrs else None
+        out["wave_rest"] = None if out["wave_sha1"] else g["wavelength_rest"][()]
+        pcs = [round(float(x), 6) for x in g["percentiles"].attrs.get("percents", a["percents"])]
+        miss = [x for x in SPEC_PERCENTS if round(float(x), 6) not in pcs]
+        if miss:
+            raise ValueError(f"spectra/percentiles lack the percentiles {miss}")
+        out["spec_perc"] = g["percentiles"][()][:, [pcs.index(round(float(x), 6)) for x in SPEC_PERCENTS]]
+    out["agebins_max"] = float(f["sfh_grid"].attrs["agebins_max"])
+    out["sfh"] = pg["sfh"][()].T                       # (7, 100), the dynesty sfh file's layout
+    out["mformed_cum"] = pg["mformed_cum"][()].T
+    out["mformed_cum_frac"] = pg["mformed_cum_frac"][()].T
+    cols = [dg[OLD_QUANT[c][0]][:, OLD_QUANT[c][1]] if isinstance(OLD_QUANT.get(c), tuple)
+            else dg[c] for c in chain_cols]
+    out["chains"] = np.stack(cols, axis=1).astype(np.float32)
+    b = f["bestfit"]
+    out.update(zred_ml=float(b.attrs["zred"]), chi2=float(b.attrs["chi2"]),
+               nbands=int(b.attrs["nbands"]), modmag_map=b["model_flux"][()],
+               modmag_perc=f["model_flux_percentiles"][()],
+               obsmag=f["obs/flux"][()], obsmag_unc=f["obs/err"][()],
+               bands=[x.decode() if isinstance(x, bytes) else str(x)
+                      for x in f["obs/bands"][()]],
+               percents=a["percents"][()],
+               summary=f["fit"].attrs["summary_json"])
+    if "provenance" in f["fit"].attrs:
+        out["provenance"] = json.loads(f["fit"].attrs["provenance"])
+    return out
 
 
 def percentile_columns(percents, want=(15.9, 50.0, 84.1)):
@@ -345,24 +451,34 @@ def layout_key(r):
             tuple(np.round(np.asarray(r["percents"], float), 6)))
 
 
-
-
-# ---------------------------------------------------------------------------- finding the fits
-def parse_args():
+# ---------------------------------------------------------------------------- the command line
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--indir", required=True, help="searched recursively for --pattern")
+    p.add_argument("--indir", required=True, help="searched recursively for the fits (shards and "
+                   "per-fit files): a run folder RESULTS_ROOT/RUN")
+    p.add_argument("--config-used", default=None, help="the run config (default: "
+                   "--indir/config_used.json if there is one)")
+    p.add_argument("--field", default=None, help="the field to build (a field of the config)")
+    p.add_argument("--catalog", default=None, help="the photometric catalogue of the field: one "
+                   "of the config's (default: the config's catalogue of --field), or, for a "
+                   "run made without a config, required")
+    p.add_argument("--base", default=None, help="the folder the config's catalogue and task-list "
+                   "paths are relative to (default: the current folder; nss_test/ on Blanca)")
     p.add_argument("--pattern", default="*_post.h5")
     p.add_argument("--json-pattern", default=None,
                    help="the fits' summary jsons (default: --pattern with _post.h5 -> .json); "
                         "a fit with a json but no _post.h5 gets a masked row with its status")
-    p.add_argument("--catalog", required=True, help="the photometric catalogue the fits used")
     p.add_argument("--out", required=True)
     p.add_argument("--prior", default="nss", help="tag in the collected file names")
     p.add_argument("--sps-version", default="spsv2.0")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--part-size", type=int, default=PART_SIZE,
                    help="galaxies per part of the chains_ and spec_ files")
-    return p.parse_args()
+    p.add_argument("--accept-old-format", action="store_true",
+                   help="read fits in the older per-fit format (3) instead of listing them for a "
+                        "refit (for rebuilding catalogues of old runs)")
+    p.add_argument("--rebuild", action="store_true", help="build every part again")
+    return p.parse_args(argv)
 
 
 def json_pattern(pattern, json_pattern):
@@ -371,27 +487,109 @@ def json_pattern(pattern, json_pattern):
                             if pattern.endswith("_post.h5") else None)
 
 
+# ---------------------------------------------------------------------------- the field
+def resolve_selection(args):
+    """The field this build is for: its catalogue and, under a config, its task-list fits.
+    SimpleNamespace(config (dict or None), field, catalog (the file read), label (its path as
+    the task list writes it, or as given), cat_name (file name), cat_sha256, want ({(prior,
+    stem): task-list line} under a config), other (the (prior, stem) of the config's other
+    catalogues)). SystemExit if the field, catalogue or task list cannot be used."""
+    conf_path = args.config_used
+    if conf_path is None and os.path.exists(os.path.join(args.indir, PS.CONFIG_USED_NAME)):
+        conf_path = os.path.join(args.indir, PS.CONFIG_USED_NAME)
+    if conf_path is None:
+        if not args.catalog:
+            raise SystemExit(f"REFUSED: no config ({os.path.join(args.indir, PS.CONFIG_USED_NAME)} "
+                             "does not exist and --config-used is not given): give "
+                             "--config-used, or --catalog for a run made without one")
+        if not os.path.exists(args.catalog):
+            raise SystemExit(f"REFUSED: catalogue {args.catalog} not found")
+        try:
+            field = args.field or RC.field_of(args.catalog)
+        except RC.ConfigError:
+            field = os.path.basename(args.catalog)
+        return SimpleNamespace(config=None, conf_path=None, field=field, catalog=args.catalog,
+                               label=args.catalog, cat_name=os.path.basename(args.catalog),
+                               cat_sha256=RC.file_sha256(args.catalog), want=None, other=None)
+    try:
+        man = RC.load(conf_path)
+    except RC.ConfigError as e:
+        raise SystemExit(f"REFUSED: {e}")
+    d = man["defines"]
+    cats = d["catalogs"]
+    fields = [f"{c['field']} ({c['path']})" for c in cats]
+    pick = None
+    if args.catalog:
+        pick = RC.find_catalog(man, args.catalog, args.base)
+        if pick is None:
+            raise SystemExit(f"REFUSED: catalogue {args.catalog} is not in the config {conf_path} "
+                             f"(its catalogues: {fields})")
+    if args.field:
+        by_field = [c for c in cats if c["field"].upper() == args.field.upper()]
+        if not by_field:
+            raise SystemExit(f"REFUSED: the config {conf_path} has no field {args.field} (its "
+                             f"catalogues: {fields})")
+        if len(by_field) > 1:
+            raise SystemExit(f"REFUSED: the config {conf_path} has {len(by_field)} catalogues of "
+                             f"field {args.field}: give --catalog")
+        if pick is not None and pick is not by_field[0]:
+            raise SystemExit(f"REFUSED: --catalog {args.catalog} is the config's catalogue of "
+                             f"field {pick['field']}, not {args.field}")
+        pick = by_field[0]
+    if pick is None:
+        if len(cats) != 1:
+            raise SystemExit(f"REFUSED: the config {conf_path} has several catalogues: give "
+                             f"--field (one of {fields})")
+        pick = cats[0]
+    real = args.catalog if args.catalog and os.path.exists(args.catalog) \
+        else RC.resolve(pick["path"], args.base)
+    why = RC.check_catalog(man, real, deep=True, base=args.base)
+    if why:
+        raise SystemExit("REFUSED: " + "; ".join(why))
+    tl = RC.resolve(d["tasklist"]["path"], args.base)
+    why = RC.check_tasklist(man, tl)
+    if why:
+        raise SystemExit("REFUSED: " + "; ".join(why))
+    want, other = {}, set()
+    rows = RC.read_tasklist(tl)
+    for r in rows:
+        if r[0] != pick["path"]:
+            other.add((r[2], RC.fit_stem_for(man, r[1], r[2], r[3])))
+    for r in rows:
+        if r[0] == pick["path"]:
+            key = (r[2], RC.fit_stem_for(man, r[1], r[2], r[3]))
+            if key in other or key in want:
+                raise SystemExit(f"REFUSED: the task list names the fit {key[1]} more than once "
+                                 "(two catalogues, or a repeated line): its files cannot be told apart")
+            want[key] = " ".join(r)
+    return SimpleNamespace(config=man, conf_path=conf_path, field=pick["field"], catalog=real,
+                           label=pick["path"], cat_name=os.path.basename(pick["path"]),
+                           cat_sha256=pick["sha256"], want=want, other=other)
+
+
+# ---------------------------------------------------------------------------- finding the fits
 def discover_fits(indir, pattern, jpat):
-    """{stem: [_post.h5 source or None, json source or None]} for every fit under indir, as
-    files or in shards (a fit in both counts from its shard), and the numbers of _post.h5 and
-    json files found."""
+    """{stem path: [_post.h5 source or None, json source or None, shard index entry or None]} for
+    every fit under indir, as files or in shards (a fit in both counts from its shard), and the
+    numbers of _post.h5 and json files found."""
     posts = glob.glob(os.path.join(indir, "**", pattern), recursive=True)
     jsons = glob.glob(os.path.join(indir, "**", jpat), recursive=True) if jpat else []
     # one fit = one stem (<id>_<tag>) with its _post.h5 and/or its json
     fits_by_stem = {}
     for f in posts:
-        fits_by_stem.setdefault(f[:-len("_post.h5")] if f.endswith("_post.h5") else f, [None, None])[0] = f
+        fits_by_stem.setdefault(f[:-len("_post.h5")] if f.endswith("_post.h5") else f,
+                                [None, None, None])[0] = f
+    jsons = [f for f in jsons if re.match(r"\d+_", os.path.basename(f))]
     for f in jsons:
-        if re.match(r"\d+_", os.path.basename(f)):
-            fits_by_stem.setdefault(f[:-len(".json")], [None, None])[1] = f
+        fits_by_stem.setdefault(f[:-len(".json")], [None, None, None])[1] = f
     n_files = len(fits_by_stem)
     n_sh = 0
-    for key, (post, js) in shard_sources(indir).items():
+    for key, (post, js, e) in shard_sources(indir).items():
         b = os.path.basename(key)
         post = post if post and fnmatch.fnmatch(b + "_post.h5", pattern) else None
         js = js if js and jpat and fnmatch.fnmatch(b + ".json", jpat) else None
         if post or js:
-            fits_by_stem[key] = [post, js]
+            fits_by_stem[key] = [post, js, e]
             n_sh += 1
     if not fits_by_stem:
         raise SystemExit(f"no {pattern} or {jpat} under {indir} (as files or in shards)")
@@ -399,16 +597,86 @@ def discover_fits(indir, pattern, jpat):
     return fits_by_stem, len(posts), len(jsons)
 
 
-def newest_fit_per_id(fits_by_stem):
+def _recorded_catalog(srcs):
+    """The catalogue a fit records (its json, else its _post.h5's copy of the summary), or None."""
+    post, js = srcs
+    try:
+        if js is not None:
+            return read_json_src(js).get("catalog")
+        with open_h5(post) as f:
+            return json.loads(f["fit"].attrs["summary_json"]).get("catalog")
+    except Exception:
+        return None
+
+
+def task_line(sel, key):
+    """The refit list's line of a fit: its task-list line, or (no config) CATALOG ID PRIOR SEED
+    from its name (CATALOG ID if the name has no prior and seed)."""
+    stem = os.path.basename(key)
+    if sel.want is not None:
+        return sel.want[(os.path.basename(os.path.dirname(key)), stem)]
+    p = parse_stem(stem)
+    return f"{sel.label} {p[0]} {p[1]} {p[2]}" if p else f"{sel.label} {stem.split('_')[0]}"
+
+
+def select_fits(fits_by_stem, sel, workers):
+    """The field's fits: [(id, _post.h5 source, json source, task-list line)], and the other fits
+    under --indir that were left out, [name<TAB>why] (the other field's fits only counted).
+    Under a config, by task list and config record; without, by the catalogue each fit
+    records."""
+    chosen, left_out, n_other_field = [], [], 0
+    keys = sorted(fits_by_stem)
+    if sel.config is not None:
+        for key in keys:
+            post, js, e = fits_by_stem[key]
+            k = (os.path.basename(os.path.dirname(key)), os.path.basename(key))
+            name = src_name(post or js)
+            if k in sel.other:
+                n_other_field += 1
+                continue
+            if k not in sel.want:
+                left_out.append(f"{name}\tin no task-list line of this config")
+                continue
+            rec = e
+            if rec is None and js is not None:               # the per-file layout: its json
+                try:
+                    rec = read_json_src(js)
+                except Exception:
+                    rec = None                                # damaged: judged when read
+            why = RC.check_fit_record(sel.config, rec) if isinstance(rec, dict) else None
+            if why:
+                left_out.append(f"{name}\t{why}")
+                continue
+            chosen.append(key)
+    else:
+        jobs = [tuple(fits_by_stem[k][:2]) for k in keys]
+        if workers > 1:
+            with Pool(workers) as pool:
+                made = pool.map(_recorded_catalog, jobs, chunksize=64)
+        else:
+            made = list(map(_recorded_catalog, jobs))
+        for key, cat in zip(keys, made):
+            name = src_name(fits_by_stem[key][0] or fits_by_stem[key][1])
+            if not cat:
+                left_out.append(f"{name}\trecords no catalogue (json unreadable or from before "
+                                "catalogues were recorded)")
+            elif os.path.basename(cat) != sel.cat_name:
+                n_other_field += 1
+            else:
+                chosen.append(key)
+    sel_fits = [(file_id(fits_by_stem[k][0] or fits_by_stem[k][1]), fits_by_stem[k][0],
+                 fits_by_stem[k][1], task_line(sel, k)) for k in chosen]
+    return sel_fits, left_out, n_other_field
+
+
+def newest_fit_per_id(fits):
     """One fit per id, the most recently written (a rerun replaces an older fit): the entries
-    (id, _post.h5 source, json source) sorted by id, their ids, and the skipped duplicates."""
+    (id, _post.h5 source, json source, line) sorted by id, their ids, and the skipped duplicates."""
     def newest(pj):
         return max(src_mtime(x) for x in pj if x is not None)
 
-    entries = sorted(((file_id(next(x for x in pj if x)), pj[0], pj[1])
-                      for pj in fits_by_stem.values()),
-                     key=lambda e: (e[0], -newest(e[1:]), str(e[1:])))
-    ids_all = np.array([e[0] for e in entries])
+    entries = sorted(fits, key=lambda e: (e[0], -newest(e[1:3]), str(e[1:3])))
+    ids_all = np.array([e[0] for e in entries], dtype=np.int64)
     first = np.r_[True, ids_all[1:] != ids_all[:-1]]
     dups = [src_name(e[1] or e[2]) for e, keep in zip(entries, first) if not keep]
     entries = [e for e, keep in zip(entries, first) if keep]
@@ -416,24 +684,30 @@ def newest_fit_per_id(fits_by_stem):
 
 
 def write_list(path, lines):
-    with open(path, "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    """The list at path, atomically; an earlier build's copy removed if there are no lines."""
+    if lines:
+        write_atomic(path, "\n".join(lines) + "\n")
+    elif os.path.exists(path):
+        os.remove(path)
 
 
 # ---------------------------------------------------------------------------- the common layout
-def spectra_reference(sample, entries):
+def spectra_reference(sample, entries, opts):
     """A fit with spectra (generate_spectra.py), for the spectra datasets' shapes: from the
     sample, else the first later file that has them (found cheaply from the file); None if none."""
     spec_ref = next((r for r in sample if r["has_spectra"]), None)
     if spec_ref is None:
-        for f in [e[1] for e in entries if e[1]][50:]:
+        for e in [e for e in entries if e[1]][50:]:
             try:
-                with h5py.File(f if isinstance(f, str) else io.BytesIO(src_bytes(f)), "r") as h:
-                    if "spectra/bestfit" in h:
-                        spec_ref = read_one(f)
-                        break
+                with open_h5(e[1]) as h:
+                    has = "spectra/bestfit" in h
             except (OSError, SH.ShardError, SH.ShardIOError):
                 continue
+            if has:
+                r = read_entry(e, opts)
+                if "error" not in r and not r.get("no_data"):
+                    spec_ref = r
+                    break
     return spec_ref
 
 
@@ -448,12 +722,12 @@ def grid_of(r):
     return _grid(r["wave_sha1"]) if r.get("wave_sha1") else np.asarray(r["wave_rest"], float)
 
 
-def choose_reference(entries):
+def choose_reference(entries, opts):
     """The layout every collected fit must share (bands, draw count, columns, percentiles): the
     most common among the first 50 readable ok fits, so one odd file at the start cannot reject
     the rest. Returns its fit (row), layout_key, shapes, quant and chain columns, the fixed
     parameters, the spectra reference and the rest-frame datasets present."""
-    sample = [r for r in (read_entry(e) for e in [e for e in entries if e[1]][:50])
+    sample = [r for r in (read_entry(e, opts) for e in [e for e in entries if e[1]][:50])
               if "error" not in r and not r.get("no_data")]
     if not sample:
         raise SystemExit("none of the first 50 _post.h5 files is a readable status-ok fit")
@@ -462,7 +736,7 @@ def choose_reference(entries):
     row = sample[keys.index(best)]
     K, ncol = row["chains"].shape
     nb, npc = row["modmag_perc"].shape
-    spec = spectra_reference(sample, entries)
+    spec = spectra_reference(sample, entries, opts)
     return SimpleNamespace(
         row=row, key=layout_key(row), K=K, ncol=ncol, nb=nb, npc=npc,
         quant=list(row["quant"]),                  # quant datasets of this run, by name
@@ -472,173 +746,166 @@ def choose_reference(entries):
         has_rest=[k for k in REST_KEYS if spec is not None and k in spec["rest"]])
 
 
+def layout_record(ref):
+    """The common layout as plain JSON (part of every part's record)."""
+    return {"bands": list(ref.key[0]), "chains": list(ref.key[1]), "chain_cols": list(ref.key[2]),
+            "percents": list(ref.key[3]), "quant": ref.quant, "fixed": ref.fixed,
+            "has_rest": ref.has_rest,
+            "rest_shapes": {k: list(np.shape(ref.spec["rest"][k])) for k in ref.has_rest},
+            "spectra": None if ref.spec is None else
+            (ref.spec.get("wave_sha1") or hashlib.sha1(ref.wave.tobytes()).hexdigest())}
+
+
+def _sha(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
+
+
 # ---------------------------------------------------------------------------- the HDF5 files
-class Parted:
-    """One dataset of the parted files (chains_, spec_): part k holds rows bounds[k] of the run's
-    row order. Written and read by row slices of the whole run, like one dataset."""
-
-    def __init__(self, bounds, dsets):
-        self.bounds, self.dsets = bounds, dsets
-        self.shape = (bounds[-1][1],) + dsets[0].shape[1:]
-
-    def __setitem__(self, sl, data):
-        a, b = sl.start, sl.stop
-        for (lo, hi), ds in zip(self.bounds, self.dsets):
-            s, e = max(lo, a), min(hi, b)
-            if s < e:
-                ds[s - lo:e - lo] = data[s - a:e - a]
-
-    def __getitem__(self, sl):
-        if sl != slice(None):
-            raise IndexError("a parted dataset reads whole")
-        return np.concatenate([ds[:] for ds in self.dsets])
+def part_file(out, kind, prior, k):
+    return os.path.join(out, f"{kind}_{prior}_part{k:03d}.h5")
 
 
-class CollectedFiles:
-    """The collected HDF5 files: quant_ and sfh_<prior>.h5, and chains_ and spec_<prior>_part<NNN>.h5
-    (part k: rows k x part_size to (k + 1) x part_size of the run's row order), their datasets
-    created full size and NaN-filled, written a block of rows at a time."""
+def stage_file(stage, kind, k):
+    return os.path.join(stage, f"{kind}_part{k:03d}.h5")
 
-    def __init__(self, out, prior, indir, ids, ref, part_size=PART_SIZE):
-        n = len(ids)
-        self.n, self.K, self.ncol = n, ref.K, ref.ncol
-        self.bounds = [(lo, min(n, lo + part_size)) for lo in range(0, max(n, 1), part_size)]
-        self.part = np.repeat(np.arange(len(self.bounds), dtype=np.int16), [hi - lo for lo, hi in self.bounds])
-        for old in glob.glob(os.path.join(out, f"chains_{prior}_part*.h5")) + \
-                glob.glob(os.path.join(out, f"spec_{prior}_part*.h5")):
-            os.remove(old)                         # parts of an earlier build (rebuilt in full)
-        self.fq = h5py.File(os.path.join(out, f"quant_{prior}.h5"), "w")
-        self.fs = h5py.File(os.path.join(out, f"sfh_{prior}.h5"), "w")
-        self.fc = [h5py.File(os.path.join(out, f"chains_{prior}_part{k:03d}.h5"), "w")
-                   for k in range(len(self.bounds))]
-        self.fp = [h5py.File(os.path.join(out, f"spec_{prior}_part{k:03d}.h5"), "w")
-                   for k in range(len(self.bounds))]
-        self.files = [self.fq, self.fs] + self.fc + self.fp
-        kw = dict(compression="gzip", shuffle=True)
-        self._create_common(ids, ref, indir)
-        self._create_quant(ref, kw)
-        self._create_sfh(ref, kw)
-        self._create_chains(ref, kw)
-        self._create_spec(ref, kw)
 
-    def _rows_of(self, h):
-        """(lo, hi): the run's rows that file h holds."""
-        for parts in (self.fc, self.fp):
-            if h in parts:
-                return self.bounds[parts.index(h)]
-        return 0, self.n
+def commit(tmp, final):
+    """Rename a complete temporary file into place: fsync it, rename, fsync the folder."""
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, final)
+    fd = os.open(os.path.dirname(os.path.abspath(final)), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
-    def _create_common(self, ids, ref, indir):
-        for h in self.files:
-            lo, hi = self._rows_of(h)
+
+def tmp_name(path):
+    return f"{path}.tmp.{os.getpid()}"
+
+
+def common_attrs(h, ref, indir, created):
+    h.attrs["percents"] = ref.row["percents"]
+    h.attrs["source_dir"] = os.path.abspath(indir)
+    h.attrs["created"] = created
+    h.attrs["fixed_parameters"] = json.dumps(ref.fixed)   # from the fits' stored prior (null: none stored)
+
+
+def create_quant(h, n, ref, kw):
+    """quant_'s per-galaxy data datasets (n rows) in h: {name: dataset}."""
+    npc = ref.npc
+    d = {k: h.create_dataset(k, shape=(n, npc), dtype=np.float32, fillvalue=np.nan,
+                             chunks=(min(n, 4096), npc), **kw)
+         for k in ref.quant}
+    for k in ref.has_rest:
+        d[k] = h.create_dataset(k, shape=(n,) + ref.spec["rest"][k].shape, dtype=np.float32,
+                                fillvalue=np.nan, **kw)
+    for k in ("zred_ml", "logZ", "logZ_err", "ess"):
+        d[k] = h.create_dataset(k, shape=(n,), dtype=np.float32, fillvalue=np.nan, **kw)
+    return d
+
+
+def create_sfh(h, n, ref, kw):
+    """sfh_'s per-galaxy datasets (n rows) in h: {name: dataset}."""
+    r = ref.row
+    d = {"agebins_max": h.create_dataset("agebins_max", shape=(n,), dtype=np.float32,
+                                         fillvalue=np.nan)}
+    for k in ("sfh", "mformed_cum", "mformed_cum_frac"):
+        d[k] = h.create_dataset(k, shape=(n,) + r[k].shape, dtype=np.float32, fillvalue=np.nan,
+                                chunks=(min(n, 64),) + r[k].shape, **kw)
+    return d
+
+
+def create_chains(h, n, ref):
+    h.create_dataset("theta_labels", data=np.array(ref.chain_cols, dtype="S"))
+    return {"chains": h.create_dataset("chains", shape=(n, ref.K, ref.ncol), dtype=np.float32,
+                                       fillvalue=np.nan, chunks=(min(max(n, 1), 16), ref.K, ref.ncol),
+                                       **GZIP)}
+
+
+def create_spec(h, n, ref):
+    """spec_'s per-galaxy datasets (n rows) and its wavelength grid in h: {name: dataset}."""
+    nb, npc = ref.nb, ref.npc
+
+    def ds(name, shape, dtype, chunks=None, kw=None, fill=np.nan):
+        return h.create_dataset(name, shape=(n,) + shape, dtype=dtype, fillvalue=fill,
+                                chunks=None if chunks is None else (min(max(n, 1), chunks[0]),) + chunks[1:],
+                                **(kw or {}))
+
+    h.create_dataset("bands", data=np.array(ref.row["bands"], dtype="S"))
+    sp = {"chi2": ds("chi2", (), np.float32), "nbands": ds("nbands", (), np.int32, fill=0),
+          "zred": ds("zred", (), np.float32)}
+    for k in ("obsmag", "obsmag_unc", "modmag_map"):
+        sp[k] = ds(k, (nb,), np.float32, (4096, nb), GZIP)
+    if ref.spec is not None:          # spectra: the grid once per part, the galaxies' spectra
+        npix, nsp = ref.wave.size, len(SPEC_PERCENTS)
+        obs = bool(ref.spec.get("wave_sha1"))  # format 4: observed-frame bins; 3: rest-frame pixels
+        where = "per observed-frame bin (wavspec)" if obs else "per rest-frame pixel (wavspec)"
+        h.create_dataset("wavspec", data=ref.wave.astype(np.float32), **GZIP)
+        h["wavspec"].attrs["units"] = "observed-frame A" if obs else "rest-frame A"
+        sp["modspec_map"] = ds("modspec_map", (npix,), np.float32, (64, npix), GZIP)
+        sp["modspec_perc"] = ds("modspec_perc", (npix, nsp), np.float32, (8, npix, nsp), GZIP)
+        h["modspec_map"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}: the "
+                                           "best fit, at its own z (spec_ zred)")
+        h["modspec_perc"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}, each "
+                                            "draw at its own z; the percentiles in attrs percents; "
+                                            "rounded to <= 0.1%")
+        h["modspec_perc"].attrs["percents"] = SPEC_PERCENTS
+    sp["modmag_perc"] = ds("modmag_perc", (nb, npc), np.float32, (1024, nb, npc), GZIP)
+    return sp
+
+
+class PartWriter:
+    """Part k of the build, rows lo..hi of the run's row order: chains_ and spec_<prior>_partNNN.h5
+    (release files) and the part's rows of quant_ and sfh_ (staging files), each written under a
+    temporary name and renamed into place by commit()."""
+
+    def __init__(self, out, stage, prior, k, bounds, ids, ref, indir, created):
+        lo, hi = bounds[k]
+        self.n, self.ref = hi - lo, ref
+        self.final = {"chains": part_file(out, "chains", prior, k),
+                      "spec": part_file(out, "spec", prior, k),
+                      "quant": stage_file(stage, "quant", k), "sfh": stage_file(stage, "sfh", k)}
+        self.tmp = {kind: tmp_name(p) for kind, p in self.final.items()}
+        self.h = {kind: h5py.File(p, "w") for kind, p in self.tmp.items()}
+        for kind in ("chains", "spec"):
+            h = self.h[kind]
             h.create_dataset("objid", data=ids[lo:hi].astype(np.int64))
-            h.create_dataset("ok", shape=(hi - lo,), dtype=np.int8)
-            h.attrs["percents"] = ref.row["percents"]
-            h.attrs["source_dir"] = os.path.abspath(indir)
-            h.attrs["created"] = str(date.today())
-            h.attrs["fixed_parameters"] = json.dumps(ref.fixed)   # from the fits' stored prior (null: none stored)
-            if h is not self.fq and h is not self.fs:
-                h.attrs.update(part=self._part_of(h), n_parts=len(self.bounds), first_row=lo)
-        self.fq.create_dataset("part", data=self.part)
-        self.fq["part"].attrs["meaning"] = "the part (chains_/spec_<prior>_part<NNN>.h5) holding the galaxy"
-
-    def _part_of(self, h):
-        return (self.fc.index(h) if h in self.fc else self.fp.index(h))
-
-    def _parted(self, parts, name, shape, dtype, chunks=None, kw=None, fill=np.nan):
-        ds = [h.create_dataset(name, shape=(hi - lo,) + shape, dtype=dtype, fillvalue=fill,
-                               chunks=None if chunks is None else (min(max(hi - lo, 1), chunks[0]),) + chunks[1:],
-                               **(kw or {}))
-              for h, (lo, hi) in zip(parts, self.bounds)]
-        return Parted(self.bounds, ds)
-
-    def _create_quant(self, ref, kw):
-        n, npc, fq = self.n, ref.npc, self.fq
-        self.dq = {k: fq.create_dataset(k, shape=(n, npc), dtype=np.float32, fillvalue=np.nan,
-                                        chunks=(min(n, 4096), npc), **kw)
-                   for k in ref.quant}
-        for k in ref.has_rest:
-            self.dq[k] = fq.create_dataset(k, shape=(n,) + ref.spec["rest"][k].shape, dtype=np.float32,
-                                           fillvalue=np.nan, **kw)
-        self.sc = {k: fq.create_dataset(k, shape=(n,), dtype=np.float32, fillvalue=np.nan, **kw)
-                   for k in ("zred_ml", "logZ", "logZ_err", "ess")}
-        self.ds_status = fq.create_dataset("fit_status", shape=(n,), dtype=np.int8)
-        self.ds_status.attrs["fit_status_codes"] = json.dumps({i: k for i, k in enumerate(FIT_STATUS)})
-        self.ds_timed = fq.create_dataset("timed_out", shape=(n,), dtype=np.int8)
-
-    def _create_sfh(self, ref, kw):
-        n, fs, r = self.n, self.fs, ref.row
-        fs.create_dataset("percentiles", data=r["percents"] / 100.0)
-        self.ds_age = fs.create_dataset("agebins_max", shape=(n,), dtype=np.float32, fillvalue=np.nan)
-        self.ds_sfh = fs.create_dataset("sfh", shape=(n,) + r["sfh"].shape, dtype=np.float32,
-                                        fillvalue=np.nan, chunks=(min(n, 64),) + r["sfh"].shape, **kw)
-        self.sfh_more = {k: fs.create_dataset(k, shape=(n,) + r[k].shape, dtype=np.float32,
-                                              fillvalue=np.nan, chunks=(min(n, 64),) + r[k].shape, **kw)
-                         for k in ("mformed_cum", "mformed_cum_frac")}
-
-    def _create_chains(self, ref, kw):
-        K, ncol = self.K, self.ncol
-        for h in self.fc:
-            h.create_dataset("theta_labels", data=np.array(ref.chain_cols, dtype="S"))
-        self.ds_ch = self._parted(self.fc, "chains", (K, ncol), np.float32, (16, K, ncol), kw)
-
-    def _create_spec(self, ref, kw):
-        nb, npc, fp = ref.nb, ref.npc, self.fp
-        for h in fp:
-            h.create_dataset("bands", data=np.array(ref.row["bands"], dtype="S"))
-        sp = {"chi2": self._parted(fp, "chi2", (), np.float32),
-              "nbands": self._parted(fp, "nbands", (), np.int32, fill=0),
-              "zred": self._parted(fp, "zred", (), np.float32)}
-        for k in ("obsmag", "obsmag_unc", "modmag_map"):
-            sp[k] = self._parted(fp, k, (nb,), np.float32, (4096, nb), kw)
-        if ref.spec is not None:          # spectra: the grid once per part, the galaxies' spectra
-            npix, nsp = ref.wave.size, len(SPEC_PERCENTS)
-            obs = bool(ref.spec.get("wave_sha1"))  # format 4: observed-frame bins; 3: rest-frame pixels
-            where = "per observed-frame bin (wavspec)" if obs else "per rest-frame pixel (wavspec)"
-            for h in fp:
-                h.create_dataset("wavspec", data=ref.wave.astype(np.float32), **kw)
-                h["wavspec"].attrs["units"] = "observed-frame A" if obs else "rest-frame A"
-            sp["modspec_map"] = self._parted(fp, "modspec_map", (npix,), np.float32, (64, npix), kw)
-            sp["modspec_perc"] = self._parted(fp, "modspec_perc", (npix, nsp), np.float32, (8, npix, nsp), kw)
-            for h in fp:
-                h["modspec_map"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}: the "
-                                                   "best fit, at its own z (spec_ zred)")
-                h["modspec_perc"].attrs["units"] = (f"observed f_nu, maggies (magnified), {where}, each "
-                                                    "draw at its own z; the percentiles in attrs percents; "
-                                                    "rounded to <= 0.1%")
-                h["modspec_perc"].attrs["percents"] = SPEC_PERCENTS
-        sp["modmag_perc"] = self._parted(fp, "modmag_perc", (nb, npc), np.float32, (1024, nb, npc), kw)
-        self.sp = sp
+            h.create_dataset("ok", shape=(self.n,), dtype=np.int8)
+            common_attrs(h, ref, indir, created)
+            h.attrs.update(part=k, n_parts=len(bounds), first_row=lo)
+        self.ch = create_chains(self.h["chains"], self.n, ref)
+        self.sp = create_spec(self.h["spec"], self.n, ref)
+        self.dq = create_quant(self.h["quant"], self.n, ref, STAGE_KW)
+        self.ds = create_sfh(self.h["sfh"], self.n, ref, STAGE_KW)
 
     def write_block(self, rows):
-        """Write consecutive rows [(index, read_entry dict)]; rows without data stay NaN."""
-        K, ncol = self.K, self.ncol
-        dq, sc, sfh_more, sp = self.dq, self.sc, self.sfh_more, self.sp
+        """Write consecutive rows [(index in the part, read_entry dict)]; rows without data stay NaN."""
+        K, ncol = self.ref.K, self.ref.ncol
         a, b = rows[0][0], rows[-1][0] + 1
         sl = slice(a, b)
-        blk = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in dq.items()}
-        sca = {k: np.full(b - a, np.nan, np.float32) for k in sc}
-        age = np.full(b - a, np.nan, np.float32)
-        sfh = np.full((b - a,) + self.ds_sfh.shape[1:], np.nan, np.float32)
-        more = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in sfh_more.items()}
+        blk = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in self.dq.items()}
+        sfh = {k: np.full((b - a,) + ds.shape[1:], np.nan, np.float32) for k, ds in self.ds.items()}
         ch = np.full((b - a, K, ncol), np.nan, np.float32)
         spb = {k: np.full((b - a,) + ds.shape[1:], np.nan if k != "nbands" else 0,
-                          np.float32 if k != "nbands" else np.int32) for k, ds in sp.items()}
+                          np.float32 if k != "nbands" else np.int32) for k, ds in self.sp.items()}
         for i, r in rows:
             j = i - a
             if "error" in r or r.get("no_data"):
                 continue
-            for k in dq:
+            for k in blk:
                 if k in r["quant"]:
                     blk[k][j] = r["quant"][k]
                 elif k in r["rest"]:                           # NaN until generate_spectra.py has run
                     blk[k][j] = r["rest"][k]
-            for k in sc:
-                sca[k][j] = r[k]
-            age[j] = r["agebins_max"]
-            sfh[j] = r["sfh"]
-            for k in more:
-                more[k][j] = r[k]
+                elif k in ("zred_ml", "logZ", "logZ_err", "ess"):
+                    blk[k][j] = r[k]
+            for k in sfh:
+                sfh[k][j] = r[k]
             ch[j] = r["chains"]
             spb["chi2"][j], spb["nbands"][j], spb["zred"][j] = r["chi2"], r["nbands"], r["zred_ml"]
             for k in ("obsmag", "obsmag_unc", "modmag_map", "modmag_perc"):
@@ -646,103 +913,170 @@ class CollectedFiles:
             if "modspec_map" in spb and r["has_spectra"]:
                 spb["modspec_map"][j] = r["spec_best"]
                 spb["modspec_perc"][j] = r["spec_perc"]
-        for k, ds in dq.items():
+        for k, ds in self.dq.items():
             ds[sl] = blk[k]
-        for k, ds in sc.items():
-            ds[sl] = sca[k]
-        self.ds_age[sl], self.ds_sfh[sl], self.ds_ch[sl] = age, sfh, ch
-        for k, ds in sfh_more.items():
-            ds[sl] = more[k]
-        for k, ds in sp.items():
+        for k, ds in self.ds.items():
+            ds[sl] = sfh[k]
+        self.ch["chains"][sl] = ch
+        for k, ds in self.sp.items():
             ds[sl] = spb[k]
 
-    def write_status(self, tally, prov_counts):
-        """Every fit's status and timed_out, the ok flags and the run's provenance counts."""
-        self.ds_status[:] = tally.status
-        self.ds_timed[:] = tally.timed
-        for h in self.files:
-            lo, hi = self._rows_of(h)
-            h["ok"][:] = tally.ok[lo:hi]
-            h.attrs["provenance"] = json.dumps(prov_counts)
-
-    def close(self):
-        for h in self.files:
+    def commit(self, ok):
+        """The part's ok flags, then every file closed and renamed into place."""
+        for kind in ("chains", "spec"):
+            self.h[kind]["ok"][:] = ok
+        for kind, h in self.h.items():
             h.close()
+        for kind in self.h:
+            commit(self.tmp[kind], self.final[kind])
+
+    def abort(self):
+        for kind, h in self.h.items():
+            try:
+                h.close()
+            except Exception:
+                pass
+            if os.path.exists(self.tmp[kind]):
+                os.remove(self.tmp[kind])
 
 
 # ---------------------------------------------------------------------------- reading every fit
-def check_layout(r, ref, fixed):
+def check_layout(r, ref):
     """r, or a post_unusable row if its bands, draw count, columns, percentiles or fixed values
-    differ from the common layout."""
-    if layout_key(r) != ref.key or (r["fixed"] is not None and r["fixed"] != fixed):
+    differ from the common layout (fixed values compared when both record them)."""
+    if layout_key(r) != ref.key or (r["fixed"] is not None and ref.fixed is not None
+                                     and r["fixed"] != ref.fixed):
         r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"],
-                 prov=r["prov"], error="bands, draw count, free parameters or fixed values "
-                 f"differ from the common layout ({len(r['bands'])} bands, {r['chains'].shape}, "
-                 f"fixed {r['fixed']} vs {ref.nb}, {(ref.K, ref.ncol)}, fixed {fixed})")
+                 prov=r["prov"], line=r["line"], error="bands, draw count, free parameters or "
+                 f"fixed values differ from the common layout ({len(r['bands'])} bands, "
+                 f"{r['chains'].shape}, fixed {r['fixed']} vs {ref.nb}, {(ref.K, ref.ncol)}, "
+                 f"fixed {ref.fixed})")
     elif r["has_spectra"] and ref.wave is not None:
         w = grid_of(r)
         if w.shape != ref.wave.shape or not np.allclose(w, ref.wave, rtol=1e-6, atol=0):
             r = dict(path=r["path"], status="post_unusable", timed_out=r["timed_out"], prov=r["prov"],
-                     error=f"spectra on another wavelength grid ({w.size} pixels) than the run's "
-                     f"({ref.wave.size})")
+                     line=r["line"], error=f"spectra on another wavelength grid ({w.size} pixels) "
+                     f"than the run's ({ref.wave.size})")
     return r
 
 
-def read_and_write(files, entries, ref, workers, t0):
-    """Read every fit (in `workers` processes) and write it, a block of rows at a time. Returns
-    the tally: per-row ok, status code and timed_out; provenance; failed files; fits without
-    spectra; and the fixed parameters (from the first fit that stores them)."""
+def count_prov(counts, pb):
+    for k in PROV_KEYS:
+        v = pb.get(k, "unknown")
+        counts[k][v] = counts[k].get(v, 0) + 1
+
+
+def build_part(k, entries, writer, ref, opts, pool):
+    """Read the part's fits (in the pool's processes) and write them through the PartWriter, a
+    block of rows at a time. Returns the part's tally (JSON-ready): per-row ok, status code and
+    timed_out; provenance counts; failed files; refit lines; fits without spectra."""
     n = len(entries)
-    fixed = ref.fixed
-    ok = np.zeros(n, np.int8)
-    status = np.zeros(n, np.int8)
-    timed = np.zeros(n, np.int8)
-    provs = []
-    failed, no_spec = [], []
+    ok, status, timed = [0] * n, [0] * n, [0] * n
+    prov = OrderedDict((key, {}) for key in PROV_KEYS)
+    failed, refit, no_spec = [], [], []
     buf = []
-    done = 0
-    pool = Pool(workers) if workers > 1 else None
-    it = pool.imap(read_entry, entries, chunksize=32) if pool else map(read_entry, entries)
+    fn = functools.partial(read_entry, opts=opts)
+    it = pool.imap(fn, entries, chunksize=16) if pool else map(fn, entries)
     for i, r in enumerate(it):
         if "error" not in r and not r.get("no_data"):
-            if fixed is None and r["fixed"] is not None:
-                fixed = r["fixed"]                    # (only reached when no sampled fit had one)
-            r = check_layout(r, ref, fixed)
+            r = check_layout(r, ref)
         status[i] = FIT_STATUS.index(r["status"])
         timed[i] = int(r["timed_out"])
-        provs.append(r["prov"])
+        count_prov(prov, r["prov"])
         if "error" in r:
             failed.append(f"{r['path']}\t{r['error']}")
+            refit.append(r["line"])
         elif not r.get("no_data"):
             ok[i] = 1
             if not r["has_spectra"]:
                 no_spec.append(r["path"])
         buf.append((i, r))
         if len(buf) == BLOCK:
-            files.write_block(buf)
+            writer.write_block(buf)
             buf = []
-            done += BLOCK
-            if done % (BLOCK * 40) == 0:
-                print(f"  {done}/{n} ({done / (time.time() - t0):.0f} files/s)", flush=True)
     if buf:
-        files.write_block(buf)
+        writer.write_block(buf)
+    writer.commit(np.array(ok, np.int8))
+    return {"ok": ok, "status": status, "timed": timed, "prov": prov, "failed": failed,
+            "refit": refit, "no_spec": no_spec}
+
+
+def part_done(stage, out, prior, k, key, n):
+    """The tally of part k from its record if the record matches `key` and its four files open
+    with n rows; else None."""
+    try:
+        with open(os.path.join(stage, f"part{k:03d}.json")) as fh:
+            rec = json.load(fh)
+        if rec.get("key") != key:
+            return None
+        for p in (part_file(out, "chains", prior, k), part_file(out, "spec", prior, k),
+                  stage_file(stage, "quant", k), stage_file(stage, "sfh", k)):
+            with h5py.File(p, "r") as h:
+                first = next(iter(h.values()))
+                if "objid" in h:
+                    first = h["objid"]
+                if first.shape[0] != n:
+                    return None
+        return rec["tally"]
+    except (OSError, RuntimeError, ValueError, KeyError, StopIteration):
+        return None
+
+
+def build_parts(args, stage, entries, ids, bounds, ref, gkey, opts, created):
+    """Every part: reused if its record matches, else read and written. Returns the tallies."""
+    tallies, pool = [], None
+    indir = args.indir
+    t0 = time.time()
+    n_read = 0
+    try:
+        for k, (lo, hi) in enumerate(bounds):
+            part = entries[lo:hi]
+            key = _sha({"build": gkey, "part": k, "rows": [lo, hi], "fits": [
+                [e[0], src_ident(e[1], indir), src_ident(e[2], indir), e[3]] for e in part]})
+            t = None if args.rebuild else part_done(stage, args.out, args.prior, k, key, hi - lo)
+            if t is not None:
+                print(f"  part {k}: rows {lo}-{hi - 1} unchanged, kept", flush=True)
+                tallies.append(t)
+                continue
+            rec_path = os.path.join(stage, f"part{k:03d}.json")
+            if os.path.exists(rec_path):
+                os.remove(rec_path)                    # never vouches for files being rewritten
+            if pool is None and args.workers > 1:
+                pool = Pool(args.workers)
+            t1 = time.time()
+            writer = PartWriter(args.out, stage, args.prior, k, bounds, ids, ref, indir, created)
+            try:
+                t = build_part(k, part, writer, ref, opts, pool)
+            except BaseException:
+                writer.abort()
+                raise
+            write_atomic(rec_path, json.dumps({"key": key, "rows": [lo, hi], "tally": t}))
+            n_read += hi - lo
+            dt = time.time() - t1
+            print(f"  part {k}: rows {lo}-{hi - 1} read and written in {dt:.1f} s "
+                  f"({(hi - lo) / max(dt, 1e-9):.0f} fits/s; {n_read} fits read in "
+                  f"{time.time() - t0:.0f} s)", flush=True)
+            tallies.append(t)
+    except BaseException:
+        if pool:
+            pool.terminate()                   # stop the workers at once, also when run in-process
+        raise
     if pool:
         pool.close()
         pool.join()
-    return SimpleNamespace(ok=ok, status=status, timed=timed, provs=provs, failed=failed,
-                           no_spec=no_spec, fixed=fixed)
+    return tallies
 
 
-def provenance_counts(provs):
+def provenance_counts(tallies):
     """Provenance over the run: the distinct values of each PROV_KEYS entry with counts, most
-    common first; a WARNING if the fits disagree on the code, emulator, prior file, config or
-    band set."""
+    common first (ties in the order first met); a WARNING if the fits disagree on the code,
+    emulator, prior file, config or band set."""
     prov_counts = OrderedDict()
     for k in PROV_KEYS:
         c = {}
-        for pb in provs:
-            v = pb.get(k, "unknown")
-            c[v] = c.get(v, 0) + 1
+        for t in tallies:
+            for v, m in t["prov"][k].items():
+                c[v] = c.get(v, 0) + m
         prov_counts[k] = dict(sorted(c.items(), key=lambda kv: -kv[1]))
     for k in ("nss_commit", "emulator_md5", "prior_sha256", "config_sha256", "band_set"):
         if len(prov_counts[k]) > 1:
@@ -784,11 +1118,10 @@ def fits_column_names(quant):
     return names
 
 
-def add_fit_columns(cat, col, files, ref, zred_spec):
+def add_fit_columns(col, fq, ref, zred_spec, chi2, nbands):
     """The fitted columns: z_spec, z_ml, the free parameters' and rest-frame colours'
-    percentiles, chi2, nbands, logZ, logZ_err and ess."""
+    percentiles, chi2, nbands, logZ, logZ_err and ess (fq: the quant_ file)."""
     from astropy import units as u
-    fq, sp = files.fq, files.sp
     quant = {k: fq[k][:] for k in ref.quant}
     rest = {k: fq[k][:] for k in ref.has_rest}
     col("z_spec", zred_spec)                                   # as save_final_catalog: -99 = none
@@ -805,8 +1138,8 @@ def add_fit_columns(cat, col, files, ref, zred_spec):
         for t, nm in enumerate(["UV", "VJ", "gi", "ug"]):
             for suf, ii in (("16", i16), ("50", i50), ("84", i84)):
                 col(f"{nm}_{suf}", rest["rest_UVJugi_colors"][:, t, ii], u.ABmag)
-    col("chi2", sp["chi2"][:].astype(float))
-    col("nbands", sp["nbands"][:].astype(float))
+    col("chi2", chi2.astype(float))
+    col("nbands", nbands.astype(float))
     col("logZ", fq["logZ"][:].astype(float))
     col("logZ_err", fq["logZ_err"][:].astype(float))
     col("ess", fq["ess"][:].astype(float))
@@ -826,12 +1159,12 @@ def add_status_columns(cat, rows, tally):
     cat.add_column(MaskedColumn(data=to, name="timed_out", mask=m))
 
 
-def fits_header(tally, prov_counts, n_status):
+def fits_header(tally, prov_counts, n_status, created):
     """The catalogue's header: provenance (one value, or MIXED and a COMMENT card per value),
     the number with spectra, the fixed parameters and the status counts."""
     meta = OrderedDict()
     meta["AUTHOR"] = "Suess research group"
-    meta["CREATED"] = str(date.today())
+    meta["CREATED"] = created
     meta["SPSCODE"] = "NSS + E-FSPS w256 emulator"
     comments = []
     for k, key in PROV_KEYS.items():
@@ -848,9 +1181,21 @@ def fits_header(tally, prov_counts, n_status):
     return meta
 
 
-def write_fits_catalogue(args, files, ids, ref, tally, prov_counts, n_status):
-    """Every catalogue row with the fitted columns (masked where there is no usable fit) and
-    the status columns; also stores zred_spec in quant_<prior>.h5. Returns the FITS path, the
+def catalogue_rows(sel, ids):
+    """The catalogue (Table of id, ra, dec), each fitted id's catalogue row (-1: not in it) and
+    each fit's z_spec (-99: none)."""
+    cat, zspec_cat = read_catalogue(sel.catalog)
+    row_of = {int(v): i for i, v in enumerate(cat["id"])}
+    rows = np.array([row_of.get(int(v), -1) for v in ids])
+    zsp = np.where(np.isfinite(zspec_cat) & (zspec_cat > 0), zspec_cat, -99.0)
+    zred_spec = np.where(rows >= 0, zsp[np.maximum(rows, 0)], -99.0)
+    return cat, rows, zred_spec
+
+
+def write_fits_catalogue(args, sel, cat, rows, fq, part, chi2, nbands, ref, tally, prov_counts,
+                         n_status, zred_spec, created):
+    """Every catalogue row with the fitted columns (masked where there is no usable fit) and the
+    status columns, written under a temporary name and renamed. Returns the FITS path, the
     fitted ids not in the catalogue, the rows filled and the catalogue length."""
     import warnings
     from astropy.table import MaskedColumn
@@ -858,17 +1203,11 @@ def write_fits_catalogue(args, files, ids, ref, tally, prov_counts, n_status):
     # 'log Msol' / 'log Zsol' are not FITS units; astropy warns once per column (the dynesty
     # pipeline's save_final_catalog.py silenced all warnings for the same reason)
     warnings.filterwarnings("ignore", category=u.UnitsWarning)
-    cat, zspec_cat = read_catalogue(args.catalog)
-    row_of = {int(v): i for i, v in enumerate(cat["id"])}
-    rows = np.array([row_of.get(int(v), -1) for v in ids])
-    missing = ids[rows < 0]
+    missing = tally.ids[rows < 0]
     if missing.size:
-        print(f"WARNING: {missing.size} fitted ids are not in {args.catalog}: {missing[:10]}")
+        print(f"WARNING: {missing.size} fitted ids are not in {sel.catalog}: {missing[:10]}")
     good = (rows >= 0) & (tally.ok == 1)
     src, dst = np.flatnonzero(good), rows[good]
-    zsp = np.where(np.isfinite(zspec_cat) & (zspec_cat > 0), zspec_cat, -99.0)
-    zred_spec = np.where(rows >= 0, zsp[np.maximum(rows, 0)], -99.0)   # per galaxy, -99 = none
-    files.fq.create_dataset("zred_spec", data=zred_spec.astype(np.float32))
 
     def col(name, data, unit=None):
         arr = np.full(len(cat), np.nan)
@@ -877,55 +1216,239 @@ def write_fits_catalogue(args, files, ids, ref, tally, prov_counts, n_status):
         m[dst] = False
         cat.add_column(MaskedColumn(data=arr, name=name, mask=m, unit=unit))
 
-    add_fit_columns(cat, col, files, ref, zred_spec)
+    add_fit_columns(col, fq, ref, zred_spec, chi2, nbands)
     add_status_columns(cat, rows, tally)
     have = rows >= 0                                           # the part of every fit found
     pt = np.full(len(cat), -1, np.int16)
-    pt[rows[have]] = files.part[have]
+    pt[rows[have]] = part[have]
     cat.add_column(pt, name="part")                            # -1: no fit found
-    cat.meta = fits_header(tally, prov_counts, n_status)
+    cat.meta = fits_header(tally, prov_counts, n_status, created)
     os.makedirs(os.path.join(args.out, "sps_catalog"), exist_ok=True)
-    base = os.path.basename(args.catalog)
+    base = os.path.basename(sel.catalog)
     base = base[:-5] if base.endswith(".fits") else base
     fcat = os.path.join(args.out, "sps_catalog", f"{base}_SPScatalog_{args.sps_version}.fits")
-    cat.write(fcat, format="fits", overwrite=True)
+    tmp = tmp_name(fcat)
+    cat.write(tmp, format="fits", overwrite=True)
+    commit(tmp, fcat)
     return fcat, missing, int(good.sum()), len(cat)
 
 
-def main():
-    args = parse_args()
-    t0 = time.time()
-    os.makedirs(args.out, exist_ok=True)
-    jpat = json_pattern(args.pattern, args.json_pattern)
-    fits_by_stem, n_posts, n_jsons = discover_fits(args.indir, args.pattern, jpat)
-    entries, ids, dups = newest_fit_per_id(fits_by_stem)
-    n = len(entries)
-    print(f"{n} galaxies ({len(dups)} duplicate fits skipped; {n_posts} _post.h5, "
-          f"{n_jsons} json files) under {args.indir}", flush=True)
-    if dups:
-        write_list(os.path.join(args.out, "duplicate_ids.txt"), dups)
+# ---------------------------------------------------------------------------- putting it together
+def set_run_attrs(path, run_attrs):
+    """The run-wide attrs of a part file (provenance over the whole run, creation date, the
+    folder read), written only if they differ."""
+    with h5py.File(path, "r") as h:
+        same = all(h.attrs.get(k) == v for k, v in run_attrs.items())
+    if not same:
+        with h5py.File(path, "r+") as h:
+            h.attrs.update(run_attrs)
 
-    ref = choose_reference(entries)
-    files = CollectedFiles(args.out, args.prior, args.indir, ids, ref, args.part_size)
-    tally = read_and_write(files, entries, ref, args.workers, t0)
-    prov_counts = provenance_counts(tally.provs)
-    files.write_status(tally, prov_counts)
+
+def write_quant_sfh(args, stage, ids, bounds, ref, tally, prov_json, zred_spec, created):
+    """quant_ and sfh_<prior>.h5: every row, from the parts' staging files, under temporary names,
+    then renamed. Returns the quant_ path."""
+    n = len(ids)
+    paths = {"quant": os.path.join(args.out, f"quant_{args.prior}.h5"),
+             "sfh": os.path.join(args.out, f"sfh_{args.prior}.h5")}
+    tmp = {k: tmp_name(p) for k, p in paths.items()}
+    part = np.repeat(np.arange(len(bounds), dtype=np.int16), [hi - lo for lo, hi in bounds])
+    try:
+        with h5py.File(tmp["quant"], "w") as fq, h5py.File(tmp["sfh"], "w") as fs:
+            for h in (fq, fs):
+                h.create_dataset("objid", data=ids.astype(np.int64))
+                h.create_dataset("ok", data=tally.ok)
+                common_attrs(h, ref, args.indir, created)
+                h.attrs["provenance"] = prov_json
+            fq.create_dataset("part", data=part)
+            fq["part"].attrs["meaning"] = "the part (chains_/spec_<prior>_part<NNN>.h5) holding the galaxy"
+            dq = create_quant(fq, n, ref, GZIP)
+            fs.create_dataset("percentiles", data=ref.row["percents"] / 100.0)
+            ds = create_sfh(fs, n, ref, GZIP)
+            for k, (lo, hi) in enumerate(bounds):
+                for kind, dsets in (("quant", dq), ("sfh", ds)):
+                    with h5py.File(stage_file(stage, kind, k), "r") as s:
+                        for name, d in dsets.items():
+                            d[lo:hi] = s[name][()]
+            st = fq.create_dataset("fit_status", data=tally.status)
+            st.attrs["fit_status_codes"] = json.dumps({i: k for i, k in enumerate(FIT_STATUS)})
+            fq.create_dataset("timed_out", data=tally.timed)
+            fq.create_dataset("zred_spec", data=zred_spec.astype(np.float32))
+        for k in paths:
+            commit(tmp[k], paths[k])
+    finally:
+        for p in tmp.values():
+            if os.path.exists(p):
+                os.remove(p)
+    return paths["quant"], part
+
+
+def remove_stale(out, stage, prior, n_parts):
+    """Part files (release and staging) beyond the build's last part, and temporary files a
+    killed build left."""
+    for kind in ("chains", "spec"):
+        for p in glob.glob(os.path.join(out, f"{kind}_{prior}_part*.h5")):
+            m = re.search(r"_part(\d+)\.h5$", p)
+            if m and int(m.group(1)) >= n_parts:
+                os.remove(p)
+    for p in glob.glob(os.path.join(stage, "*_part*")) + glob.glob(os.path.join(stage, "part*.json")):
+        m = re.search(r"part(\d+)\.(h5|json)$", p)
+        if m and int(m.group(1)) >= n_parts:
+            os.remove(p)
+
+
+def remove_temporary(out, stage):
+    """Temporary files of a killed build (<name>.tmp.<pid>)."""
+    for d in (out, stage, os.path.join(out, "sps_catalog")):
+        for p in glob.glob(os.path.join(d, "*.tmp.*")):
+            os.remove(p)
+
+
+def take_lock(stage):
+    """One builder per --out: an exclusive lock on OUT/.build/lock, held while the returned file
+    stays open (released when the process ends, also when it is killed). SystemExit if another
+    builder holds it."""
+    import fcntl
+    fh = open(os.path.join(stage, "lock"), "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(f"REFUSED: another make_catalog.py is writing {os.path.dirname(stage)}")
+    except OSError as e:                       # a filesystem without locks: carry on, said once
+        print(f"WARNING: cannot lock {stage}/lock ({e}); run one builder per --out", flush=True)
+    return fh
+
+
+def stamp_parts(args, stage, bounds, prov_json, created):
+    """The run-wide attrs into every part's chains_ and spec_ file. Returns the parts whose file
+    could not be opened or written (their records are removed, so that they are built again)."""
+    bad = []
+    for k in range(len(bounds)):
+        try:
+            for kind in ("chains", "spec"):
+                set_run_attrs(part_file(args.out, kind, args.prior, k),
+                              {"provenance": prov_json, "created": created,
+                               "source_dir": os.path.abspath(args.indir)})
+        except (OSError, RuntimeError, KeyError) as e:
+            print(f"  part {k}: its file cannot be stamped ({type(e).__name__}: {e}); built again",
+                  flush=True)
+            rec = os.path.join(stage, f"part{k:03d}.json")
+            if os.path.exists(rec):
+                os.remove(rec)
+            bad.append(k)
+    return bad
+
+
+def finalize(args, sel, stage, ids, bounds, ref, tallies, prov_counts, created, dups, left_out):
+    """The run-wide files of the build: quant_ and sfh_, the FITS catalogue and the lists; parts
+    and staging files no longer part of the build removed. Returns what main reports."""
+    prov_json = json.dumps(prov_counts)
+    tally = SimpleNamespace(
+        ids=ids, ok=np.concatenate([np.array(t["ok"], np.int8) for t in tallies]),
+        status=np.concatenate([np.array(t["status"], np.int8) for t in tallies]),
+        timed=np.concatenate([np.array(t["timed"], np.int8) for t in tallies]),
+        failed=sum((t["failed"] for t in tallies), []), refit=sum((t["refit"] for t in tallies), []),
+        no_spec=sum((t["no_spec"] for t in tallies), []), fixed=ref.fixed)
+    chi2, nbands = [], []
+    for k in range(len(bounds)):
+        with h5py.File(part_file(args.out, "spec", args.prior, k), "r") as h:
+            chi2.append(h["chi2"][:])
+            nbands.append(h["nbands"][:])
+    cat, rows, zred_spec = catalogue_rows(sel, ids)
+    fq_path, part = write_quant_sfh(args, stage, ids, bounds, ref, tally, prov_json, zred_spec, created)
     n_status = {k: int((tally.status == i).sum()) for i, k in enumerate(FIT_STATUS)
                 if (tally.status == i).any()}
-    fcat, missing, n_good, n_cat = write_fits_catalogue(args, files, ids, ref, tally, prov_counts,
-                                                        n_status)
-    files.close()
+    with h5py.File(fq_path, "r") as fq:
+        fcat, missing, n_good, n_cat = write_fits_catalogue(
+            args, sel, cat, rows, fq, part, np.concatenate(chi2), np.concatenate(nbands), ref,
+            tally, prov_counts, n_status, zred_spec, created)
+    lists = dict(zip(LISTS, (tally.failed, tally.refit, tally.no_spec, dups, left_out)))
+    for name, lines in lists.items():
+        write_list(os.path.join(args.out, name), lines)
+    remove_stale(args.out, stage, args.prior, len(bounds))
+    write_atomic(os.path.join(stage, "done.json"), json.dumps(
+        {"field": sel.field, "catalog": sel.label, "rows": len(ids), "parts": len(bounds),
+         "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    return SimpleNamespace(tally=tally, n_status=n_status, fcat=fcat, missing=missing,
+                           n_good=n_good, n_cat=n_cat)
 
-    if tally.failed:
-        write_list(os.path.join(args.out, "failed_files.txt"), tally.failed)
-    if tally.no_spec:                  # catch up with: generate_spectra.py --list missing_spectra.txt
-        write_list(os.path.join(args.out, "missing_spectra.txt"), tally.no_spec)
-    print(f"fit status: {n_status}", flush=True)
-    print(f"done in {time.time() - t0:.1f} s: {int(tally.ok.sum())}/{n} galaxies; {len(tally.failed)} "
-          f"failed files; {len(dups)} duplicates; {len(tally.no_spec)} without spectra "
-          f"(missing_spectra.txt); {missing.size} ids not in the catalogue; "
-          f"{n_good} rows filled of {n_cat} -> {fcat}", flush=True)
+
+def main(argv=None):
+    """Build one field's release files. argv: the command-line options as a list (default:
+    sys.argv). Returns 0 when the files are written; a refusal or failure prints its reason and
+    returns 1; a bad option returns argparse's 2. Safe to call in-process: the lock and the
+    worker processes are released before it returns."""
+    try:
+        args = parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
+    try:
+        build(args)
+    except SystemExit as e:
+        if e.code in (None, 0):
+            return 0
+        print(e.code if isinstance(e.code, str) else f"make_catalog.py stopped ({e.code})",
+              file=sys.stderr, flush=True)
+        return e.code if isinstance(e.code, int) else 1
+    return 0
+
+
+def build(args):
+    t0 = time.time()
+    sel = resolve_selection(args)
+    print(f"field {sel.field}: catalogue {sel.label}"
+          + (f", config {sel.conf_path} (run {sel.config['defines']['run']}, "
+             f"{len(sel.want)} task-list fits of this field)" if sel.config else
+             ", no config: fits picked by the catalogue they record"), flush=True)
+    os.makedirs(args.out, exist_ok=True)
+    stage = os.path.join(args.out, STAGE)
+    os.makedirs(stage, exist_ok=True)
+    lock = take_lock(stage)
+    try:
+        build_locked(args, sel, stage, t0)
+    finally:
+        lock.close()                                           # releases the lock
+
+
+def build_locked(args, sel, stage, t0):
+    remove_temporary(args.out, stage)
+    if os.path.exists(os.path.join(stage, "done.json")):
+        os.remove(os.path.join(stage, "done.json"))
+    jpat = json_pattern(args.pattern, args.json_pattern)
+    fits_by_stem, n_posts, n_jsons = discover_fits(args.indir, args.pattern, jpat)
+    fits, left_out, n_other = select_fits(fits_by_stem, sel, args.workers)
+    if not fits:
+        raise SystemExit(f"no fits of field {sel.field} (catalogue {sel.label}) under {args.indir}; "
+                         f"{n_other} of other fields, {len(left_out)} left out")
+    entries, ids, dups = newest_fit_per_id(fits)
+    n = len(entries)
+    print(f"{n} galaxies of field {sel.field} ({len(dups)} duplicate fits skipped; {n_other} fits "
+          f"of other fields; {len(left_out)} other fits left out (other_fits.txt); {n_posts} "
+          f"_post.h5, {n_jsons} json files as files) under {args.indir}", flush=True)
+    opts = SimpleNamespace(cat_name=sel.cat_name, accept_old=args.accept_old_format)
+    ref = choose_reference(entries, opts)
+    bounds = [(lo, min(n, lo + args.part_size)) for lo in range(0, n, args.part_size)]
+    gkey = {"build_format": BUILD_FORMAT, "field": sel.field, "catalog": sel.label,
+            "catalog_sha256": sel.cat_sha256,
+            "config": sel.config["sha256"] if sel.config else None,
+            "prior": args.prior, "part_size": args.part_size, "accept_old": args.accept_old_format,
+            "layout": layout_record(ref)}
+    print(f"{len(bounds)} part(s) of up to {args.part_size} galaxies", flush=True)
+    created = str(date.today())
+    for attempt in range(3):
+        tallies = build_parts(args, stage, entries, ids, bounds, ref, gkey, opts, created)
+        prov_counts = provenance_counts(tallies)
+        if not stamp_parts(args, stage, bounds, json.dumps(prov_counts), created):
+            break
+    else:
+        raise SystemExit("part files could not be written three times: see the messages above")
+    res = finalize(args, sel, stage, ids, bounds, ref, tallies, prov_counts, created, dups, left_out)
+    t = res.tally
+    print(f"fit status: {res.n_status}", flush=True)
+    print(f"done in {time.time() - t0:.1f} s: {int(t.ok.sum())}/{n} galaxies; {len(t.failed)} "
+          f"failed files ({len(t.refit)} in refit_list.txt); {len(dups)} duplicates; "
+          f"{len(t.no_spec)} without spectra (missing_spectra.txt); {res.missing.size} ids not in "
+          f"the catalogue; {res.n_good} rows filled of {res.n_cat} -> {res.fcat}", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
