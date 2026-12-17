@@ -6,22 +6,21 @@ rules are in [`HANDOFF.md`](HANDOFF.md).
 
 ## Where we are
 
-- **Current:** steps 1 and 2 of §5 are done except one Blanca fact (O9). Step 3: the
+- **Current:** steps 1 and 2 of §5 are done. Step 3: the
   prior refits are done and the prior chosen for now is in `priors_production.toml`.
   Step 4: the run config with the band sets (O1) and the compact per-fit file (P2, P3) are
-  merged; its Blanca parts are left. Step 5: the catalogue builder (P5) and the per-fit
-  diagnostics (R2) are merged; the driver (O2) is under way on the Mac.
+  merged; its Blanca parts are left. Step 5: the driver (O2), the catalogue builder (P5)
+  and the per-fit diagnostics (R2) are merged, and the driver ran 60 fits on Blanca.
 - **Next, in order:**
-  1. On Blanca, as soon as jobs run there again: the comparison of the package move
-     (O11); then the first run under a run config, which checks the job script on real
-     nodes, two submissions of one run config (R3) and the per-fit file's size over many
-     fits; and the Blanca facts (O9, S1, O3's copy).
+  1. On Blanca, both under way: the comparison of the package move (O11), and two
+     submissions of one run config compared, with the per-fit file's size over many fits
+     (R3). Then S1 and O3's copy.
   2. The rest of step 5: the collected products (P4), flagging suspect fits from the
      diagnostics (R12), the team documentation (P6), the runbook (O6), skipping unchanged
      band sets (S7).
   3. Gate A when Joel's emulator arrives.
-- **Waiting on Wren:** the two Blanca runs above (about 30 min and about 1 h 15 min);
-  whether the benchmark is fitted with broad bands only now or at Gate B (Z1).
+- **Waiting on Wren:** the rest of the two Blanca runs above; whether the benchmark is
+  fitted with broad bands only now or at Gate B (Z1).
 - **Waiting on Joel:** the retrained emulator, needed at Gate A. The date, and whether its
   inputs change, are open (J1).
 
@@ -69,7 +68,7 @@ rules are in [`HANDOFF.md`](HANDOFF.md).
 | Photo-z | Z1b, Z5, M5, M6 | Z1, Z3, J1, M4 | Z2, Z4 |
 | Products | P1, P2, P3, O4 | P4, P5, P6 | — |
 | Re-weighting | P1, P3 | — | — |
-| Easy to run | O0, O1, O4, O10 | O2, O3, O5, O9, O11, P5, P6 | O6 |
+| Easy to run | O0, O1, O4, O9, O10 | O2, O3, O5, O11, P5, P6 | O6 |
 | Priors visible and changeable | M1, M2, M5, M6 | M3, M4 | — |
 
 ## 3. How results are judged
@@ -162,13 +161,13 @@ Chabrier IMF, w256, the file layout.
 | ID | Task | Done when | Status | Numbers |
 |---|---|---|---|---|
 | O0 | Restart logic: the review's faults fixed | — | ✓ done (`8442ac2`) | STATUS §4 |
-| O1 | Run config with the prior-hash check; `--band-set` | — | ✓ done (`6915ece`); its first Blanca run is R3's check | STATUS §2.1, §4 |
-| O2 | The driver `nss_run.py`: `init` from the run's `config.toml`, then `submit`, `status`, `collect`, `reweight`, `qa`; safe to run again after any interruption [M–L] | a field launched, interrupted and finished with only `submit` and `status` | doing | STATUS §3.9 |
-| O3 | Node-local writing, one shard per element; copy to `/pl/active`; space check [M–L] | status of a 230k run in seconds; nothing under `/projects`; finished shards copied | doing: built, two Blanca runs passed (`20b31e2`); the copy and the space check wait on O9 | STATUS §2.5, §3.9 |
+| O1 | Run config with the prior-hash check; `--band-set` | — | ✓ done (`6915ece`); first run on Blanca with the driver's 60 fits | STATUS §2.1, §4 |
+| O2 | The driver `nss_run.py`: `init` from the run's `config.toml`, then `submit`, `status`, `collect`, `reweight`, `qa`; safe to run again after any interruption [M–L] | a field launched, interrupted and finished with only `submit` and `status` | doing: merged (`70ee2c8`); 60 fits launched, cancelled and finished that way on Blanca; a full field is left | STATUS §2.5, §3.9 |
+| O3 | Node-local writing, one shard per element; copy to `/pl/active`; space check [M–L] | status of a 230k run in seconds; nothing under `/projects`; finished shards copied | doing: built, two Blanca runs passed (`20b31e2`); the copy and the space check are left | STATUS §2.5, §3.9 |
 | O4 | Bundle and provenance in every JSON and product | — | ✓ done (`8442ac2`) | STATUS §4 |
 | O5 | Chaos test on `preemptable`: preemption, `mpirun` death, full disks, truncated files, duplicate submission, the requeue limit [M + Blanca] | `RESULT: PASS` on Blanca with ≥ 2 elements | doing: the one-element test passed (`62fffcb`); ≥ 2 elements at step 5 | STATUS §2.5 |
 | O6 | Runbook, one page of exact commands, and a dry run [S] | the postdoc runs the pilot from the runbook alone | todo (step 5) | — |
-| O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type; (c) the largest job array allowed [S + Blanca] | all recorded in STATUS §5 | doing: (b) probed for most types, (c) measured; (a) is left | STATUS §5 |
+| O9 | Blanca facts: (a) is `/pl/active` visible inside a job; (b) node-local disk per CPU type; (c) the largest job array allowed [S + Blanca] | all recorded in STATUS §5 | ✓ done: (a) visible and writable inside a job; (b) probed for most types, the job's start-up check covers the rest; (c) 1,000 elements accepted, 2,000 refused | STATUS §5 |
 | O10 | A time-limit requeue that cannot get stuck | — | ✓ done (`20b31e2`) | STATUS §4 |
 | O11 | Code organised by role, the run code a package at the root [M–L + Blanca] | a same-seed fit on Blanca is unchanged | doing: done on the Mac (`02dafd5`); the Blanca comparison is left, about 30 min | STATUS §3.3, §4 |
 
@@ -188,10 +187,10 @@ Chabrier IMF, w256, the file layout.
 | Step | Work | Estimate | Status |
 |---|---|---|---|
 | 1. Prior file | M1, M2, M3's code | — | ✓ done |
-| 2. Running at scale | O3, O10, S6's limits, the one-element restart test (O5), O9 | — | ✓ done except O9 (a) |
+| 2. Running at scale | O3, O10, S6's limits, the one-element restart test (O5), O9 | — | ✓ done |
 | 3. Photo-z confirmation | The prior refits and the choice of prior (Z3, M5), Z5, Z2, M3's tests | — | doing: Z2 and M3's tests are left |
-| 4. Foundations | P1–P3, O1, O11, M6, R3, R7, S1, O9 (a), O3's copy | — | doing: the Blanca parts are left (O11's comparison, R3's check, S1, O9 (a), O3's copy) |
-| 5. Driver and products | O2, P4, P5, P6, O6, R2, R12, S7, the rest of S6, O5 with ≥ 2 elements | ~1½–2 weeks + Blanca chaos test | doing: P5 and R2 merged; O2 under way |
+| 4. Foundations | P1–P3, O1, O11, M6, R3, R7, S1, O3's copy | — | doing: the Blanca parts are left (O11's comparison, R3's check, S1, O3's copy) |
+| 5. Driver and products | O2, P4, P5, P6, O6, R2, R12, S7, the rest of S6, O5 with ≥ 2 elements | ~1½–2 weeks + Blanca chaos test | doing: O2, P5 and R2 merged; P4, P6, O6, R12 and S7 are left |
 | 6. **Gate A, configuration freeze** | Joel's emulator swapped in; float32 on (S4); the HST bands mapped if the emulator has them; one commit the run config names; every numerics suite passes | not before early January | todo |
 | 7. **Gate B, validation per band set** | R4, R5, R6, the Z1 benchmark with Z4, O5, S4's float32 against float64; ~54k fits, ~7k core-hours. Wren decides pass | ~1 week | todo |
 | 8. **Gate C, pilot** | ~10,000 random `use_phot = 1` galaxies per field, BB+MB, run by the postdoc from the runbook, with one re-weighting demo | ~1 week | todo |
@@ -220,8 +219,7 @@ Before Gate A two test pass rules need a look: `test_prior_start` ends FAIL, and
 - **A narrow solution missed in some seeds** leaves a fit's p(z) wrong with no sign of it:
   about 2% of seed-repeat fits, catalogue rate unknown (STATUS §3.4).
 - **The shared filesystem under load.** Not yet shown: hours-long runs with ~95 elements,
-  shards of ~0.3 GB, a restart with fits already packed, a job under a run config. The pilot
-  is the first long run.
+  shards of ~0.3 GB, a restart with fits already packed. The pilot is the first long run.
 - **Shared limits:** 2,000 preemptable cores per user; PetaLibrary space is shared; a
   narrow CPU list keeps slow types out but jobs may wait.
 - **A run folder belongs to one run config.** Results made under another run config, or

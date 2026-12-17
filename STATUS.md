@@ -15,14 +15,15 @@ the private `nss_private_handoff/` (§5).
   Each fit postprocesses itself; spectra and the release files follow. Jobs restart until
   every fit is done, write on the node's own disk and pack one file per array element. Two
   Blanca runs of 2,000 fits passed (§2.5).
-- **Tested on the Mac only, not yet on Blanca:** the band sets, the run config, the
-  compact per-fit file, and the code as a package (§3.3, §3.9).
+- **Run once on Blanca, on 60 fits:** the driver `nss-run`, the run config with band set
+  `bb_mb`, the compact per-fit file and the catalogue builder (§2.5). The code as a
+  package is not yet compared there (§3.3).
 - **Open:** photo-z trails eazy (8.7% outliers against 6.3% on the stage-2 set; §2.4,
   §3.5); the split between two redshift solutions moves between seeds by more than any
   quoted error (§3.2); a narrow solution is found by only some seeds in a few galaxies
   (§3.4); NSS reads high at z ≥ 9 until the retrained emulator (§3.6, §3.7); BB-only and
   MIRI band sets and a random sample are not validated (§3.8); the products are built in
-  part and the run driver is not built (§3.9).
+  part (§3.9).
 
 ## 2. Current settings and numbers
 
@@ -51,7 +52,7 @@ another prior. "Production" is today's prior (§2.1).
 | Network precision | float64 today. Production runs the hidden layers in float32, switched at Gate A with the new emulator (plan S4): 8% faster in the one measurement (§2.2) |
 | Sampler strategy | asynchronous slice chains (`--strategy async`, the default): blackjax's slice algorithm and random numbers, each chain moving on when it is ready; the same fits, 1.5–2× faster (§2.2). blackjax's own chains in lockstep stay selectable (`--strategy blackjax`) |
 | Run config | one JSON per run, `config_used.json` (`run_config.py write`): run name and results root, task list, catalogues with checksums, selection `use_phot = 1`, band set and filter list, sampler and product settings, prior files with hashes, seed, code commits, emulator and library versions. Every fit, the status check and the job's start check compare with it; what differs is refused and the job stops, with no refit by itself. A finished fit made under another run config or none has the state OTHER_CONFIG |
-| Job layout | submitted with `CONFIG_USED=<file>` (a resubmission needs only RUN); task lines `CATALOG ID PRIOR SEED`; 21 cores per job (20 fits + load balancer); queue workers of at most 10 fits; spectra in the same pool, at most 4 at once; `EXTRA` adds options to the defaults |
+| Job layout | submitted with `CONFIG_USED=<file>` (a resubmission needs only RUN); task lines `CATALOG ID PRIOR SEED`; 21 cores per job (20 fits + load balancer); queue workers of at most 10 fits; spectra in the same pool, at most 4 at once; `EXTRA` adds options to the defaults. The driver `nss-run` writes the task list and run config from a `config.toml` and gives an array element 200 fits, or more so that a run needs at most 1,000 elements (UDS: 999 elements of 230) |
 | Job limits | 40 GB; 8 h; no fit starts within 1800 s of the time-limit signal; finished fits packed every 600 s |
 | Where results go | node-local disk during the job; one shard per element, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar` + `.idx.json`, and the run's `config_used.json` beside them |
 | CPU types | `epyc9354\|gold5418y\|5418y\|milan\|icelake\|rome\|cascadelake`; Gold 6130 and E5-2680 v4 (1.7–1.85× slower) stay out |
@@ -69,6 +70,7 @@ another prior. "Production" is today's prior (§2.1).
 | Spectra | 15.6 s per galaxy median | job 30165525; not remeasured with the binned grid |
 | Per-fit diagnostics | under 0.1 s per fit; whole fit 1.005 ± 0.032 of the time without them | the Mac, 4 pairs at production settings; one core not measured |
 | Catalogue build of one field | about 80 fits per s with 8 processes, so about 50 min for 230,000 fits; 1–1.5 h expected on Blanca; peak memory 2.0 GB | the Mac, 4,000 fits with spectra; not measured on Blanca |
+| Driver on a full field | set-up 7 s; `status` 6 s before any fit, about 10 s with every fit finished | the Mac: UDS's 229,769 galaxies from the real catalogue; finished fits faked |
 | float32 network | ×0.92 total wall; log Z, z50 and log M within seed noise | jobs 29643430/2, Gold 6230, 20 fits of one galaxy |
 | Memory per fit / per spectra process | 1.48 GB median, 1.77 max / up to 3.09 GB | jobs 30186454/5, 840 fits |
 | Job peak, 20 fits plus spectra | 34.5 GB median, 37.4 GB at most of the 40 GB | job 30199982 (sacct) |
@@ -171,10 +173,11 @@ the prior decides.
 | Restart test with chaos, queue workers, one element | 30189730 | 20 | PASS, 72 checks; 1 h 36 min |
 | Seed repeats, 127 galaxies × 10 seeds; 27 × 10 at 2,000 live points | 30192265, 30194011 | 1,270 + 270 | all ok |
 | Prior refits: stage 2, stage 3, the MIRI set | 30199982, 30199983, 30200034 | 36,739 | all ok; 185 elements, 2.9k core-hours |
+| A run by the driver under a run config: 3 elements, cancelled mid-run, resubmitted | 30258025, 30258202 | 60 | all ok with spectra; the second `submit` sent only the 2 unfinished elements; `collect` built the catalogue from 60 of 60 fits in 10 s |
 
 Not yet shown on Blanca: hours-long runs with about 95 elements at once; shards of hundreds
-of MB; a restart with fits already packed; `FIT_BUDGET_S` in action; a job under a run
-config, with band sets and the compact per-fit file.
+of MB; a restart with fits already packed; `FIT_BUDGET_S` in action; the `bb` and
+`bb_mb_miri` band sets.
 
 ### 2.6 Re-weighting a finished fit to another prior
 
@@ -244,8 +247,8 @@ under the new prior.
 - **Left as they are:** `pipeline_status.py` is 1,430 lines in one file; five tests of the
   run code use study code, so the bundle ships `studies/`; four scripts and
   `blanca/README.md` hold fixed paths on Wren's Mac; the private analysis scripts name the
-  file names of before 2026-12-14 (`git log --follow` gives a file's earlier names); the code that reads fits made before prior files and the
-  exact mass-prior path stay for now.
+  file names of before 2026-12-14 (`git log --follow` gives a file's earlier names); the
+  code that reads fits made before prior files and the exact mass-prior path stay for now.
 - **Open:** whether the NSS code is still to be ported into a fork of efsps-photfit.
 
 ### 3.4 A narrow solution is found by only some seeds
@@ -324,22 +327,21 @@ under the new prior.
 - No high-precision reference for a few galaxies, needed for the width criterion (plan R6).
 
 ### 3.9 Products and driver: what is left
-- **Not yet run on Blanca:** the band sets, the run config, the compact per-fit file, the
-  release files and the catalogue job on a full field. The first run under a run config checks the job script on real nodes,
-  two submissions of one run config (plan R3) and the file size over many fits.
+- **Left on Blanca:** two submissions of one run config compared, and the per-fit file's
+  size over many fits (plan R3); the `bb` and `bb_mb_miri` band sets; the catalogue job
+  on a full field.
 - **Left in the products** (plan P4–P6): no p(z) on a common grid; no redshift-solution
-  table (each fit's JSON has its own); no quality or seed-noise columns; no column documentation; the run name is not in
-  the file names. The draws file is the largest (about 24 GB per field).
-- **`rehearse.py --mode real` passes with fits wrongly refused as bad input;** it should
-  fail when a fit the run config selected ends as bad input.
+  table (each fit's JSON has its own); no quality or seed-noise columns; no column
+  documentation; the run name is not in the file names. The draws file is the largest
+  (about 24 GB per field).
 - **Fits in COSMOS and EGS gain UVIS bands.** Every earlier NSS fit in those fields ran
   without F275W and F336W (Z1 and the prior refits included). F275W has data for about 43%
   of their `use_phot = 1` galaxies, at S/N > 3 for about 2%. Two EGS galaxies with and
   without it: median z 2.640 → 2.646 and 8.924 → 8.919. COSMOS's ACS F475W is fitted with
   the UVIS F475W curve until the retrained emulator has the ACS band (plan J1).
-- **Not built:** the driver (plan O2); the copy of finished shards to
-  `/pl/active/suess-minerva/` and the space check; not known whether `/pl/active` is
-  visible inside a job (plan O3, O9).
+- **Not built:** the copy of finished shards to `/pl/active/suess-minerva/` and the space
+  check (plan O3); sending the fits of a catalogue build's `refit_list.txt` back to the
+  queue; skipping galaxies whose band set is unchanged (plan S7).
 
 ### 3.10 Slow CPU types
 - Gold 6230 ran 1.98× the EPYC 9354 at full node load, against 1.36× with 8 fits per node;
@@ -376,6 +378,8 @@ under the new prior.
   [Fe/H]?
 - `make_catalog.py` calls two private names of `pipeline_status.py` (`_h5_checks`,
   `_OldFormat`) to check a packed fit without a second process; they should be public.
+- `nss-run init` leaves an empty run folder behind when it refuses a config (harmless: the
+  next `init` uses it).
 - `blanca/tasklist_layout.sbatch` prints "--mem 40G" as fixed text whatever the job asked.
   RSS units in the fit JSON are unchecked.
 
@@ -589,7 +593,7 @@ Each entry: (a) the issue, (b) the solution and what was tried and dropped, (c) 
   everything that defines the run, and a fit, the job's start check and the status check
   refuse what does not match it; the job stops and nothing is refitted by itself. `EXTRA`
   adds to the defaults. The UVIS names are mapped. Logical catalogue columns (COSMOS's
-  `use_phot`) read as 1 and 0. Not yet run on Blanca (§3.9).
+  `use_phot`) read as 1 and 0. Run on Blanca on 60 `bb_mb` fits (§2.5).
 - (c) `6915ece`, `e04cc4d`.
 
 **A fit took 0.8 MB in two files, and its spectrum percentiles mixed redshifts.**
@@ -604,6 +608,14 @@ Each entry: (a) the issue, (b) the solution and what was tried and dropped, (c) 
   a file keeps the full-posterior ones. Sampling is unchanged. Files in the older format:
   the status check redoes the fit.
 - (c) `6419c7e`.
+
+**A run was set up, submitted and resubmitted by hand.**
+- (a) Task lists, run configs and array ranges were written by hand, and a resubmission
+  had to work out by hand what was missing.
+- (b) `nss-run` (HANDOFF §4): `init` makes the run folder from a `config.toml`, and
+  `submit` sends only the array elements with work left. A 60-fit run on Blanca was
+  cancelled mid-run and finished with `submit` and `status` alone (§2.5).
+- (c) `70ee2c8`.
 
 **Nothing in a fit's record showed whether the sampler had worked.**
 - (a) A fit recorded no check of its sampling, and the convergence study's own solution
@@ -637,12 +649,14 @@ Each entry: (a) the issue, (b) the solution and what was tried and dropped, (c) 
 - **On Blanca:** Z1 results in
   `/scratch/alpine/kasu8993/nss_results/z1_v45_{nomiri,miri}/mass/` (a new run never reuses
   their run names); production writes to `/scratch/alpine/$USER` (purged after 90 days)
-  and keeps finished shards in `/pl/active/suess-minerva/` (4.2 TB free, shared);
+  and keeps finished shards in `/pl/active/suess-minerva/` (4.2 TB free, shared; visible
+  and writable inside a job, on bgpu-casa1 and on a preemptable EPYC 9354 node);
   `/projects` has 27 GB free, code and environments only. Environment
   `/projects/kasu8993/software/anaconda/envs/nss`. Preemptable QoS: 24 h wall limit, 2,000
   cores and 1,000 running jobs per user, no limit on submitted jobs, 120 s grace on
-  preemption. A job array may hold 4,000,001 elements (`MaxArraySize`), so a field fits in
-  one array; the 2,000 cores are the limit that binds (95 elements at once).
+  preemption. `sbatch` accepts a job array of 1,000 elements and refuses one of 2,000,
+  though `MaxArraySize` reads 4,000,001, so a run is kept to 1,000 elements; the 2,000
+  cores bind first (95 elements at once).
 - **Node-local disk:** `$SLURM_SCRATCH` on every probed node (250 GB–6.8 TB), 3–14× faster
   than `/scratch/alpine` for create-fsync-rename; `/tmp` only 2 GB on EPYC 9354. Not
   probed: EPYC 7713P/7413, Gold 5418Y/6342 (the job's start-up check covers them).

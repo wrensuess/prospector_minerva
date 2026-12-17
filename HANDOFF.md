@@ -67,7 +67,7 @@ copied into the repository folder.
 ## 4. Code map
 
 **The run code** is the package `minerva_nss/`: what a production fit, its products or a
-run imports (24 Python files).
+run imports (25 Python files).
 
 | Folder of `minerva_nss/` | What it holds |
 |---|---|
@@ -75,14 +75,14 @@ run imports (24 Python files).
 | `priors/` | The code for prior files: `read_prior_file.py`, `apply_priors.py`, `mass_and_redshift_priors.py`, `show_prior.py`. |
 | `prior_files/` | The 17 prior files; `priors_production.toml` is the default. |
 | `products/` | What follows a fit: `postprocess.py`, `posterior_store.py`, `generate_spectra.py`, `make_catalog.py`, `reweight.py`. |
-| `production_run/` | Many fits on Blanca: `run_config.py`, `shards.py`, `pipeline_status.py`, `check_setup.py`. |
+| `production_run/` | Many fits on Blanca: `nss_run.py`, `run_config.py`, `shards.py`, `pipeline_status.py`, `check_setup.py`. |
 | `data/` | The four data files the run code reads. |
 | top of the package | `provenance.py` and `utils.py`, the shared helpers and path constants. |
 
 **Running it.** From the repository root a run file is a module:
 `python -m minerva_nss.fit.run_fits ...`; tests and studies run as `python tests/test_x.py`.
 The Blanca job scripts set `PYTHONPATH` to the bundle's root. `pip install -e . --no-deps`
-adds `nss-fit`, `nss-show-prior`, `nss-status`, `nss-spectra`, `nss-catalog`,
+adds `nss-run`, `nss-fit`, `nss-show-prior`, `nss-status`, `nss-spectra`, `nss-catalog`,
 `nss-reweight` and `nss-check-setup`.
 
 The folders at the repository root:
@@ -97,7 +97,7 @@ The folders at the repository root:
 | `blanca/` | What a Blanca run needs: `README.md` (exact commands), job scripts, `make_bundle.sh`, `requirements_nss.txt`, the restart test, `rehearsal/`. |
 | `blanca/runs/<run>/` | One folder per finished run: its task lists and the script that built them. |
 | `legacy/` | Superseded code, kept for reference; need not run. `legacy/old_pipeline/` holds the dynesty + Parrot pipeline's files. |
-| the root itself | The docs and `pyproject.toml`. |
+| the root itself | The docs, `pyproject.toml` and `config_example.toml`. |
 
 The private catalogue subsets (`minerva_*.fits`) are in `$NSS_PRIVATE/catalogs`, where tests
 read them and `blanca/make_bundle.sh` takes them from. The Blanca bundle ships
@@ -109,7 +109,7 @@ code). `git log --follow` gives a file's earlier names.
 | File | What it is | Written by |
 |---|---|---|
 | `minerva_nss/prior_files/priors_<name>.toml` | The priors of a fit. To change one, copy a file under a new name and edit the copy. `<name>` is the PRIOR of task lists and of fit names. | a person |
-| `config.toml`, one per run | What the run fits and where its results go: run name, catalogue, band set, the path of the prior file, results root. Read by the driver's `init` (not built; §8). | a person |
+| `config.toml`, one per run | What the run fits and where its results go: run name, catalogue, band set, the path of the prior file, results root. Copy `config_example.toml`; `nss-run init` reads it. | a person |
 | `<run folder>/task_list.txt` | One line per fit: `CATALOG ID PRIOR SEED`. | the code |
 | `<run folder>/config_used.json` | The run config: the settings the run uses, with checksums of the catalogues, prior files and code. Every fit is checked against it. Never edited: an edited copy is refused, and a changed setting needs a new run name. | the code |
 
@@ -136,6 +136,7 @@ code). `git log --follow` gives a file's earlier names.
 | `products/generate_spectra.py` | Spectra (E-FSPS SpecModel) and rest-frame colours, added to the `_post.h5`: best fit and 16/50/84th percentiles on one observed-frame grid. Runs in Blanca jobs as "drains" (`--queue`) inside the fits' pool; restartable. Needs the efsps env. Tests: `tests/test_generate_spectra.py`. |
 | `products/make_catalog.py` | Gathers one field's `_post.h5` files (read in place from the shards) into its release files: the SPS catalogue, `quant_`, `sfh_`, and `chains_` and `spec_` in parts of 30,000 galaxies. `--field F` picks one of the run config's catalogues, and a fit is the field's only if the task list names it for that catalogue. Resumes after a stop (`--rebuild` starts over); writes `failed_files.txt`, `refit_list.txt` (task-list lines to fit again) and `other_fits.txt`. `main(argv)` returns 0, 1 or 2 and can be called from other code. Tests: `tests/test_make_catalog.py` (~3 min). |
 | `products/reweight.py` | `python -m minerva_nss.products.reweight RESULTS --prior priors_NEW.toml`: a new redshift or mass prior applied to finished fits; writes `reweight_<new>.csv` and `refit_<new>.txt` (STATUS §2.6). Tests: `tests/test_reweight.py`. |
+| `production_run/nss_run.py` | **The driver** of a production run: `nss-run init CONFIG.toml` makes the run folder (task list from the catalogue's `use_phot = 1` galaxies, run config, fits per element); `submit` sends only the array elements with work left, at most 95 at once, and refuses while the run has jobs queued; `status` gives one line per element, totals and problems with reasons; `collect` calls `make_catalog.main` per field; `reweight`; `qa`. Safe to run again after any interruption. Tests: `tests/test_nss_run.py`. |
 | `production_run/run_config.py` | The run config (`config_used.json`), one JSON that defines a run: `write`, `write --spot-check-of`, `check`, and `settings` / `check --job` for the job script. The docstring is the layout. Tests: `tests/test_run_config.py`. |
 | `production_run/pipeline_status.py` | Where each fit of a task list stands (FIT / POST / SPEC / DONE / GAVE_UP / OTHER_CONFIG) and what still has to run; the restart logic of the job script, its packer (`--pack`) and start-up repair (`--prepare`); also the way to check a run by hand (read-only). Exits 19 on OTHER_CONFIG. Tests: `tests/test_pipeline_status.py`. |
 | `production_run/shards.py` | The results file of one array element: an append-only tar and a JSON index that is the commit record. `read_fits` is the one reader of packed results. The docstring is the format. Tests: `tests/test_shard_readers.py`. |
@@ -147,7 +148,7 @@ code). `git log --follow` gives a file's earlier names.
 | File | Role |
 |---|---|
 | `blanca/tasklist_layout.sbatch` | The job array: task lines `CATALOG ID PRIOR SEED`, 20 fits per job as queue workers, spectra in the same pool, results on the node's disk and packed into one shard per element. Submitted with `CONFIG_USED=<file>` (RUN alone on a resubmission); `EXTRA` adds options. |
-| `blanca/rehearsal/` | The job script run on the Mac with Slurm and `mpirun` faked: `rehearse.py` (chaos mode ~5 min; `--mode load`, `real`, `real-chaos` ~30 min, `missing`), `lock_race.sh`, `helpers_test.sh`. |
+| `blanca/rehearsal/` | The job script run on the Mac with Slurm and `mpirun` faked: `rehearse.py` (chaos mode ~5 min; `--mode driver` ~1 min; `--mode load`, `real`, `real-chaos` ~30 min, `missing`), `lock_race.sh`, `helpers_test.sh`. |
 | `blanca/chaos_monkey.sh`, `chaos_stages.py`, `check_restart_test.py`, `restart_test_tasks.txt` | The restart test with injected failures: `CHAOS=1` with `--ntasks=5`, ~1.6 h on CASA's own node. |
 | `blanca/catalog_runs.sbatch`, `make_bundle.sh` | The catalogue job: one job per field of each run (`RUNS=run1+run2`, optionally `FIELDS=UDS`), 8 cores, 8 GB, 4 h; a second submission resumes. The bundle builder. |
 | `blanca/runs/` | Task lists of finished runs with their builders: `benchmark/` (Z1), `convergence/`, `seed_noise/`, `stored_draws/`, `async_chains/`, `dust/`. |
@@ -231,8 +232,12 @@ code). `git log --follow` gives a file's earlier names.
 - `--constraint=skylake` can land on Cascade Lake.
 - Build the bundle with `EFSPS_PARENT=... NSS_PRIVATE=... bash blanca/make_bundle.sh`; it
   is written to `bundles/` at the top of the repository (git-ignored).
-- Every run writes its run config first (`run_config write`, on the login node), checks it
-  (`run_config check`) and submits with `CONFIG_USED=<file>`.
+- A run is set up, submitted, checked and collected with `nss-run` (`init`, `submit`,
+  `status`, `collect`); `submit` and `status` go through `srun` on bgpu-casa1. By hand: write
+  the run config (`run_config write`), check it (`run_config check`), submit with
+  `CONFIG_USED=<file>`.
+- Inside `srun`, name the shell `/bin/bash`: plain `bash` is not found on bgpu-casa1.
+- A job array of 2,000 elements is refused, one of 1,000 accepted (STATUS §5).
 - Results are one shard per array element in `RESULTS_ROOT/<RUN>/shards/`
   (`RESULTS_ROOT=/scratch/alpine/$USER/nss_results`).
 - Jobs ask for 40 GB (STATUS §2.2). Runs may use up to the 2,000 preemptable cores at once.
@@ -275,15 +280,11 @@ code). `git log --follow` gives a file's earlier names.
 
 ## 8. Design notes for tasks not yet built
 
-- **The driver (plan O2):** `init` reads the run's `config.toml` and writes the task list
-  and the run config into the run folder, from `use_phot = 1` minus the galaxies whose
-  band set is unchanged; it sets the fits per element so that a run needs at most 1,000
-  array elements, the driver's own limit (Blanca allows far more; STATUS §5). `submit` stays within 2,000 cores and refuses if the run
-  already has jobs queued; `status` gives one line per element plus totals and failures
-  with reasons; `collect` calls `make_catalog.main` and sends the fits of its
-  `refit_list.txt` back to the queue; `reweight` calls `reweight.main`.
-- **`/pl/active` (plan O9):** if it is not visible inside a job (it is on the login node),
-  finished shards are copied from a login or compile node.
+- **Fits a catalogue build lists for a refit:** `collect` reports `refit_list.txt` and does
+  not requeue it. Those fits are done in their shard's index, so `submit` does not see
+  them; requeuing needs a refit mark that `pipeline_status.py` and the job script honour.
+- **Skipping unchanged band sets (plan S7):** `nss_run.py`'s `init` has a marked place for
+  leaving out the galaxies whose band set does not change between runs.
 - **Re-weighting to a likelihood setting (not built):** zero points or a damping-wing
   correction, applied by re-running the emulator on the stored points (~40 µs each).
 - **Team documentation (plan P6):** columns and units; how to get p(z), solutions, draws,

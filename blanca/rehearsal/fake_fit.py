@@ -1,8 +1,8 @@
 """Stands in for `python -u -m minerva_nss.fit.run_fits ...` in the local rehearsal (rehearse.py): sleeps a few
 seconds (FAKE_FIT_S, default 3-6 s by id), then writes the files run_fits.py writes, in its order
 (the full .npz unless --no-full-npz is the last of --full-npz / --no-full-npz given,
-_post.h5 holding the stored posterior, the json last and atomically). Id 9999999 is
-"not in the catalogue": a bad_input json, as run_fits.py writes; the id in FAKE_FIT_RAISE_ID raises. For `-m minerva_nss.products.postprocess ...` (a
+_post.h5 holding the stored posterior, the json last and atomically). Id 9999999 (and the
+id in FAKE_FIT_BAD_INPUT_ID) is "not in the catalogue": a bad_input json, as run_fits.py writes; the id in FAKE_FIT_RAISE_ID raises. For `-m minerva_nss.products.postprocess ...` (a
 postprocessing rerun from the full .npz): a new _post.h5, and the json records the rerun.
 
 `-m minerva_nss.fit.run_fits --worker --queue Q --pass-dir PD --worker-id NAME [--max-fits M] [--latest-start EPOCH]
@@ -81,7 +81,7 @@ def fit(catalog, gid, tag, out, args, conf=None, prior=None):
     stem = os.path.join(out, f"{gid}_{tag}")
     print(f"[{gid}] fake fit (rehearsal), tag {tag}", flush=True)
     rec = records(conf, prior)
-    if gid == "9999999":
+    if gid in ("9999999", os.environ.get("FAKE_FIT_BAD_INPUT_ID")):
         FO.write_json(stem + ".json", dict(rec, status="bad_input", reason=f"{catalog}: object {gid} not found.",
                                            id=gid, tag=tag))
         print(f"[{gid}] BAD INPUT (not retried)", flush=True)

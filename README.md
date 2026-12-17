@@ -72,7 +72,7 @@ setup. Run every later command with `~/envs/nss/bin/python` (or after `conda act
 so the right environment is used.
 
 Nothing needs installing. If you want shorter commands, `~/envs/nss/bin/pip install -e . --no-deps`
-adds `nss-fit`, `nss-show-prior`, `nss-status`, `nss-spectra`, `nss-catalog`, `nss-reweight`
+adds `nss-run`, `nss-fit`, `nss-show-prior`, `nss-status`, `nss-spectra`, `nss-catalog`, `nss-reweight`
 and `nss-check-setup`; this guide uses the `python -m` form throughout.
 
 **Step 5. Check the numbers** (about 3 minutes; each must end `RESULT: PASS`):
@@ -257,21 +257,25 @@ worker processes (`minerva_nss.fit.run_fits --worker`), each fitting up to 10 ga
 fit; each fit still gets its own files, log and exit code, exactly as the one-galaxy command
 of §3 makes them. Each array element
 restarts itself after preemption or a time limit and redoes only what is missing, so the same
-three steps apply whatever happens in between:
+four steps apply whatever happens in between. One command, `nss-run`
+(`python -m minerva_nss.production_run.nss_run`), does them:
 
-1. write the run's config (`python -m minerva_nss.production_run.run_config write`, seconds):
-   one small JSON that fixes the run name, `RESULTS_ROOT`, the task list, the catalogues, the band
-   set, the sampler and product settings, the prior files, the seed (one for every galaxy of the
-   run), the code commits, the emulator and the library versions;
-2. submit the array (`blanca/tasklist_layout.sbatch`, with `CONFIG_USED=<the config>`): every fit
-   is made under the config, and an element whose node, files or settings do not match it
-   stops before any work;
-3. check it (`pipeline_status.py`, through `srun` on `blanca-casa`, not on the login node;
-   ~10 s plus the wait for a slot; `run_config check` also checks every finished fit against
-   the config);
-4. build the catalogue (`blanca/catalog_runs.sbatch`, which runs `make_catalog.py`).
+1. `nss-run init my_config.toml` (under a minute): copy `config_example.toml`, set the run
+   name, catalogue, band set, prior file and results root, and `init` makes the run folder with
+   its task list (the catalogue's `use_phot = 1` galaxies) and its run config,
+   `config_used.json`: one small JSON that fixes the task list, the catalogues, the band set,
+   the sampler and product settings, the prior files, the seed, the code commits, the emulator
+   and the library versions;
+2. `nss-run submit <run folder>` (seconds): submits only the array elements with work left;
+   every fit is made under the run config, and an element whose node, files or settings do not
+   match it stops before any work;
+3. `nss-run status <run folder>` (about 10 s): one line per element, the totals, the problems
+   with their reasons and the next step;
+4. `nss-run collect <run folder>`: the release files of each field (`make_catalog.py`).
 
-The commands are in [`blanca/README.md`](blanca/README.md), "The run config".
+`submit` and `status` run through `srun` on `blanca-casa`, not on the login node. The commands
+are in [`blanca/README.md`](blanca/README.md), "A production run: `nss-run`"; the steps by
+hand are under "The run config" there.
 
 **Where the results are.** Each element works on its node's own disk and packs its finished
 fits into one file on the shared filesystem, `RESULTS_ROOT/<RUN>/shards/<first>-<last>.tar`
@@ -344,11 +348,10 @@ lines overlap an existing shard with other bounds refuses to start; and never `t
 copy the shards back as they are.
 
 The exact commands, where results go and how to copy them back are in
-[`blanca/README.md`](blanca/README.md). Not built yet: a single driver that writes the task
-list from a catalogue and submits only what is missing (plan task O2); until then the task
-list and array ranges are made by hand. `catalog_runs.sbatch` builds each field of a run from
-the run config's catalogues, and a second submission carries on where the first stopped. The packed layout passes every test on the Mac and was run
-twice on Blanca, 100 elements and 2,000 fits each (2026-12-07): short fits first (36 min),
+[`blanca/README.md`](blanca/README.md). Without the driver, `catalog_runs.sbatch` builds
+each field of a run from the run config's catalogues, and a second submission carries on
+where the first stopped. The packed layout passes every test on the Mac and was run twice
+on Blanca, 100 elements and 2,000 fits each (2026-12-07): short fits first (36 min),
 then production-length fits (32 min; postprocessing 2.7 s per fit; all fits done with
 spectra). Each job asks for 40 GB of memory (4 spectra and 16 fits at their measured peaks);
 the second run used at most 28.6 GB, and a test with worker processes and spectra (2026-12-08)

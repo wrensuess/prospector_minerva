@@ -99,13 +99,74 @@ and exits 4. Override the paths with `EFSPS_ENV`, `EFSPS_SRC`, `EFSPS_LIB` in `-
 10. Check on Blanca that all three are there:
     `ls -d /projects/$USER/software/anaconda/envs/efsps/bin/python /projects/$USER/nss_blanca/E-FSPS/efsps /projects/$USER/nss_blanca/efsps_lib/c3k_hr-mist-afe_cc1b132_slim/meta_data.pkl`
 
+## A production run: `nss-run`
+
+One command sets a run up, submits it, checks it and collects it
+(`minerva_nss/production_run/nss_run.py`). A person edits two files and nothing else: the run's
+`config.toml` (copy `config_example.toml`, at the top of the repository and of `nss_test/`
+on Blanca: run name, catalogue,
+band set, prior file, results root, the code folder, and optionally `limit` or `ids_file` for a
+small run) and the prior file it names, `minerva_nss/prior_files/priors_<name>.toml`. The code
+writes everything else into the run folder `RESULTS_ROOT/<RUN>/`: `task_list.txt`,
+`config_used.json` (the run config, below), `fits_per_element.txt`, a copy of `config.toml`,
+`submitted_jobs.json`, the jobs' `.out` files in `logs/`, and the results. Nothing there is
+edited by hand; a changed `config.toml` needs a new run name.
+
+In each login shell, from the code bundle (the commands below use these three lines):
+```
+cd /projects/$USER/nss_blanca/nss_test && module load slurm/blanca && export EFSPS_PARENT=/projects/$USER/nss_blanca/efsps-photfit
+NSS="/projects/$USER/software/anaconda/envs/nss/bin/python -m minerva_nss.production_run.nss_run"
+ONCASA="srun --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=00:15:00 --ntasks=1 --mem=4G"
+```
+
+1. **Set up** (login node, under a minute for a 230,000-galaxy field): reads the catalogue's
+   `use_phot = 1` galaxies in catalogue order and writes the run folder. It prints the number of
+   fits, the fits per array element (at least 200, and enough that the run needs at most 1,000
+   array elements; fixed for the life of the run) and the core-hours to expect. Run again with
+   the same file it changes nothing; with a changed file it refuses (`--replace` starts over,
+   only while nothing is fitted). Write the config from a clean, bundled checkout:
+   `$NSS init my_config.toml`
+2. **Submit** (seconds): finds the elements with work left from the shards (a fit to fit,
+   postprocess or give spectra; a damaged or missing shard) and submits only those, as one array
+   of `tasklist_layout.sbatch` named `nss_<RUN>`, at most 95 elements (1,995 cores) at once. It
+   refuses while any job of the run is queued or running, and while the run is refused under
+   its config. Safe to run again after anything: an outage, a cancelled run, a submit that was
+   interrupted. `--dry-run` prints the `sbatch` command; `--retry-given-up` tries again the fits
+   given up after 3 failures (their history is kept in `.state/`):
+   `$ONCASA $NSS submit /scratch/alpine/$USER/nss_results/<RUN>`
+3. **Check** (about 10 s for 230,000 fits): one line per array element (its fits done, to do,
+   given up and made under another config; its latest job's state, exit code with its meaning
+   and run time; the last `!!` line of its `.out`; a damaged shard), the totals, then the
+   problems with their reasons, and what to do next. `--brief` shows only the elements with
+   something to say. Exit 0 every fit finished, 10 work left, 11 nothing left to run but fits
+   given up or something refused:
+   `$ONCASA $NSS status /scratch/alpine/$USER/nss_results/<RUN> --brief`
+4. **Collect** (1–1.5 h and under 3 GB for a 230,000-fit field with 8 workers, estimated from
+   the Mac): the release catalogue of each field with `make_catalog.py`, into
+   `<RUN>/catalog/<catalogue>_seed<S>/`, resumable. It refuses while fits are left or jobs queued
+   (`--partial` builds from what is finished). It prints how many fits the builder lists for a
+   refit (`refit_list.txt`):
+   `sbatch --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=04:00:00 --ntasks=1 --cpus-per-task=8 --mem=8G --output=/scratch/alpine/$USER/nss_results/<RUN>/logs/collect_%j.out --wrap "$NSS collect /scratch/alpine/$USER/nss_results/<RUN> --workers 8"`
+5. **Re-weight** to another prior (not timed at field scale yet; it reads every stored
+   posterior once): `<RUN>/reweight/reweight_<name>.csv` and the refit list `refit_<name>.txt`:
+   `sbatch --partition=blanca-casa --qos=blanca-casa --account=blanca-casa --time=08:00:00 --ntasks=1 --mem=8G --output=/scratch/alpine/$USER/nss_results/<RUN>/logs/reweight_%j.out --wrap "$NSS reweight /scratch/alpine/$USER/nss_results/<RUN> --prior minerva_nss/prior_files/priors_<name>.toml"`
+6. **Report** (seconds; `--verify` reads every packed file: minutes): counts by state, shard
+   sizes, each element's last job state, everything refused or given up, and the catalogues
+   built, written to `<RUN>/qa_report.txt`:
+   `$ONCASA $NSS qa /scratch/alpine/$USER/nss_results/<RUN>`
+
+The 1% second-seed spot check is its own run: a `config.toml` with only
+`spot_check_of = "/scratch/alpine/$USER/nss_results/<RUN>"` and `code_folder` (optionally
+`run`, and `num_inner_steps` under `[sampler]`); everything else comes from the main run.
+
 ## Jobs (on the Blanca login node, from `/projects/$USER/nss_blanca/nss_test/blanca`)
 
 First, in each new login shell (and after `acompile`): `module load slurm/blanca` (so
 `sbatch` goes to Blanca, not Alpine). The job scripts don't load it; inside a job it only
 gives an Lmod error.
 
-11. **Production-style runs: `tasklist_layout.sbatch`**, a job array over a task list
+11. **Production-style runs: `tasklist_layout.sbatch`** (a production run submits it with
+    `nss-run`, above; by hand as follows), a job array over a task list
     (`CATALOG ID PRIOR SEED` per line; PRIOR names the prior file `minerva_nss/prior_files/priors_<PRIOR>.toml`), 20 fits
     and spectra at a time per node, 8 h per run; each element retries and requeues until its
     fits are done (see "Restarts and retries"). The fits are run by fit workers

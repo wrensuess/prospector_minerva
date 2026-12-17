@@ -1,0 +1,24 @@
+# One production run: what it fits and where its results go.
+# Copy this file, edit the copy, then:   nss-run init my_config.toml
+# init makes the run folder <results_root>/<run>/ with task_list.txt and config_used.json.
+# A run keeps the config it was made with: to change a setting, give the run a new name.
+# $USER and ~ are expanded. Relative paths are relative to code_folder.
+
+run          = "uds_bb_mb"                                  # the run's name and folder
+catalog      = "catalogs/MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"
+                                                            # fits its use_phot = 1 galaxies
+band_set     = "bb_mb"                                      # bb, bb_mb or bb_mb_miri
+priors       = "minerva_nss/prior_files/priors_production.toml"
+results_root = "/scratch/alpine/$USER/nss_results"
+code_folder  = "/projects/$USER/nss_blanca/nss_test"        # the code bundle on Blanca
+seed         = 0
+
+# A small run: give at most one of these.
+# limit    = 100            # the first 100 use_phot = 1 galaxies, in catalogue order
+# ids_file = "my_ids.txt"   # one catalogue id per line; each must have use_phot = 1
+
+# Sampler settings. Leave this out for production; set a value only for a test run.
+# [sampler]
+# n_live         = 1000
+# num_delete     = 100
+# max_seconds    = 5400     # a fit that runs longer gives up

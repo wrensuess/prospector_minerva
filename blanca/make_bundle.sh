@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the one file to copy to Blanca: nss_blanca_bundle.tar.gz (~30 MB). It unpacks to
-# nss_test/ (the run code minerva_nss/ with its data files and prior files, tests/, blanca/ and
-# studies/, in the layout the Blanca job scripts expect; not make_inputs/ or legacy/) and
+# nss_test/ (the run code minerva_nss/ with its data files and prior files, tests/, blanca/,
+# studies/ and config_example.toml, the template of a run's config.toml, in the layout the
+# Blanca job scripts expect; not make_inputs/ or legacy/) and
 # efsps-photfit/ (a clean clone of jrleja/efsps-photfit at the pinned commit). Nothing is
 # installed on Blanca: the job scripts run the code from nss_test/ (PYTHONPATH=nss_test).
 #
@@ -24,7 +25,7 @@ fi
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/nss_test/results"
-( cd "$NSS" && cp -R minerva_nss blanca tests studies "$STAGE/nss_test/" )
+( cd "$NSS" && cp -R minerva_nss blanca tests studies config_example.toml "$STAGE/nss_test/" )
 shopt -s nullglob
 CATS=${NSS_PRIVATE:+$NSS_PRIVATE/catalogs}       # the private subsets; none if NSS_PRIVATE is unset
 subsets=()
