@@ -2,7 +2,8 @@
 """Fake scontrol for the local rehearsal (rehearse.py keeps the job states in $FAKE_SLURM):
 `requeue <arrayjob>_<i>` puts a running job back to PENDING at once (as Slurm does) and asks the
 harness to stop and restart it; `update JobId=<ref> ExcNodeList=<nodes>` is accepted only while
-the job is pending (as Slurm does), and recorded."""
+the job is pending (as Slurm does), and recorded; `show config` prints MaxArraySize
+($FAKE_MAX_ARRAY_SIZE, default 4000001 as on Blanca, as fake sbatch uses)."""
 import os
 import sys
 
@@ -44,6 +45,9 @@ if a and a[0] == "update":
         sys.exit(1)
     with open(os.path.join(D, "updates.log"), "a") as fh:
         fh.write(f"{ref} {' '.join(a[1:])}\n")
+    sys.exit(0)
+if a[:2] == ["show", "config"]:
+    print(f"MaxArraySize            = {os.environ.get('FAKE_MAX_ARRAY_SIZE', 4000001)}")
     sys.exit(0)
 print(f"fake scontrol: {' '.join(a)} not faked", file=sys.stderr)
 sys.exit(1)

@@ -1,51 +1,104 @@
 #!/usr/bin/env python3
-"""Fake squeue for the local rehearsal: `squeue -h -j <id> -o %T|%L` from $FAKE_SLURM (jobs/<job id>,
-refs/<array id>_<task> -> job id). As Slurm does: <array id>_<task> names one element; a plain id
-that is an array's id lists EVERY element of that array still in the queue (one line each), even
-though the array's last element has that same id as its own job id."""
+"""Fake squeue for the local rehearsal, from $FAKE_SLURM (jobs/<job id>: "STATE END"; refs/<array
+id>_<task> -> job id; names/<job id>: the job name). As Slurm does:
+  -j <array id>_<task>  names one element, in whatever state it is still listed;
+  -j <id>               an array's id lists EVERY element of that array still in the queue (one
+                        line each), even though the array's last element has that same id as its
+                        own job id;
+  -u USER [-n NAME] -r  every element still in the queue (pending or running), one line each,
+                        optionally only jobs of that name (USER is not checked: one user here).
+-o takes %i (<array id>_<task>), %A (the element's own job id), %F (the array id), %a and %K (the
+task), %j, %T, %L (time left), %M (time used), %R, %u, with optional widths (%.12i); -h drops the
+header. -r (one line per element) is what this fake always does."""
 import glob
 import os
+import re
 import sys
 import time
 
 D = os.environ["FAKE_SLURM"]
 a = sys.argv[1:]
-q, fmt = a[a.index("-j") + 1], a[a.index("-o") + 1]
+
+
+def opt(flag, default=None):
+    return a[a.index(flag) + 1] if flag in a else default
+
+
+fmt = opt("-o", "%.18i %.9P %.8j %.8u %.2t %.10M %.6D %R")
 
 
 def state(jid):
     try:
         return open(os.path.join(D, "jobs", jid)).read().split()
-    except FileNotFoundError:
+    except (FileNotFoundError, TypeError):
         return None
 
 
-def line(st):
-    if fmt == "%T":
-        return st[0]
-    left = max(0, int(float(st[1]) - time.time()))
-    return f"{left // 3600}:{left // 60 % 60:02d}:{left % 60:02d}"
+def name(jid):
+    try:
+        return open(os.path.join(D, "names", jid)).read().strip()
+    except FileNotFoundError:
+        return "nss_tasklist"
+
+
+def started(jid):
+    try:
+        return float(open(os.path.join(D, "starts", jid)).read())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def hms(s):
+    s = max(0, int(s))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+
+def line(ref, jid, st):
+    arr, _, task = ref.partition("_")
+    t0 = started(jid)
+    vals = {"i": ref, "A": jid, "F": arr, "a": task, "K": task, "j": name(jid), "T": st[0], "u": os.environ.get("USER", "u"),
+            "L": hms(float(st[1]) - time.time()) if st[0] == "RUNNING" else "INVALID",
+            "M": hms(time.time() - t0) if (st[0] == "RUNNING" and t0) else "0:00",
+            "R": "rehearsal-node" if st[0] == "RUNNING" else "(Priority)"}
+    return re.sub(r"%\.?\d*([a-zA-Z])", lambda m: vals.get(m.group(1), "?"), fmt)
+
+
+def ref_of(path):
+    return os.path.basename(path), open(path).read().strip()
 
 
 rows = []
-if "_" in q:
+q = opt("-j")
+if q is not None and "_" in q:
     try:
         jid = open(os.path.join(D, "refs", q)).read().strip()
     except FileNotFoundError:
         jid = None
     st = state(jid) if jid else None
     if st:
-        rows.append(st)
+        rows.append((q, jid, st))
+elif q is not None:
+    for m in sorted(glob.glob(os.path.join(D, "refs", q + "_*"))):
+        ref, jid = ref_of(m)
+        st = state(jid)
+        if st and st[0] in ("PENDING", "RUNNING"):
+            rows.append((ref, jid, st))
+    if not rows and state(q):
+        rows.append((q, q, state(q)))
 else:
-    members = sorted(glob.glob(os.path.join(D, "refs", q + "_*")))
-    queued = [s for s in (state(open(m).read().strip()) for m in members)
-              if s and s[0] in ("PENDING", "RUNNING")]
-    if queued:
-        rows = queued
-    elif state(q):
-        rows.append(state(q))
+    want = opt("-n")
+    for m in sorted(glob.glob(os.path.join(D, "refs", "*"))):
+        ref, jid = ref_of(m)
+        st = state(jid)
+        if st and st[0] in ("PENDING", "RUNNING") and (want is None or name(jid) in want.split(",")):
+            rows.append((ref, jid, st))
+    if "-h" not in a:
+        print(re.sub(r"%\.?\d*([a-zA-Z])", lambda m: {"i": "JOBID", "j": "NAME", "T": "STATE"}.get(m.group(1), m.group(1)), fmt))
+    for r in rows:
+        print(line(*r))
+    sys.exit(0)
 if not rows:
     print("slurm_load_jobs error: Invalid job id specified", file=sys.stderr)
     sys.exit(1)
-for st in rows:
-    print(line(st))
+for r in rows:
+    print(line(*r))

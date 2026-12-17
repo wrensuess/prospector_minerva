@@ -36,8 +36,17 @@ catalogue made here (every id with use_phot = 1; the fake fitter still makes id 
       About 5 min.
   --mode load: N elements of K fits at once, no chaos; then the status by hand, timed.
 
+  --mode driver: a small field (N elements of K fits) run with the driver alone
+      (minerva_nss/production_run/nss_run.py; the fake sbatch, squeue, sacct and scontrol in bin/,
+      and FakeSlurm here, which runs what was submitted): init from a config.toml (again: nothing
+      changes; changed: refused), submit (at most 2 at once), a second submit refused while the
+      jobs are queued, an outage that kills the run, a cut-short shard, a task list and a run
+      config edited by hand (refused), then submit again and run to the end: only the elements
+      with work left are submitted, and status says every fit finished. About 2 min for -n 6 -k 4.
+
   --mode real: the same as load, with --tasklist's fits run by the real run_fits.py (its fit
-      workers, --worker) and generate_spectra.py (only Slurm and loadbalance faked).
+      workers, --worker) and generate_spectra.py (only Slurm and loadbalance faked). Fails if a
+      fit the run's config selected ends as bad input (every one is in its catalogue with use_phot = 1).
 
   In the real modes the config is written for --tasklist's lines whose id is in its catalogue with
   use_phot = 1 (a config refuses the others; restart_test_tasks.txt's id 9999999 is left out,
@@ -168,6 +177,7 @@ class Element:
         self.limits, self.extra_env, self.log = limits, extra_env, log
         self.ref, self.jid = f"{ARRAY}_{i}", str(1000 + i)
         self.out = f"{work}/out/nss_tasklist_{ARRAY}_{i}.out"
+        self.script, self.cwd = SCRIPT, work
         self.restart, self.ends, self.p = 0, [], None
 
     def start(self):
@@ -176,12 +186,14 @@ class Element:
         self.end = self.t0 + lim
         self.usr1_sent = False
         set_job(self.work, self.ref, self.jid, "RUNNING", self.end)
+        os.makedirs(f"{self.work}/slurm/starts", exist_ok=True)
+        open(f"{self.work}/slurm/starts/{self.jid}", "w").write(f"{self.t0}\n")
         env = dict(self.env, SLURM_ARRAY_TASK_ID=str(self.i), SLURM_JOB_ID=self.jid,
                    SLURM_RESTART_COUNT=str(self.restart))
         env.update(self.extra_env(self.restart))
         fo = open(self.out, "a")
-        self.p = subprocess.Popen(["bash", SCRIPT], env=env, stdout=fo, stderr=subprocess.STDOUT,
-                                  cwd=self.work, start_new_session=True)
+        self.p = subprocess.Popen(["bash", self.script], env=env, stdout=fo, stderr=subprocess.STDOUT,
+                                  cwd=self.cwd, start_new_session=True)
         fo.close()
         self.log(f"[{self.ref}] restart {self.restart} started (time limit {lim:.0f} s)")
 
@@ -205,8 +217,9 @@ class Element:
         req = f"{self.work}/slurm/requests/{self.ref}"
         now = time.time()
         if os.path.exists(req):
+            how = open(req).read().strip()
             os.remove(req)
-            state = self._stop("REQUEUED")
+            state = self._stop("CANCELLED" if how == "cancel" else "REQUEUED")
         elif self.p.poll() is not None:
             self._kill_group(signal.SIGKILL)               # the job's leftovers, as Slurm's cgroup
             state = "COMPLETED" if self.p.returncode == 0 else f"FAILED:{self.p.returncode}"
@@ -232,7 +245,89 @@ class Element:
             self.start()
             return None
         set_job(self.work, self.ref, self.jid, state, 0)
+        os.makedirs(f"{self.work}/slurm/ends", exist_ok=True)
+        open(f"{self.work}/slurm/ends/{self.jid}", "w").write(f"{time.time()}\n")
         return state
+
+
+class FakeSlurm:
+    """Slurm's scheduler for what fake sbatch submitted (slurm/submitted/<array id>.json): each
+    element is started as an Element (requeues included) with the environment it was submitted
+    with, in its submission folder, its .out where --output says; at most the array's %N at once.
+    outage(): every running element killed and every queued one dropped (a cluster outage or an
+    scancel of the whole run), as Slurm lists them afterwards: CANCELLED."""
+
+    def __init__(self, work, killwait=10.0, limit_s=1800.0, log=print):
+        self.work, self.d, self.killwait, self.limit_s, self.log = work, f"{work}/slurm", killwait, limit_s, log
+        self.subs, self.running, self.started = {}, {}, set()
+
+    def _load(self):
+        for p in sorted(glob.glob(f"{self.d}/submitted/*.json")):
+            arr = os.path.basename(p)[:-5]
+            if arr not in self.subs:
+                self.subs[arr] = json.load(open(p))
+
+    def _state(self, jid):
+        try:
+            return open(f"{self.d}/jobs/{jid}").read().split()[0]
+        except (FileNotFoundError, IndexError):
+            return None
+
+    def _element(self, sub, t, jid):
+        env = dict(sub["env"], SLURM_ARRAY_JOB_ID=sub["array_id"])
+        el = Element(self.work, env, t, self.killwait, lambda r: self.limit_s, lambda r: {}, log=self.log)
+        el.ref, el.jid, el.script, el.cwd = f"{sub['array_id']}_{t}", jid, sub["script"], sub["cwd"]
+        out = (sub["output"].replace("%x", sub["name"]).replace("%A", sub["array_id"])
+               .replace("%a", str(t)))
+        el.out = out if os.path.isabs(out) else os.path.join(sub["cwd"], out)
+        os.makedirs(os.path.dirname(el.out), exist_ok=True)
+        return el
+
+    def tick(self):
+        """Steps every running element and starts pending ones; how many are running or queued."""
+        self._load()
+        for ref, el in list(self.running.items()):
+            if el.step() is not None:
+                del self.running[ref]
+        queued = 0
+        for arr, sub in self.subs.items():
+            n_run = sum(1 for r in self.running if r.startswith(arr + "_"))
+            for t, jid in sub["elements"]:
+                ref = f"{arr}_{t}"
+                if ref in self.running or ref in self.started or self._state(jid) != "PENDING":
+                    continue
+                queued += 1
+                if sub["throttle"] is None or n_run < sub["throttle"]:
+                    el = self._element(sub, t, jid)
+                    self.running[ref] = el
+                    self.started.add(ref)
+                    el.start()
+                    n_run += 1
+                    queued -= 1
+        return len(self.running) + queued
+
+    def run_until(self, done, max_s=600.0):
+        """tick() until done() is true or nothing is running or queued; True if done()."""
+        t0 = time.time()
+        while time.time() - t0 < max_s:
+            if done():
+                return True
+            if self.tick() == 0:
+                return bool(done())
+            time.sleep(0.2)
+        return False
+
+    def outage(self):
+        for ref, el in list(self.running.items()):
+            el._kill_group(signal.SIGKILL)
+            el.p.wait()
+            set_job(self.work, el.ref, el.jid, "CANCELLED", 0)
+            del self.running[ref]
+        for arr, sub in self.subs.items():
+            for t, jid in sub["elements"]:
+                if self._state(jid) in ("PENDING", "RUNNING"):
+                    set_job(self.work, f"{arr}_{t}", jid, "CANCELLED", 0)
+                    self.started.add(f"{arr}_{t}")
 
 
 CHAOS_ENV = {"CHAOS": "1", "CHAOS_PACK_EVERY": "8", "CHAOS_N_PACKED": "3", "CHAOS_USR1_AFTER": "5"}
@@ -528,6 +623,13 @@ def run_load(a):
         said = [l for l in open(els[0].out) if l.startswith("!! spectra drain") and "FileNotFoundError" in l]
         print(f"a spectra drain that died at start is reported in the .out: {said[0].strip()[:160] if said else 'NO'}")
         ok = ok and bool(said)
+    if a.mode == "real":                       # the config took only ids in their catalogue with
+        m = re.search(r"\bBAD_INPUT (\d+)", r.stdout)   # use_phot = 1: none of them may end as bad input
+        n_bad = int(m.group(1)) if m else -1
+        print(f"fits the run's config selected that ended as bad input: {n_bad if m else 'not reported'}"
+              + "".join(f"\n  {l.strip()}" for l in r.stdout.splitlines()
+                        if l.strip().startswith("BAD_INPUT ")))
+        ok = ok and n_bad == 0
     if a.mode == "real":                       # each drain had its own cache folders (not ~/.cache)
         caches = glob.glob(f"{work}/node_local/*/cache/*drain*")
         mpl = [c for c in caches if glob.glob(f"{c}/mpl/fontlist*.json")]
@@ -632,10 +734,158 @@ def run_missing(a):
     return 0 if ok else 1
 
 
+def driver_env(work):
+    """The environment a person's shell would have on the login node, with the fake Slurm and
+    the fake fits: what `nss-run submit` passes on to the jobs (sbatch --export=ALL)."""
+    env = dict(os.environ)
+    env.update({
+        "NSS_ENV": f"{work}/env/nss", "EFSPS_ENV": f"{work}/env/efsps",
+        "EFSPS_SRC": f"{work}/efsps_src", "EFSPS_LIB": f"{work}/lib/slim",
+        "CURC_LB_BIN": f"{HERE}/bin", "PATH": f"{HERE}/bin:{os.environ['PATH']}",
+        "FAKE_SLURM": f"{work}/slurm", "TIMEV": " ", "EXTRA": "", "LOCAL_BASE": f"{work}/node_local",
+        "SHM_BASE": f"{work}/shm", "LB_WORKERS": "4", "FAKE_SPEC_S": "1.5", "POLL_S": "1",
+        "WORKER_FITS": "4", "LB_SLOTS": "4", "USR1_LEAD": "30", "WATCHDOG_LEAD": "15",
+        "FIT_BUDGET_S": "10", "PACK_EVERY": "8", "TRAP_PACK_S": "30", "MIN_RUN_S": "30",
+        "PACK_TIMEOUT": "60", "SHARED_TIMEOUT": "20", "PREPARE_TIMEOUT": "60"})
+    for k in ("SLURM_SCRATCH", "CONFIG_USED", "TASKLIST", "RUN", "RESULTS_ROOT", "CHUNK", "NSS_ROOT"):
+        env.pop(k, None)
+    return env
+
+
+def run_driver(a):
+    """A small field run with the driver only: init, submit, an outage, a damaged shard, a run
+    folder that no longer matches its config, a second submit that finishes the run, all
+    judged from `nss-run status`."""
+    w = a.work
+    setup(w, 1, 1)                                         # the fake environment's folders
+    env = driver_env(w)
+    n_el, k = a.n, a.k
+    cat = os.path.join(w, "minerva_rehearsal.csv")         # the field is in the file name
+    ids = [100001 + j for j in range(n_el * k + 2)]
+    with open(cat, "w") as fh:                             # two rows with use_phot = 0: never fitted
+        fh.write("id,use_phot,f_f444w,e_f444w\n" + "".join(
+            f"{i},{0 if j in (1, 5) else 1},100.0,10.0\n" for j, i in enumerate(ids)))
+    def config(path, **kw):
+        c = dict(run="drv", catalog=cat, band_set="bb_mb",
+                 priors="minerva_nss/prior_files/priors_production.toml",
+                 results_root=f"{w}/results", code_folder=NSS)
+        c.update(kw)
+        open(path, "w").write("".join(f"{k_} = {v!r}\n".replace("'", '"') for k_, v in c.items()))
+        return path
+    cfg = config(f"{w}/config.toml")
+    run_dir = f"{w}/results/drv"
+    ok = True
+
+    def nss(*args, want=0, name=""):
+        nonlocal ok
+        r = subprocess.run([sys.executable, "-m", "minerva_nss.production_run.nss_run", *args],
+                           capture_output=True, text=True, env=env, cwd=NSS)
+        out = r.stdout + r.stderr
+        good = r.returncode == want
+        ok = ok and good
+        print(f"  [{'PASS' if good else 'FAIL'}] {name or ' '.join(args[:1])}: exit {r.returncode}"
+              + ("" if good else f" (expected {want})\n" + "\n".join("      " + l for l in out.splitlines()[-25:])))
+        return out
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        ok = ok and bool(cond)
+        print(f"  [{'PASS' if cond else 'FAIL'}] {name}" + (f": {detail}" if detail else ""))
+
+    print("\ninit:")
+    out = nss("init", cfg, "--fits-per-element", str(k), "--allow-dirty", name="init")
+    lines = [l for l in open(f"{run_dir}/task_list.txt")] if os.path.exists(f"{run_dir}/task_list.txt") else []
+    check("the task list holds the use_phot = 1 galaxies, in catalogue order", len(lines) == n_el * k
+          and [l.split()[1] for l in lines] == [str(i) for j, i in enumerate(ids) if j not in (1, 5)],
+          f"{len(lines)} lines")
+    check("fits per element written once", open(f"{run_dir}/fits_per_element.txt").read().strip() == str(k))
+    out = nss("init", cfg, "--fits-per-element", str(k), "--allow-dirty", name="init again, same config")
+    check("init again changes nothing", "nothing changed" in out)
+    out = nss("init", config(f"{w}/config_b.toml", seed=1), "--allow-dirty", want=1,
+              name="init with a changed config.toml")
+    check("a changed config needs a new run name", "new run name" in out and "seed" in out)
+
+    print("\nfirst submit, then an outage:")
+    out = nss("status", run_dir, want=10, name="status before any submit")
+    check("status: every element never submitted", out.count("never submitted") == n_el)
+    out = nss("submit", run_dir, "--max-at-once", "2", name="submit")
+    out = nss("submit", run_dir, want=1, name="submit while the run's jobs are queued")
+    check("refused while jobs are queued", "queued or running" in out)
+    fs = FakeSlurm(w, killwait=a.killwait)
+    shards = f"{run_dir}/shards"
+    fs.run_until(lambda: len(glob.glob(f"{shards}/*.tar")) >= 2 and
+                 sum(1 for e in fs.running.values() if time.time() - e.t0 > 5) >= 1, a.max_s)
+    fs.outage()
+    out = nss("status", run_dir, want=10, name="status after the outage")
+    check("status: elements cancelled by the outage", "CANCELLED" in out, out.split("totals:")[1].split("\n")[0]
+          if "totals:" in out else "")
+
+    print("\na damaged shard, and a run folder that is not its config's:")
+    tars = sorted(glob.glob(f"{shards}/*.tar"))
+    done_el = (SH_range(tars[0])[0] - 1) // k
+    with open(tars[0], "r+b") as fh:
+        fh.truncate(os.path.getsize(tars[0]) // 2)
+    out = nss("status", run_dir, want=10, name="status with a cut-short shard")
+    check(f"status names the damaged shard of element {done_el}", "DAMAGED SHARD" in out)
+    tl = f"{run_dir}/task_list.txt"
+    keep = open(tl).read()
+    open(tl, "a").write(f"{cat} {ids[1]} production 0\n")
+    out = nss("submit", run_dir, want=1, name="submit with the task list changed by hand")
+    check("refused: the task list is not the config's", "REFUSED" in out and "task list" in out)
+    open(tl, "w").write(keep)
+    cu = f"{run_dir}/config_used.json"
+    keep_cu = open(cu).read()
+    open(cu, "w").write(keep_cu.replace('"n_live": 1000', '"n_live": 500'))
+    out = nss("status", run_dir, want=1, name="status with config_used.json edited by hand")
+    check("refused: the config was edited", "was edited" in out)
+    open(cu, "w").write(keep_cu)
+
+    print("\nsubmit again: only what is missing, to the end:")
+    out = nss("submit", run_dir, "--dry-run", name="submit --dry-run")
+    m = re.search(r"--array=(\S+)%", out)
+    spec = m.group(1) if m else ""
+    els = {x for part in spec.split(",") if part for x in
+           range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1)}
+    finished = {e for e in range(n_el) if e != done_el and
+                os.path.exists(f"{shards}/{e * k + 1:07d}-{e * k + k:07d}.tar") and
+                fs_done(run_dir, e, k)}
+    check("the resubmission takes the damaged element and those not finished, no other",
+          done_el in els and not (els & finished) and els, f"elements {spec}; finished before: {sorted(finished)}")
+    out = nss("submit", run_dir, name="submit")
+    fs.run_until(lambda: False, a.max_s)
+    out = nss("status", run_dir, name="status at the end")
+    check("every fit finished", "every fit finished" in out, out.split("totals:")[1].split("\n")[0]
+          if "totals:" in out else "")
+    out = nss("submit", run_dir, name="submit once finished")
+    check("nothing left to submit", "nothing to submit" in out)
+    out = nss("qa", run_dir, name="qa")
+    check("qa report written", os.path.exists(f"{run_dir}/qa_report.txt"))
+    left = subprocess.run(["pgrep", "-f", w], capture_output=True, text=True).stdout.split()
+    check("no process of the rehearsal left running", not left, " ".join(left))
+    print(f"\nREHEARSAL RESULT: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def SH_range(tar):
+    m = re.match(r"^(\d+)-(\d+)\.tar$", os.path.basename(tar))
+    return int(m.group(1)), int(m.group(2))
+
+
+def fs_done(run_dir, e, k):
+    """Whether element e's shard index lists all its k fits, each with its spectra (read
+    directly, not through the driver)."""
+    p = f"{run_dir}/shards/{e * k + 1:07d}-{e * k + k:07d}.idx.json"
+    try:
+        fits = json.load(open(p)).get("fits", {})
+    except (OSError, ValueError):
+        return False
+    return len(fits) >= k and all(x.get("spectra") for x in fits.values())
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--work", required=True, help="an empty scratch folder (removed and remade)")
-    p.add_argument("--mode", choices=("chaos", "load", "real", "real-chaos", "missing"), default="chaos",
+    p.add_argument("--mode", choices=("chaos", "load", "real", "real-chaos", "missing", "driver"), default="chaos",
                    help="real: --tasklist's fits with the real run_fits.py and generate_spectra.py; real-chaos: "
                         "the restart test with them; missing: a missing catalogue with them")
     p.add_argument("--n-missing", type=int, default=6, help="missing: lines naming the missing catalogue's copy")
@@ -662,7 +912,8 @@ def main():
     if os.path.isdir(a.work):
         shutil.rmtree(a.work)
     os.makedirs(a.work)
-    return {"chaos": run_chaos, "real-chaos": run_real_chaos, "missing": run_missing}.get(a.mode, run_load)(a)
+    return {"chaos": run_chaos, "real-chaos": run_real_chaos, "missing": run_missing,
+            "driver": run_driver}.get(a.mode, run_load)(a)
 
 
 if __name__ == "__main__":

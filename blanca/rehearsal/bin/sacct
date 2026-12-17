@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Fake sacct for the local rehearsal: `sacct -n -X -P -j ID[,ID...] -o FIELD[,FIELD...]` from
+$FAKE_SLURM: one row per element of each array id (refs/<id>_<task>), fields JobID
+(<id>_<task>), JobName, State, ExitCode (<code>:<signal>), Elapsed, ElapsedRaw, NCPUS (21), '|'
+between them (-P). An element's state is jobs/<job id> (an ended run is written there as
+COMPLETED, FAILED:<code>, TIMEOUT or CANCELLED); its times are starts/ and ends/<job id>."""
+import glob
+import os
+import sys
+import time
+
+D = os.environ["FAKE_SLURM"]
+a = sys.argv[1:]
+ids = a[a.index("-j") + 1].split(",")
+fields = a[a.index("-o") + 1].split(",") if "-o" in a else ["JobID", "State", "ExitCode"]
+
+
+def read(sub, jid, default=None):
+    try:
+        return open(os.path.join(D, sub, jid)).read().strip()
+    except FileNotFoundError:
+        return default
+
+
+def hms(s):
+    s = max(0, int(s))
+    return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+
+for q in ids:
+    for m in sorted(glob.glob(os.path.join(D, "refs", q + "_*")),
+                    key=lambda p: int(p.rsplit("_", 1)[1])):
+        ref = os.path.basename(m)
+        jid = open(m).read().strip()
+        st = (read("jobs", jid, "PENDING 0").split() or ["PENDING"])[0]
+        state, _, code = st.partition(":")
+        t0, t1 = read("starts", jid), read("ends", jid)
+        el = (float(t1) if t1 else time.time()) - float(t0) if t0 else 0
+        vals = {"JobID": ref, "JobName": read("names", jid, "nss_tasklist"), "State": state,
+                "ExitCode": f"{code or 0}:0", "Elapsed": hms(el), "ElapsedRaw": str(int(el)),
+                "NCPUS": "21"}
+        print("|".join(vals.get(f, "") for f in fields))
