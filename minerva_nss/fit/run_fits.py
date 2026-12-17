@@ -7,8 +7,9 @@ dropped discards' resampling) on the pure-JAX likelihood (likelihood.JaxLogLike,
 mass_integrated_likelihood.MassMarginal with the mass integrated out), and writes a summary JSON
 <out>/<id>_<tag>.json plus, as asked, all weighted samples (.npz) and the postprocessed products
 (_post.h5, which holds the stored posterior; without a _post.h5 the stored posterior goes to
-_draws.npz). The summary reports wall time, and
-compile time separately.
+_draws.npz). The summary reports wall time, and compile time separately, and the fit's
+diagnostics (_diagnostics: the insertion-rank test, the slice-chain summary and the
+redshift-solution table of the stored posterior).
 
 Compile once per process (fit_engine.py): the photometry is an argument of every compiled
 function, and an engine per (band list, prior, settings) holds them, so a process fitting many
@@ -444,6 +445,41 @@ def _postprocess_fit(args, model, phot, res, theta, summary, stem, store):
             summary["postprocess"]["full_npz_saved_for_rerun"] = True
 
 
+def _diagnostics(res, store, gid):
+    """The summary's "diagnostics": the run's sampling diagnostics (sampler.sampling_diagnostics:
+    the insertion-rank test and the slice-chain summary) and "redshift_solutions", the
+    redshift-solution table of the stored posterior (posterior_store.solution_table: each
+    solution's range, weight, weighted median z, best log L and rows; None without a stored
+    posterior or with the redshift fixed). Written after postprocessing: the _post.h5 does not
+    hold them."""
+    out = dict(res.get("diagnostics") or {})
+    t0 = time.time()
+    sols = None
+    if store is not None and "zred" in [str(n) for n in store["names"]]:
+        tab = posterior_store.load_draws(store).solution_table()
+        sols = {"from": "the stored posterior (posterior_store.solution_table)",
+                "n_solutions": len(tab["solutions"]),
+                "solutions": [{"z_lo": round(r["z_lo"], 4), "z_hi": round(r["z_hi"], 4),
+                               "weight": round(r["weight"], 4),
+                               "z_median": round(r["z_median"], 4),
+                               "best_logl": None if r["best_logl"] is None
+                               else round(r["best_logl"], 2),
+                               "n_rows": r["n_rows"]} for r in tab["solutions"]],
+                "weight_unlisted": round(tab["weight_unlisted"], 4),
+                "seconds": round(time.time() - t0, 4)}
+    out["redshift_solutions"] = sols
+    ins = (out.get("insertion") or {}).get("run")
+    sl = (out.get("slice") or {}).get("run")
+    if ins and sl:
+        print(f"[{gid}] diagnostics: insertion ranks KS p {ins['p_value']}, mean rank "
+              f"{ins['mean_rank']}; slice memory {sl['memory']}, shrinks per step "
+              f"{sl['shrinks_per_step']['mean']}; "
+              + ("no redshift-solution table" if sols is None else
+                 "redshift solutions " + ", ".join(f"z {r['z_median']:.2f} ({r['weight']:.2f})"
+                                                   for r in sols["solutions"])), flush=True)
+    return out
+
+
 def _record_costs(summary, args, c_fit0, t_fit0, elapsed_from, peak):
     """The fit's XLA compiles (from COMPILES snapshot c_fit0 on), elapsed time and peak memory,
     into the summary."""
@@ -524,6 +560,7 @@ def fit_one(args, t_fit0, elapsed_from, peak=None, engines=None):
     draws_info = _write_store(args, phot, store, summary, stem)
     if draws_info is not None:            # after postprocessing, so _post.h5's copy of the
         summary["draws"] = draws_info     # summary has no "draws" entry
+    summary["diagnostics"] = _diagnostics(res, store, phot.id)
     _record_costs(summary, args, c_fit0, t_fit0, elapsed_from, peak)
     _write_json(stem, summary, phot.id)
     _report_done(phot.id, summary)

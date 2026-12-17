@@ -29,6 +29,10 @@ the shrinking, whether the step accepted a point, the number of passes of each l
 (evaluations computed = passes x batch width), and the insertion rank of each new point among
 the survivors (uniform if the new points are fair draws; Fowlie, Handley & Su 2020).
 
+Every async step returns, as blackjax's update_info, the same counts summed per chain
+(chain_summary: a few int32 numbers per new point), which sampler.py keeps for the fit's
+diagnostics. They are read from the update's counters; nothing the update computes changes.
+
 Positions are flat arrays, as in every fit of this project.
 """
 import inspect
@@ -294,8 +298,26 @@ def async_strategy(logprior_fn, loglikelihood_fn, width=1.0, max_expansions=10,
                         passes=jnp.stack(passes), widths=jnp.asarray(lv),
                         **_ins_info(state.particles, L0, new_particles.loglikelihood))
             _emit(recorder, info)
-            return new_particles, None
+            return new_particles, chain_summary(info, state.particles, L0,
+                                                start_state.loglikelihood)
 
         return update_function
 
     return factory
+
+
+def chain_summary(info, particles, loglikelihood_0, start_loglikelihood):
+    """The step's update_info: per new point (chain), int32 sums over its slice steps of what the
+    update counted (expansions as blackjax counts them: each side's first bracket end not
+    counted; shrinks; accepted steps; likelihood evaluations), the insertion rank of the new
+    point and of the chain's start point among the survivors, and the number of survivors.
+    sampler.py turns these into the fit's diagnostics."""
+    nl, nr, ns = info["n_left"], info["n_right"], info["n_shrink"]
+    expansions = jnp.maximum(nl - 1, 0) + jnp.maximum(nr - 1, 0)
+    start_rank, _ = _insertion(particles, loglikelihood_0, start_loglikelihood)
+    i32 = lambda a: a.astype(jnp.int32)
+    return dict(expansions=i32(expansions.sum(axis=1)), shrinks=i32(ns.sum(axis=1)),
+                accepted=i32(info["accepted"].sum(axis=1)),
+                evaluations=i32((nl + nr + ns).sum(axis=1)),
+                rank=i32(info["insertion_rank"]), start_rank=i32(start_rank),
+                nsurv=i32(info["insertion_nsurv"]))

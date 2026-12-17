@@ -33,6 +33,9 @@ every NSS iteration and logZ are the same as with M = 0. The result records the 
 (prior_start.log10_weight_fraction_dropped_discards) and the share missing from the stored
 posterior (weight_fraction_unrepresented: 0 when resampled, the dropped share with M = 0, then
 warned about in the log above 1%).
+
+Every run also returns its sampling diagnostics (sampling_diagnostics: the insertion-rank test
+and a summary of the slice chains), made from what the async update counted per chain.
 """
 import os
 import time
@@ -221,8 +224,10 @@ def _first_live_set(sampler, n_live, k0, n_prior_start, prior_batch, keep_discar
 def _iterate(step, state, key, termination, max_seconds, max_iterations, log_every):
     """NSS iterations from `state` until log Z_live - log Z < termination (status "ok"), the
     criterion is NaN ("nonfinite"), max_iterations ("capped") or max_seconds ("timed_out").
-    Each iteration splits `key`. -> (state, dead points, iterations, status, seconds, key)."""
-    dead, it, t0 = [], 0, time.time()
+    Each iteration splits `key`. -> (state, dead points, per-chain records of the async update
+    (async_update.chain_summary, one per iteration; empty for blackjax's own update),
+    iterations, status, seconds, key)."""
+    dead, chains, it, t0 = [], [], 0, time.time()
     status = "ok"
     while True:
         # the criterion as a Python float, so a NaN is caught (comparing NaN < termination is
@@ -242,9 +247,12 @@ def _iterate(step, state, key, termination, max_seconds, max_iterations, log_eve
             break
         key, sub = jax.random.split(key)
         state, info = step(sub, state)
-        # keep only the dead particles: info.update_info holds every slice step's brackets
-        # for every chain (~2 MB per iteration at 52 steps), which nothing uses and which can
-        # push a many-fit job past its memory limit
+        # keep the dead particles and the async update's few numbers per chain; blackjax's own
+        # update_info holds every slice step's brackets for every chain (~2 MB per iteration
+        # at 52 steps), which nothing uses and which can push a many-fit job past its memory
+        # limit
+        if isinstance(info.update_info, dict) and "rank" in info.update_info:
+            chains.append(info.update_info)
         dead.append(info._replace(update_info=None))
         it += 1
         if it % log_every == 0:
@@ -257,7 +265,7 @@ def _iterate(step, state, key, termination, max_seconds, max_iterations, log_eve
                   "timed_out", flush=True)
             break
     jax.block_until_ready(state)
-    return state, dead, it, status, time.time() - t0, key
+    return state, dead, chains, it, status, time.time() - t0, key
 
 
 def _merge_prior_start(ps, logw, u_out, logl_out, kb, n_live, resample_dropped):
@@ -335,15 +343,126 @@ def _posterior_weights(logw):
     return w
 
 
-def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_every=50,
-             n_prior_start=None, prior_batch=20000, keep_discards=10000, max_iterations=None,
-             resample_dropped=RESAMPLE_DROPPED):
+# ------------------------------------------------------------------ diagnostics of the run
+#: seeds the numpy stream that spreads each insertion rank over its unit interval (no jax key)
+_DIAG_STREAM = 0xD1A6
+#: the run is also judged in this many parts of equal numbers of iterations
+DIAG_PARTS = 4
+
+
+def _sig(x, digits=4):
+    """x rounded to `digits` significant digits (None if not finite), to keep the JSON short."""
+    x = float(x)
+    return float(f"{x:.{digits}g}") if np.isfinite(x) else None
+
+
+def _ks_uniform(u):
+    """Kolmogorov-Smirnov distance of u from the uniform distribution on [0, 1) and its p-value
+    (the asymptotic distribution with Stephens' small-sample correction)."""
+    from scipy.special import kolmogorov
+    u = np.sort(u)
+    n = u.size
+    i = np.arange(1, n + 1)
+    dist = max(np.max(i / n - u), np.max(u - (i - 1) / n))
+    sn = np.sqrt(n)
+    return float(dist), float(kolmogorov((sn + 0.12 + 0.11 / sn) * dist))
+
+
+def _insertion_part(rank, nsurv, jitter):
+    """The insertion-rank test of some iterations: each new point's rank among the n survivors,
+    spread over its interval ((rank + U) / (n + 1), U uniform), should be uniform on [0, 1)."""
+    u = (rank + jitter) / (np.maximum(nsurv, 0)[:, None] + 1.0)
+    dist, p = _ks_uniform(u.ravel())
+    return {"n_ranks": int(u.size), "ks_distance": _sig(dist), "p_value": _sig(p),
+            "mean_rank": _sig(u.mean())}
+
+
+def _quantiles(x):
+    q = np.percentile(x, (5, 50, 95))
+    return {"mean": _sig(x.mean()), "p5": _sig(q[0]), "p50": _sig(q[1]), "p95": _sig(q[2])}
+
+
+def _slice_part(c, k):
+    """The slice chains of some iterations: per new point, its k slice steps' expansions and
+    shrinks (per step), accepted steps, likelihood evaluations, and the memory of its start."""
+    acc = c["accepted"]
+    r, s = c["rank"].astype(float), c["start_rank"].astype(float)
+    r -= r.mean(axis=1, keepdims=True)
+    s -= s.mean(axis=1, keepdims=True)
+    den = np.sqrt((r ** 2).sum(axis=1) * (s ** 2).sum(axis=1))
+    ok = den > 0
+    memory = float(np.mean((r * s).sum(axis=1)[ok] / den[ok])) if ok.any() else np.nan
+    return {"expansions_per_step": _quantiles(c["expansions"].ravel() / k),
+            "shrinks_per_step": _quantiles(c["shrinks"].ravel() / k),
+            "accepted_share": _sig(acc.mean() / k),
+            "share_chains_under_half_accepted": _sig(np.mean(acc < k / 2)),
+            "share_chains_not_moved": _sig(np.mean(acc == 0)),
+            "evaluations_per_new_point": _sig(c["evaluations"].mean()),
+            "memory": _sig(memory)}
+
+
+def sampling_diagnostics(chains, num_inner_steps, seed, parts=DIAG_PARTS):
+    """The fit's sampling diagnostics from the async update's per-chain records (one dict of
+    async_update.chain_summary per iteration; none for blackjax's own update).
+
+    "insertion": the insertion-rank test (Fowlie, Handley & Su 2020). Each new live point's rank
+    by log L among the survivors of its iteration is uniform when the new points are fair draws
+    from the constrained prior. Kolmogorov-Smirnov distance and p-value, and the mean rank
+    (0.5; lower: new points come out too low in L, higher: too high). A chain that does not
+    move keeps its start point's rank, which is uniform too: "memory" below shows that.
+    "slice": per new point (one chain of num_inner_steps slice steps) the stepping-out
+    expansions and shrinks per step (mean and 5/50/95th percentiles over chains), the share of
+    steps accepted (a step is refused only after blackjax's shrink cap), the shares of chains
+    with fewer than half accepted and with none, the likelihood evaluations per new point, and
+    "memory": the correlation, within an iteration, between a new point's rank and its start
+    point's rank, averaged over iterations (0: the chains forgot where they started; 1: they did
+    not move). Both for the whole run ("run") and for `parts` parts of equal numbers of
+    iterations ("parts": one list per quantity, part by part, the slice quantities by their
+    means; "iterations" gives each part's first and last iteration, counted from 1).
+    The ranks are spread over their intervals with a numpy stream of the fit's seed
+    (_DIAG_STREAM), so the diagnostics are reproducible and use none of the run's random
+    numbers."""
+    out = {"what": "insertion-rank test and slice-chain summary (sampler.sampling_diagnostics)",
+           "num_inner_steps": int(num_inner_steps), "iterations_recorded": len(chains)}
+    if not chains:
+        out.update(insertion=None, slice=None,
+                   note="not recorded: no iterations, or an update strategy (blackjax's own) "
+                        "that reports no per-chain counts")
+        return out
+    c = {k: np.stack([np.asarray(x[k]) for x in chains]) for k in chains[0]}
+    n_it = c["rank"].shape[0]
+    rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, _DIAG_STREAM])
+    jitter = rng.uniform(size=c["rank"].shape)
+    k = int(num_inner_steps)
+
+    def both(idx):
+        sub = {name: v[idx] for name, v in c.items()}
+        return (_insertion_part(sub["rank"], sub["nsurv"], jitter[idx]), _slice_part(sub, k))
+
+    ins, sl = both(np.arange(n_it))
+    split = np.array_split(np.arange(n_it), min(parts, n_it))
+    per = [both(idx) for idx in split]
+    spans = [[int(idx[0]) + 1, int(idx[-1]) + 1] for idx in split]
+    # the parts as one list per quantity (part by part), the slice quantities by their means
+    mean = lambda v: v["mean"] if isinstance(v, dict) else v
+    out["insertion"] = {"run": ins, "parts": {"iterations": spans, **{
+        name: [i[name] for i, _ in per] for name in ins}}}
+    out["slice"] = {"run": sl, "parts": {"iterations": spans, **{
+        name: [mean(s[name]) for _, s in per] for name in sl}}}
+    return out
+
+
+def _nss_run(sampler, n_live, seed, num_inner_steps, termination=-3.0, max_seconds=np.inf,
+             log_every=50, n_prior_start=None, prior_batch=20000, keep_discards=10000,
+             max_iterations=None, resample_dropped=RESAMPLE_DROPPED):
     """The NSS run of run_nss_core / run_nss_jax, driving `sampler` (prior_evaluator, to_x,
     init, compile_step: fit_engine.EngineSampler or _PlainSampler).
 
     The returned samples (u, logl, w) are, in this order: the kept discards, the NSS phase's
     dead points, then (resample_dropped > 0, prior start) the points standing in for the
-    dropped discards (prior_start). Nothing downstream relies on the order."""
+    dropped discards (prior_start). Nothing downstream relies on the order. "diagnostics":
+    sampling_diagnostics of the run, made from numbers the update counted (no random number
+    of the run is used)."""
     key = jax.random.PRNGKey(seed)
     key, k0 = jax.random.split(key)
     live0, ps, start_compile_s = _first_live_set(sampler, n_live, k0, n_prior_start, prior_batch,
@@ -355,8 +474,12 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
     # hand back the compile's ~0.8 GB, freed but kept by glibc (memory only)
     fit_engine.release_free_memory()
 
-    state, dead, it, status, wall, key = _iterate(step, state, key, termination, max_seconds,
-                                                  max_iterations, log_every)
+    state, dead, chains, it, status, wall, key = _iterate(step, state, key, termination,
+                                                          max_seconds, max_iterations, log_every)
+    t_d = time.time()
+    diagnostics = sampling_diagnostics(chains, num_inner_steps, seed)
+    del chains
+    diagnostics["seconds"] = _sig(time.time() - t_d)
     timed_out = status == "timed_out"
     # the arrays after the loop (log_weights, mass draws, theta) get their own mmaps, which go
     # back to the system when freed, instead of growing the heap (memory only)
@@ -380,7 +503,7 @@ def _nss_run(sampler, n_live, seed, termination=-3.0, max_seconds=np.inf, log_ev
         status = "nonfinite"
     return dict(u=u_out, logl=logl_out, w=w, logz_draws=logz_draws,
                 iterations=it, wall_s=wall, compile_s=compile_s, timed_out=timed_out,
-                status=status, **extra)
+                status=status, diagnostics=diagnostics, **extra)
 
 
 # ------------------------------------------------------------------ entry points
@@ -415,8 +538,8 @@ def run_nss_jax(model, n_live, num_delete, num_inner_steps, seed, termination=-3
     eng_compile0 = eng.compile_s
     phot = phot_args(model) if phot is None else phot
     sampler = eng.sampler(phot)
-    res = _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
-                   prior_batch, keep_discards, max_iterations, resample_dropped)
+    res = _nss_run(sampler, n_live, seed, num_inner_steps, termination, max_seconds, log_every,
+                   n_prior_start, prior_batch, keep_discards, max_iterations, resample_dropped)
     res["emu_dtype"] = eng.emu_dtype
     if mass_coord == "marginal":
         res["mass_integrated_likelihood"] = eng.mm
@@ -506,5 +629,5 @@ def run_nss_core(loglike, d, n_live, num_delete, num_inner_steps, seed, terminat
     loglike_u = loglike if loglike_u is None else loglike_u
     sampler = _PlainSampler(loglike, d, num_inner_steps, num_delete, logprior, d_u, loglike_u, to_x,
                             strategy=strategy)
-    return _nss_run(sampler, n_live, seed, termination, max_seconds, log_every, n_prior_start,
-                    prior_batch, keep_discards, max_iterations, resample_dropped)
+    return _nss_run(sampler, n_live, seed, num_inner_steps, termination, max_seconds, log_every,
+                    n_prior_start, prior_batch, keep_discards, max_iterations, resample_dropped)

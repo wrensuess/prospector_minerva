@@ -17,7 +17,9 @@ answers (no fits, no survey data; ~20 s). Runs from any working directory.
  5. an old file (4000 equal-weight float32 draws) reads with equal weights and
     equal_weight_draws() gives the stored rows exactly (the same array);
  6. weighted solutions equal seed_noise.solutions on equal weights (several toys), and on
-    weighted toys they find the input solution weights;
+    weighted toys they find the input solution weights; solution_table lists the same
+    solutions and weights, with ranges in z order that hold their rows, the best log L of its
+    rows and the weight under the 2% cut;
  7. percentiles equal efsps_photfit.fit.weighted_quantiles (the fit summary's) on the full set
     when n >= N; pz, mean, std, prob, ess; equal_weight_draws reproduces the weighted posterior.
  8. in a _post.h5 (format 4): the store written into the posterior/ group reads back (path,
@@ -226,6 +228,47 @@ check("6b weighted toy: two solutions with the input weights 0.6 / 0.4 and z 1.5
       and abs(sols[1][0] - 7.0) < 0.02, f"{[(round(a, 3), round(b, 3)) for a, b in sols]}")
 check("6c weighted solutions with all weights equal == the unweighted ones",
       PS.weighted_solutions(cases[4], np.full(cases[4].size, 0.3)) == SN.solutions(cases[4]))
+
+
+def table_matches(z, w=None, logl=None):
+    """solution_table: the solutions (median z, weight) of weighted_solutions exactly; ranges
+    in z order without overlap, each holding its median and its rows; best log L the highest
+    of its rows; listed plus unlisted weight is 1."""
+    t = PS.solution_table(z, w, logl)
+    n, sols = PS.weighted_solutions(z, w)
+    rows = t["solutions"]
+    ok = [(r["z_median"], r["weight"]) for r in rows] == sols and len(rows) == n
+    ok &= abs(sum(r["weight"] for r in rows) + t["weight_unlisted"] - 1.0) < 1e-12
+    by_z = sorted(rows, key=lambda r: r["z_median"])
+    ok &= all(a["z_hi"] <= b["z_lo"] + 1e-12 for a, b in zip(by_z[:-1], by_z[1:]))
+    ww = np.ones(z.size) if w is None else np.asarray(w, float)
+    for r in rows:
+        inside = (z >= r["z_lo"]) & (z <= r["z_hi"])
+        ok &= r["z_lo"] <= r["z_median"] <= r["z_hi"] and inside.sum() >= r["n_rows"]
+        ok &= abs(ww[inside].sum() / ww.sum() - r["weight"]) < 0.002   # range: its own rows
+        if logl is not None:
+            ok &= r["best_logl"] == float(np.max(np.asarray(logl)[inside]))
+    return bool(ok), t
+
+
+ll_cases = [rng.normal(size=z.size) for z in cases]
+ok6d = all(table_matches(z, None, l)[0] for z, l in zip(cases, ll_cases))
+ok6d &= table_matches(zu, wu, rng.normal(size=zu.size))[0]
+check("6d solution_table: the same solutions and weights as weighted_solutions, ranges in "
+      "order and holding their rows, best log L of the rows (7 toys)", ok6d)
+_, t3 = table_matches(cases[2])
+check("6e a 3% solution is listed, a 1% one is not (its weight unlisted)",
+      len(t3["solutions"]) == 2 and len(PS.solution_table(cases[5])["solutions"]) == 1
+      and abs(PS.solution_table(cases[5])["weight_unlisted"] - 0.01) < 0.002)
+st6 = PS.build_store(np.c_[cases[1], rng.uniform(size=cases[1].size)],
+                     np.ones(cases[1].size), ll_cases[1], ["zred", "x"], 2000, 0.7, seed=0)
+d6 = PS.load_draws(st6)
+check("6f PosteriorDraws.solution_table == solution_table of its rows, weights and log L",
+      d6.solution_table() == PS.solution_table(d6.column("zred"), d6.weights, d6.logl)
+      and [(r["z_median"], r["weight"]) for r in d6.solution_table()["solutions"]]
+      == d6.solutions()[1])
+check("6g no finite z: no solutions", PS.solution_table(np.array([np.nan]))
+      == {"solutions": [], "weight_unlisted": 0.0})
 
 # 7. percentiles, pz, statistics, equal-weight draws -----------------------------------------
 sys.path.insert(0, os.environ.get("EFSPS_PARENT", ""))
