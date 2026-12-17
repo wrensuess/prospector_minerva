@@ -19,10 +19,10 @@ from minerva_nss.priors.apply_priors import apply_nss_priors   # noqa: E402
 def build(phot, fix_z=None, z_window=None, priors=None, emu=None):
     """FitModel for one galaxy with the prior of a prior file.
 
-    priors: a path, a read_prior_file.PriorConfig, or None for prior_files/production.toml. A catalogue
-    redshift must already be resolved (PriorConfig.resolve_redshift, as run_fits.py does).
+    priors: a path, a read_prior_file.PriorFile, or None for prior_files/priors_production.toml. A catalogue
+    redshift must already be resolved (PriorFile.resolve_redshift, as run_fits.py does).
     fix_z / z_window: a redshift override for analysis scripts, applied to the prior before
-    building (PriorConfig.with_redshift), so model.nss_prior_config, and any prior stored from
+    building (PriorFile.with_redshift), so model.nss_prior_config, and any prior stored from
     it, shows what was used.
 
     The efsps table comes from the prior through efsps's own config, the parts efsps lacks
@@ -34,9 +34,9 @@ def build(phot, fix_z=None, z_window=None, priors=None, emu=None):
     otherwise the emulator is loaded here."""
     if not reusable_emulator(emu, phot.bands):
         emu = PhotEmulator(EMULATOR, bands=phot.bands, expected_md5=list(C.KNOWN_EMULATOR_MD5))
-    cfg = read_prior_file.as_config(priors, limits=read_prior_file.limits_of(emu))
+    cfg = read_prior_file.as_prior_file(priors, limits=read_prior_file.limits_of(emu))
     if read_prior_file.limits_of(emu) != cfg.limits:
-        raise read_prior_file.PriorConfigError("the prior config was checked against another "
+        raise read_prior_file.PriorFileError("the prior config was checked against another "
                                           "emulator's inputs or ranges")
     cfg = cfg.with_redshift(fixed=fix_z, window=z_window)
     model = FitModel(emu, phot.bands, phot.flux, phot.err, phot.mu, table=cfg.efsps_table(),

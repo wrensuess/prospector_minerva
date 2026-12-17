@@ -136,7 +136,7 @@ def check_z(name, z_ours, z_theta):
 
 def build_model(catalog, gid, priors, band_set="bb_mb", mass_prior="tabulated"):
     """The model run_fits.fit_one builds for this galaxy (its steps, the fitter's functions)."""
-    cfg = read_prior_file.as_config(priors)
+    cfg = read_prior_file.as_prior_file(priors)
     phot = read_photometry(catalog, [gid], band_set=band_set)[0]
     cfg = cfg.resolve_redshift(catalog, phot.id)
     model = run_fits.build(phot, priors=cfg, emu=fit_engine.EMULATORS.get(phot.bands))
@@ -348,9 +348,9 @@ def cmd_track(a, rest):
         p.error("track runs one fit: no --worker")
     if args.catalog is None or args.id is None or args.out is None:
         p.error("track needs --catalog, --id and --out")
-    if args.include_miri or args.manifest:
-        p.error("track takes --band-set (no --include-miri) and no --manifest")
-    args.manifest_data = None
+    if args.include_miri or args.config_used:
+        p.error("track takes --band-set (no --include-miri) and no --config-used")
+    args.config_data = None
     args.seed = 0 if args.seed is None else args.seed          # run_fits.main's defaults
     args.tag = run_fits.one_galaxy_tag("jax" if args.tag is None else args.tag, args.band_set)
     pm = fit_engine.PeakMemory()

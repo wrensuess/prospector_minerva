@@ -2,6 +2,7 @@
 efsps), so pipeline_status.py and shards.py can use them on a login node.
 
   PACKAGE_DIR, ROOT_DIR, DATA_DIR, PRIOR_FILES_DIR   where this package and its files are
+  prior_file_name, prior_name       a prior's file name (priors_<name>.toml) from its name, and back
   EFSPS_PARENT, add_efsps_to_path   where efsps-photfit is, and making it importable
   weighted_percentiles, weighted_quantiles, kish_ess, WEIGHT_KEEP   posterior summaries
   store_log_columns                 the parameters the stored posterior quantises in log10
@@ -31,13 +32,28 @@ PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(PACKAGE_DIR)
 #: the data files the run code reads (the UNCOVER test catalogue, the two .npz tables)
 DATA_DIR = os.path.join(PACKAGE_DIR, "data")
-#: the prior files (<name>.toml)
+#: the prior files (priors_<name>.toml)
 PRIOR_FILES_DIR = os.path.join(PACKAGE_DIR, "prior_files")
+#: the start of every prior file's name: the prior's name is the rest of the file name
+PRIOR_FILE_PREFIX = "priors_"
+
+
+def prior_file_name(name):
+    """The file name of the prior `name` (a task list's PRIOR): priors_<name>.toml."""
+    return f"{PRIOR_FILE_PREFIX}{name}.toml"
+
+
+def prior_name(path):
+    """The name of the prior in the file at `path`: the file name without .toml and without a
+    leading priors_ (a file name without that start keeps it all)."""
+    stem = os.path.basename(path)
+    stem = stem[:-len(".toml")] if stem.endswith(".toml") else stem
+    return stem[len(PRIOR_FILE_PREFIX):] if stem.startswith(PRIOR_FILE_PREFIX) else stem
 
 # ------------------------------------------------------------------ efsps-photfit
 #: the folder holding the efsps_photfit package (a clone of efsps-photfit)
 EFSPS_PARENT = os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit")
-#: the emulator file every fit loads (its md5 is recorded with each fit and in a run manifest)
+#: the emulator file every fit loads (its md5 is recorded with each fit and in a run config)
 EMULATOR_PATH = os.path.join(EFSPS_PARENT, "efsps_photfit/data/v4_n22000000_w256_d5_s0_parrot.npy")
 
 
@@ -118,7 +134,7 @@ def spectrum_wavelength(sha1):
 
 
 def store_log_columns(cfg, free):
-    """The free parameters whose prior is log-scaled (cfg: a read_prior_file.PriorConfig): the
+    """The free parameters whose prior is log-scaled (cfg: a read_prior_file.PriorFile): the
     stored posterior quantises them in log10 (run_fits.py, postprocess.py). Imports the prior
     module when called."""
     from minerva_nss.priors.read_prior_file import LOG_KINDS

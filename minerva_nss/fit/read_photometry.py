@@ -83,7 +83,7 @@ MIRI_BANDS = frozenset(MIRI)
 #: band set -> the lists it fits (names: utils.BAND_SET_NAMES, which fit names use)
 BAND_SETS = dict(zip(BAND_SET_NAMES, (("BB",), ("BB", "MB"), ("BB", "MB", "MIRI"))))
 DEFAULT_BAND_SET = "bb_mb"
-#: how MIRI bands are read (meta["miri_rule"] and the run manifest)
+#: how MIRI bands are read (meta["miri_rule"] and the run config)
 MIRI_RULE = "mophongo, flag_mophongo == 0, e = max(e, e_ap)"
 #: why a DROPPED band is not fitted
 DROPPED_REASON = "no emulator band"

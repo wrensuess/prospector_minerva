@@ -7,7 +7,7 @@
 5. On a built model: the numpy transform, JaxPriorTransform and MassMarginal.theta all
    give fagn from the new prior, the other 25 parameters unchanged from efsps's
    log-uniform model, and "loguniform" still reproduces efsps exactly.
-6. production.toml's z / mass / duste priors; efsps_original.toml gives efsps's own transform
+6. priors_production.toml's z / mass / duste priors; priors_efsps_original.toml gives efsps's own transform
    bitwise.
 
 Run from the repository root:  python tests/test_apply_priors.py
@@ -32,7 +32,7 @@ from minerva_nss.priors import read_prior_file
 from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR
 
 FAILS = []
-PROD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "production.toml"))
+PROD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "priors_production.toml"))
 
 
 def check(ok, what):
@@ -133,7 +133,7 @@ print(f"   MassMarginal.theta: max rel |d fagn| {df.max():.2e} [{check(df.max() 
 # ---- 6. production joint prior (uniform z, Leja+20 flat below 10^9, floor 10^6) and duste priors
 from scipy.stats import truncnorm
 from efsps_photfit.model import FitModel
-print("\n6. production.toml's z / mass / duste priors")
+print("\n6. priors_production.toml's z / mass / duste priors")
 b = m_new.bounds
 want = {"zred": (0.01, 15.0), "logmass": (6.0, 12.5), "duste_qpah": (0.47, 4.58),
         "duste_umin": (0.1, 25.0), "duste_gamma": (1e-4, 1.0)}
@@ -174,8 +174,8 @@ for k in ref:
     cc = m_new.col[k]
     d = np.max(np.abs(tm6[:, cc] - th_new[:2000, cc]) / th_new[:2000, cc])
     print(f"   MassMarginal.theta {k}: max rel |d| {d:.1e} [{check(d < 1e-12, 'marginal ' + k)}]")
-# every setting back to efsps (efsps_original.toml): the efsps transform, bitwise
-m_ef = build(phot, priors=os.path.join(PRIOR_FILES_DIR, "efsps_original.toml"))
+# every setting back to efsps (priors_efsps_original.toml): the efsps transform, bitwise
+m_ef = build(phot, priors=os.path.join(PRIOR_FILES_DIR, "priors_efsps_original.toml"))
 m_raw = FitModel(m_ef.emu, phot.bands, phot.flux, phot.err, phot.mu)
 ok = np.array_equal(m_ef.prior_transform(uu), m_raw.prior_transform(uu))
 print(f"   efsps settings reproduce efsps's own transform bitwise [{check(ok, 'efsps reproduced')}]")

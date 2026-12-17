@@ -47,7 +47,7 @@ from minerva_nss.priors import read_prior_file as FC     # noqa: E402
 from minerva_nss.products import posterior_store as PS   # noqa: E402
 from minerva_nss.products import reweight as RW          # noqa: E402
 from minerva_nss.priors.apply_priors import lnw_np       # noqa: E402
-from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR  # noqa: E402
+from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR, prior_file_name  # noqa: E402
 
 PRIORS = PRIOR_FILES_DIR
 UNCOVER = os.path.join(DATA_DIR, "uncover_test.csv")
@@ -62,7 +62,7 @@ def check(name, ok, detail=""):
 
 
 def cfg_of(name):
-    return FC.load(os.path.join(PRIORS, name + ".toml"))
+    return FC.load(os.path.join(PRIORS, prior_file_name(name)))
 
 
 def edited(cfg, section, name, entry):
@@ -330,7 +330,7 @@ stems = [fake_fit("1000001", "ok", 9.5, 0.3), fake_fit("1000002", "timed_out", 9
          fake_fit("1000003", "ok", 8.0, 1.5)]
 out_csv = os.path.join(tmp, "t.csv")
 wdir = os.path.join(tmp, "weights")
-rows = RW.main([fits, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out_csv,
+rows = RW.main([fits, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out_csv,
                 "--write-weights", wdir])
 tab = list(csv.DictReader(open(out_csv)))
 refit = open(os.path.join(tmp, "refit_tophat.txt")).read().splitlines()
@@ -364,18 +364,18 @@ SH.append(tarp, idxp, [(os.path.basename(s), {"state": "DONE", "spectra": False,
                                               "logZ": -50.0},
                         [(suf, s + suf) for suf in (".json", "_draws.npz")]) for s in stems], job="t")
 out2 = os.path.join(tmp, "t2.csv")
-RW.main([sd, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out2, "--from-prior", "production"])
+RW.main([sd, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out2, "--from-prior", "production"])
 tab2 = list(csv.DictReader(open(out2)))
 check("6e CLI on the shard folder (read in place): the same table",
       [(r["stem"], r["ess"], r["refit"], r["z50"]) for r in tab2] == [(r["stem"], r["ess"], r["refit"], r["z50"]) for r in tab])
-RW.main([sd, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out2, "--from-prior", "tophat"])
+RW.main([sd, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out2, "--from-prior", "tophat"])
 check("6f --from-prior selects by the stem's prior tag", len(list(csv.DictReader(open(out2)))) == 0)
 # the refit rule: ESS after / before against --min-ess-frac, flipping exactly at the fit's own ratio
 f1 = float(r1["ess_frac"])
-RW.main([fits, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out2,
+RW.main([fits, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out2,
          "--min-ess-frac", f"{f1 * 1.001:.6g}"])
 hi = {r["id"]: r for r in csv.DictReader(open(out2))}
-RW.main([fits, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out2,
+RW.main([fits, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out2,
          "--min-ess-frac", f"{f1 * 0.999:.6g}"])
 lo = {r["id"]: r for r in csv.DictReader(open(out2))}
 check("6g refit flag: ess_frac = ESS / ess_store; refit just above the fit's ratio, trusted just below "
@@ -387,7 +387,7 @@ check("6g refit flag: ess_frac = ESS / ess_store; refit just above the fit's rat
 # a bad-input fit in a folder: left out of the table and the refit list, as in shards
 bad = fake_fit("1000004", "bad_input", 9.5, 0.3)
 out3 = os.path.join(tmp, "t3.csv")
-RW.main([fits, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out3])
+RW.main([fits, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out3])
 ids3 = [r["id"] for r in csv.DictReader(open(out3))]
 refit3 = open(os.path.join(tmp, "refit_tophat.txt")).read()
 check("6h a bad-input fit (folder of files) is left out of the table and the refit list",
@@ -405,7 +405,7 @@ for s in stems:
         PS.write_store_h5(f4.create_group(PS.H5_GROUP), {k: z[k] for k in z.files},
                           float(z["logZ"]), float(z["logZ_err"]))
 out4 = os.path.join(tmp, "t4.csv")
-RW.main([fits4, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out4])
+RW.main([fits4, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out4])
 tab4 = list(csv.DictReader(open(out4)))
 sd4 = os.path.join(tmp, "run4", "shards")
 os.makedirs(sd4)
@@ -414,7 +414,7 @@ SH.append(tarp4, idxp4, [(os.path.basename(s), {"state": "DONE", "spectra": Fals
                                                 "logZ": -50.0},
                           [(suf, os.path.join(fits4, os.path.basename(s)) + suf)
                            for suf in (".json", "_post.h5")]) for s in stems], job="t")
-RW.main([sd4, "--prior", os.path.join(PRIORS, "tophat.toml"), "--out-csv", out4])
+RW.main([sd4, "--prior", os.path.join(PRIORS, "priors_tophat.toml"), "--out-csv", out4])
 tab4s = list(csv.DictReader(open(out4)))
 key = lambda tb: [(r["stem"], r["ess"], r["refit"], r["z50"], r["dlogZ"]) for r in tb]
 check("6i the store read from the _post.h5 (format 4; folder and shard): the same table",

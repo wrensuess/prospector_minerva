@@ -359,7 +359,7 @@ def test_d(out):
           f"bands {len(c.bands)} vs {len(a.bands)}; fingerprint {fc[:12]}; {hc}")
     # a catalogue redshift: zred = { fixed = "catalog", column = "z_spec" }
     from minerva_nss.priors import read_prior_file
-    text = open(os.path.join(PRIOR_FILES_DIR, "production.toml")).read()
+    text = open(os.path.join(PRIOR_FILES_DIR, "priors_production.toml")).read()
     lines = [ln for ln in text.splitlines() if ln.startswith("zred =")]
     assert len(lines) == 1
     path = os.path.join(out, "zcat_test.toml")
@@ -584,7 +584,7 @@ def test_ef(out):
     cat1 = "minerva_uds_specz1k.fits" if s1.startswith("1215494") else "minerva_uds_benchmark.fits"
     rc5, _, _ = run([PY, "-m", "minerva_nss.fit.run_fits", "--catalog", os.path.join(CATS, cat1),
                      "--id", s1.split("_")[0], "--tag", "production_seed0", "--seed", "0",
-                     "--priors", "minerva_nss/prior_files/production.toml",
+                     "--priors", "minerva_nss/prior_files/priors_production.toml",
                      "--out", cli, "--save-draws", "400"] + SHORT, os.path.join(root, "cli.log"))
     fw = sorted(n for n in os.listdir(res) if n.startswith(s1) and not n.endswith(".log"))
     fc = sorted(os.listdir(cli))

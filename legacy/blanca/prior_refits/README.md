@@ -9,8 +9,8 @@ The prior names in these lists mean the prior as it was when the runs were made:
 
 | name in the lists | that prior now |
 |---|---|
-| `production` | `minerva_nss/prior_files/prod_20261116.toml` (Leja+20 at every mass) |
-| `leja20_flat_below_1e9` | `minerva_nss/prior_files/production.toml` (Leja+20, flat in log M below 10^9); the file of that name is gone |
+| `production` | `minerva_nss/prior_files/priors_prod_20261116.toml` (Leja+20 at every mass) |
+| `leja20_flat_below_1e9` | `minerva_nss/prior_files/priors_production.toml` (Leja+20, flat in log M below 10^9); the file of that name is gone |
 | any other | the file of that name in `minerva_nss/prior_files/` |
 
 Every stored fit also records its prior's full content and sha256 (the fit file's `prior` entry). A

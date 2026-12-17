@@ -19,7 +19,7 @@ The cap and the two options
 ---------------------------
 A prior file's av_cap multiplies the dust2 prior (uniform on [lo, hi], the final bounds) by
     w(d; M) = 1 for d <= d_max(M),   exp(-(d - d_max(M))^2 / (2 s^2)) above
-(apply_priors.ceiling_np / lnw_np; d_max and s in dust2 units from PriorConfig.dust_cap()). At
+(apply_priors.ceiling_np / lnw_np; d_max and s in dust2 units from PriorFile.dust_cap()). At
 stellar mass M the fraction of the dust2 prior that survives the cap is
     N(M) = (1 / (hi - lo)) int_lo^hi w(d; M) dd
          = [d + s sqrt(pi/2) erf((hi - d) / (sqrt(2) s)) - lo] / (hi - lo),   d = min(d_max(M), hi).
@@ -245,9 +245,9 @@ def _one_fit(stem, js, get_draws, ctx, source):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            fit_cfg = FC.config_for_fit(js, priors=_cfg(ctx["assume"]) if assumed else None,
+            fit_cfg = FC.prior_file_for_fit(js, priors=_cfg(ctx["assume"]) if assumed else None,
                                         what=stem)
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         return None, f"prior: {e}"
     if fit_cfg.sha256 == target.sha256:
         route = "direct"
@@ -1013,7 +1013,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prior", help="N(M), p(log M | z) of the file and of (a), C(z)")
-    p.add_argument("--prior", required=True, help="the prior file (prior_files/<name>.toml)")
+    p.add_argument("--prior", required=True, help="the prior file (prior_files/priors_<name>.toml)")
     p.add_argument("--out", required=True)
     for nm, hl in (("specz", "a spec-z set (and a table of classes)"), ("catalog", "a weighted catalogue set")):
         p = sub.add_parser(nm, help=hl)

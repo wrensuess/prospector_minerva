@@ -1,13 +1,10 @@
-# CANDIDATE, not adopted: Prospector-beta's own redshift prior, as Wang et al. 2023
-# ship it: the n(z) table made from the Leja+20 mass function held at z 3, counted above their
-# mass-completeness limit. With the Leja+20 mass prior at every mass. zred and logmass differ from
-# production.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/prospector_beta.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
+# Legacy: the production prior of 2026-11-16 to 2026-12-15, the Leja+20 mass function at every
+# mass; every fit tagged "production" in that time used it. Not for new fits. Only logmass
+# differs from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_prod_20261116.toml --diff minerva_nss/prior_files/priors_production.toml
 
 [redshift]
-zred = { prior = "number_density", bounds = [0.001, 15.0] }  # emulator range is 0.01–15
-#   p(z) from Prospector-beta's table for the Leja+20 mass function (pdf_of_z_l20):
-#   galaxies per unit z above a completeness mass that rises with z; zero outside its nodes
+zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
 #  or  zred = { fixed = 2.31 }                              every galaxy at this z
 #  or  zred = { fixed = "catalog", column = "z_spec" }      each galaxy at its catalogue spec-z
 

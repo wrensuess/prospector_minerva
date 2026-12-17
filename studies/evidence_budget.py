@@ -79,11 +79,11 @@ def main():
     # the FULL z prior (the window runs narrowed it): --priors, else the stored prior's file
     try:
         if priors is not None:
-            cfg = read_prior_file.as_config(priors)
+            cfg = read_prior_file.as_prior_file(priors)
         else:
-            cfg = read_prior_file.config_for_fit(s0, None, what=files[0][:-4] + ".json")
+            cfg = read_prior_file.prior_file_for_fit(s0, None, what=files[0][:-4] + ".json")
             cfg = cfg.source or cfg
-    except read_prior_file.PriorConfigError as e:
+    except read_prior_file.PriorFileError as e:
         raise SystemExit(f"REFUSED: {e}")
     phot = read_photometry(s0["catalog"], [s0["id"]])[0]
     m = build(phot, priors=cfg)

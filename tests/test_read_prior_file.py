@@ -1,7 +1,7 @@
 """Tests of read_prior_file.py (prior files) and show_prior.py.
 
  1. the shipped prior files load; their hashes (production's, and the previous production's,
-    prod_20261116.toml, unchanged); show_prior.py's show and diff run;
+    priors_prod_20261116.toml, unchanged); show_prior.py's show and diff run;
  2. the hash ignores comments, whitespace, section and key order and 0 vs 0.0, changes when any
     number changes; stored records round-trip (from_record); a tampered record, or one made
     with other code constants, is refused;
@@ -19,16 +19,16 @@
     refused, missing information a warning; z_window_of gives the final (emulator-clipped) zred
     range, window_prior_mass the window's share of the full z prior (uniform and n(z)), and
     refuses a fixed-z fit; a fit made with another emulator file (md5) is not rebuilt;
- 5. efsps_original.toml through build_model.build gives efsps's own FitModel transform BITWISE
+ 5. priors_efsps_original.toml through build_model.build gives efsps's own FitModel transform BITWISE
     (free z and fixed z);
- 6. prod_20261116.toml (the production prior until production.toml's Leja+20 flat below 10^9)
+ 6. priors_prod_20261116.toml (the production prior until priors_production.toml's Leja+20 flat below 10^9)
     reproduces the stored reference made by the code before prior files
     (test_data/prior_ref_production_652a242.npz, commit 652a242 with its default flags;
     test_data/make_prior_ref_652a242.py): numpy and JAX transforms, JAX log L and MassMarginal's
     log g bitwise; MassMarginal's log L' with the A_V cap within 1e-12 relative (the cap's
     dust2 width is now 0.2172 mag / 1.086 = 0.19999999999999998, one ulp from 0.2); free z and
     fixed z 0.1, 2, 6, 10.5, on UNCOVER 58858 (public). --strict requires bitwise everywhere;
- 7. the top-hat mass prior (minerva_nss/prior_files/tophat.toml): the numpy inverse CDF is
+ 7. the top-hat mass prior (minerva_nss/prior_files/priors_tophat.toml): the numpy inverse CDF is
     lo + u (hi - lo) to rounding at any z; JAX equals numpy; prior draws are flat in log M at
     z 0.5, 3, 8 and 12 (KS distance to uniform).
 
@@ -57,11 +57,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repository root
 from minerva_nss.priors import read_prior_file as FC   # noqa: E402
 from minerva_nss.priors import show_prior              # noqa: E402
-from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR   # noqa: E402
+from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR, prior_file_name, prior_name   # noqa: E402
 
 PRIORS = PRIOR_FILES_DIR
-PROD_FILE = os.path.join(PRIORS, "production.toml")
-PREV_FILE = os.path.join(PRIORS, "prod_20261116.toml")     # the previous production prior
+PROD_FILE = os.path.join(PRIORS, "priors_production.toml")
+PREV_FILE = os.path.join(PRIORS, "priors_prod_20261116.toml")     # the previous production prior
 REF = os.path.join(HERE, "tests", "test_data", "prior_ref_production_652a242.npz")
 UNCOVER = os.path.join(DATA_DIR, "uncover_test.csv")
 FAILS = []
@@ -82,7 +82,7 @@ def from_text(text):
         os.remove(fh.name)
 
 
-def refused(name, text, *needles, exc=FC.PriorConfigError):
+def refused(name, text, *needles, exc=FC.PriorFileError):
     """The edit must be refused with a message containing every needle."""
     try:
         from_text(text)
@@ -122,18 +122,18 @@ def main():
     # ---- 1. shipped files ---------------------------------------------------------------
     print("1. shipped prior files")
     cfgs = {}
-    for f in sorted(os.path.basename(p)[:-5] for p in os.listdir(PRIORS) if p.endswith(".toml")):
-        c = FC.load(os.path.join(PRIORS, f + ".toml"))
+    for f in sorted(prior_name(p) for p in os.listdir(PRIORS) if p.endswith(".toml")):
+        c = FC.load(os.path.join(PRIORS, prior_file_name(f)))
         cfgs[f] = c
-        check(f"{f}.toml loads", True, f"{c.summary_line()}; sha256 {c.sha256}")
+        check(f"{prior_file_name(f)} loads", True, f"{c.summary_line()}; sha256 {c.sha256}")
     P = cfgs["production"]
-    check("production.toml content hash unchanged",
+    check("priors_production.toml content hash unchanged",
           P.sha256 == "85fa963178a46214a3b7437227d2efa4a8c23874fe2b4be6ee9a25fbc23c508c", P.sha256)
     check("production: 26 free, 3 fixed + afe, A_V cap with 3 nodes, Leja+20 flat below 10^9",
           len(P.free_names()) == 26 and len(P.fixed) == 4 and P.av_cap["mass_nodes"] == [7.0, 8.0, 9.0]
           and P.mass_function == "leja20" and P.flat_below == 9.0)
     PREV = cfgs["prod_20261116"]
-    check("prod_20261116.toml content hash unchanged",
+    check("priors_prod_20261116.toml content hash unchanged",
           PREV.sha256 == "8bcec39dbec1f925193bfa680a074640998745e457802b59b0c0c36d0b2a0716", PREV.sha256)
     lines = []
     show_prior.show(P, out=lines.append)
@@ -175,7 +175,7 @@ def main():
         try:
             FC.from_record(bad)
             check(f"stored record with {lab} refused", False, "accepted")
-        except FC.PriorConfigError as e:
+        except FC.PriorFileError as e:
             check(f"stored record with {lab} refused", needle in str(e), str(e)[:100])
 
     # ---- 3. refusals ----------------------------------------------------------------------
@@ -283,22 +283,22 @@ def main():
     refused("av_cap other string", cap('"off"'), "av_cap", "none")
     refused("invalid TOML", text.replace("[agn]", "[agn", 1), "not valid TOML")
     try:
-        FC.config_for_fit({"id": "1", "logZ": 0.0}, None, what="old.json")
+        FC.prior_file_for_fit({"id": "1", "logZ": 0.0}, None, what="old.json")
         check("refuse a fit JSON without a stored prior (no --priors)", False, "accepted")
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         check("refuse a fit JSON without a stored prior (no --priors)", "--priors" in str(e), str(e)[:110])
     old_fit = {"id": "1", "settings": {"fix_z": 2.5, "z_window": None}}
-    c_old = FC.config_for_fit(old_fit, PROD_FILE)
+    c_old = FC.prior_file_for_fit(old_fit, PROD_FILE)
     check("accept it with --priors, the fit's own fix_z applied", c_old.fixed.get("zred") == 2.5 and
           c_old.file_sha256 == P.sha256)
     try:
-        FC.config_for_fit({"prior": P.record()}, os.path.join(PRIORS, "prod_20261113.toml"), what="new.json")
+        FC.prior_file_for_fit({"prior": P.record()}, os.path.join(PRIORS, "priors_prod_20261113.toml"), what="new.json")
         check("refuse --priors that differs from the stored prior", False, "accepted")
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         check("refuse --priors that differs from the stored prior", "differs" in str(e), str(e)[:110])
     tmp = tempfile.mkdtemp()
     for lab, extra, needle in (("A_V cap with --mass-coord cdf", ["--mass-coord", "cdf"], "mass-coord marginal"),
-                               ("top-hat with --mass-prior exact", ["--priors", os.path.join(PRIORS, "tophat.toml"),
+                               ("top-hat with --mass-prior exact", ["--priors", os.path.join(PRIORS, "priors_tophat.toml"),
                                                                     "--mass-prior", "exact"], "--mass-prior tabulated")):
         t0 = time.time()
         r = subprocess.run([sys.executable, "-m", "minerva_nss.fit.run_fits", "--catalog", UNCOVER,
@@ -313,7 +313,7 @@ def main():
     bad_cat = os.path.join(tmp, "uncover_badz.csv")
     open(bad_cat, "w").write("\n".join(rows) + "\n")
     zcat = from_text(sub_line(text, "zred", 'zred = { fixed = "catalog", column = "z" }'))
-    for lab, args_, exc, needle in (("absent column", (bad_cat, "58858", "z_spec"), FC.PriorConfigError, "no column"),
+    for lab, args_, exc, needle in (("absent column", (bad_cat, "58858", "z_spec"), FC.PriorFileError, "no column"),
                                     ("sentinel value -99", (bad_cat, "25665", "z"), FC.BadRedshift, "missing or invalid"),
                                     ("absent id", (bad_cat, "1", "z"), FC.BadRedshift, "not found")):
         cz = zcat if args_[2] == "z" else from_text(sub_line(text, "zred", f'zred = {{ fixed = "catalog", column = "{args_[2]}" }}'))
@@ -387,11 +387,11 @@ def main():
     # a fit made with another emulator file (the md5 in its JSON) is not rebuilt
     check("record(model) round-trips", FC.from_record(json.loads(json.dumps(rec))).sha256 == P.sha256)
     same = {"prior": json.loads(json.dumps(rec)), "emulator": {"md5": FC.emulator_md5()}}
-    check("rebuild with the fit's own emulator accepted", FC.config_for_fit(same).sha256 == P.sha256)
+    check("rebuild with the fit's own emulator accepted", FC.prior_file_for_fit(same).sha256 == P.sha256)
     try:
-        FC.config_for_fit(dict(same, emulator={"md5": "0" * 32}), what="other.json")
+        FC.prior_file_for_fit(dict(same, emulator={"md5": "0" * 32}), what="other.json")
         check("rebuild with another emulator file refused", False, "accepted")
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         check("rebuild with another emulator file refused",
               "another emulator" in str(e) and "0" * 32 in str(e), str(e)[:120])
 
@@ -417,22 +417,22 @@ def main():
     del nocap["dust_prior_cfg"]
     lu["fagn_prior"] = "loguniform"
     del lu["nss_prior_overrides"]["fagn"]
-    OLD13 = os.path.join(PRIORS, "prod_20261113.toml")
-    for lab, summ, pf, needle in (("an old production fit, prod_20261116.toml", old, PREV_FILE, None),
-                                  ("an old production fit, production.toml", old, PROD_FILE, "nss_prior_overrides"),
-                                  ("an old two-node fit, prod_20261113.toml", two, OLD13, None),
-                                  ("an old two-node fit, prod_20261116.toml", two, PREV_FILE, "dust_prior_cfg"),
-                                  ("an old three-node fit, prod_20261113.toml", old, OLD13, "dust_prior_cfg"),
-                                  ("an old fit with no A_V cap, prod_20261116.toml", nocap, PREV_FILE, "dust_prior"),
-                                  ("an old log-uniform fagn fit, prod_20261116.toml", lu, PREV_FILE, "fagn_prior"),
-                                  ("an old fit with efsps's own priors, efsps_original.toml", nocap,
-                                   os.path.join(PRIORS, "efsps_original.toml"), "fagn_prior")):
+    OLD13 = os.path.join(PRIORS, "priors_prod_20261113.toml")
+    for lab, summ, pf, needle in (("an old production fit, priors_prod_20261116.toml", old, PREV_FILE, None),
+                                  ("an old production fit, priors_production.toml", old, PROD_FILE, "nss_prior_overrides"),
+                                  ("an old two-node fit, priors_prod_20261113.toml", two, OLD13, None),
+                                  ("an old two-node fit, priors_prod_20261116.toml", two, PREV_FILE, "dust_prior_cfg"),
+                                  ("an old three-node fit, priors_prod_20261113.toml", old, OLD13, "dust_prior_cfg"),
+                                  ("an old fit with no A_V cap, priors_prod_20261116.toml", nocap, PREV_FILE, "dust_prior"),
+                                  ("an old log-uniform fagn fit, priors_prod_20261116.toml", lu, PREV_FILE, "fagn_prior"),
+                                  ("an old fit with efsps's own priors, priors_efsps_original.toml", nocap,
+                                   os.path.join(PRIORS, "priors_efsps_original.toml"), "fagn_prior")):
         with warnings.catch_warnings(record=True) as wl:
             warnings.simplefilter("always")
             try:
-                FC.config_for_fit(summ, pf, what="old.json")
+                FC.prior_file_for_fit(summ, pf, what="old.json")
                 got = None
-            except FC.PriorConfigError as e:
+            except FC.PriorFileError as e:
                 got = str(e)
         if needle is None:
             check(f"accept {lab}", got is None and not wl, got or "; ".join(str(w.message) for w in wl))
@@ -441,7 +441,7 @@ def main():
                   (got or "accepted")[-130:])
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        FC.config_for_fit(old_fit, PROD_FILE, what="old.json")
+        FC.prior_file_for_fit(old_fit, PROD_FILE, what="old.json")
     check("an old fit JSON without the information to check: accepted with warnings",
           len(wl) == 4 and all("cannot confirm" in str(w.message) for w in wl),
           "; ".join(str(w.message)[-60:] for w in wl))
@@ -472,10 +472,10 @@ def main():
     try:
         FC.window_prior_mass({"prior": rec_f}, what="fixedz.json")
         check("window_prior_mass refuses a fixed-z fit", False, "accepted")
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         check("window_prior_mass refuses a fixed-z fit", "no redshift window" in str(e), str(e)[:100])
 
-    print("5. efsps_original.toml == efsps-photfit's own FitModel transform, bitwise")
+    print("5. priors_efsps_original.toml == efsps-photfit's own FitModel transform, bitwise")
     E = cfgs["efsps_original"]
     for lab, fzv in (("free z", None), ("fixed z 7.5", 7.5)):
         me = build(phot, fzv, None, priors=E)
@@ -486,7 +486,7 @@ def main():
         check(f"efsps_original, {lab}: {u.shape[0]} draws bitwise", me.free == raw.free and np.array_equal(a1, b1),
               f"max |d| {np.max(np.abs(a1 - b1)):.1e}")
 
-    print("6. prod_20261116.toml vs the stored reference of the code before prior files (652a242)")
+    print("6. priors_prod_20261116.toml vs the stored reference of the code before prior files (652a242)")
     ref = np.load(REF)
     worst = {}
     for lab, fzv in (("free", None), ("z0.1", 0.1), ("z2", 2.0), ("z6", 6.0), ("z10.5", 10.5)):
@@ -516,7 +516,7 @@ def main():
         check(f"{lab:6s} ({u.shape[0]} draws): " + ", ".join(parts), okall)
     print("  max |diff| (abs, rel) per quantity: " + "; ".join(f"{k} {v[0]:.1e}, {v[1]:.1e}" for k, v in worst.items()))
 
-    print("7. the top-hat mass prior (minerva_nss/prior_files/tophat.toml)")
+    print("7. the top-hat mass prior (minerva_nss/prior_files/priors_tophat.toml)")
     T = cfgs["tophat"]
     mt = use_tabulated_mass_prior(build(phot, priors=T))
     lo, hi = mt.bounds["logmass"]

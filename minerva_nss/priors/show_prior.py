@@ -10,15 +10,15 @@ and the A_V cap in (log M, dust2).
     python -m minerva_nss.priors.show_prior PRIOR --diff OTHER         only what differs from OTHER
     python -m minerva_nss.priors.show_prior PRIOR --plot PNG [--n N]   also histograms of N draws (100000)
 
-PRIOR and OTHER are prior files (prior_files/<name>.toml) or fit JSONs (the prior stored with the
+PRIOR and OTHER are prior files (prior_files/priors_<name>.toml) or fit JSONs (the prior stored with the
 fit). A prior the code cannot honour is refused with a message naming the culprit.
 """
 import argparse
 import json
 import os
 
-from minerva_nss.priors.read_prior_file import (MASS_GRID_STEP, RATIOS, SECTIONS, PriorConfigError,
-                                                config_for_fit, fmt_value, load)
+from minerva_nss.priors.read_prior_file import (MASS_GRID_STEP, RATIOS, SECTIONS, PriorFileError,
+                                                prior_file_for_fit, fmt_value, load)
 from minerva_nss.priors.apply_priors import AV_PER_DUST2
 from minerva_nss.utils import DATA_DIR
 
@@ -35,7 +35,7 @@ def from_any(path):
     if path.endswith(".json"):
         with open(path) as fh:
             s = json.load(fh)
-        cfg = config_for_fit(s, what=path)
+        cfg = prior_file_for_fit(s, what=path)
         cfg.path = cfg.path or path
         return cfg
     return load(path)
@@ -275,7 +275,7 @@ def main(argv=None):
             diff(cfg, from_any(a.diff))
         else:
             show(cfg)
-    except PriorConfigError as e:
+    except PriorFileError as e:
         raise SystemExit(f"REFUSED: {e}")
     if a.plot:
         print(f"plot: {plot(cfg, a.plot, n=a.n)}")

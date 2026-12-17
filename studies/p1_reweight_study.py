@@ -34,7 +34,7 @@ stage2: check the rule for "re-weight or refit"
 -----------------------------------------------
 RESULTS is a shard folder (shards.py, read in place) or a plain folder of fits (<id>_<prior>_
 seed<S>.json + _draws.npz). For every galaxy and every ordered pair (A, B) of the priors, A's
-seed-0 posterior is re-weighted to B (B from PRIORS/<B>.toml, or for the finished prior-choice runs
+seed-0 posterior is re-weighted to B (B from PRIORS/priors_<B>.toml, or for the finished prior-choice runs
 the file RUN_PRIOR_FILES names, whichever is the prior B's fits stored; A's prior is the one stored
 in its JSON) and compared with B's own seed-0 fit. Seed pairs: seed 1 vs seed 0 of each --seed-ref
 prior (the same comparison with no re-weighting). Per row also ESS after (ess) and before (ess_a)
@@ -106,6 +106,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from minerva_nss.priors import read_prior_file as FC     # noqa: E402
 from minerva_nss.products import posterior_store as PS   # noqa: E402
 from minerva_nss.products import reweight as RW          # noqa: E402
+from minerva_nss.utils import prior_file_name            # noqa: E402
 import seed_noise as SN                                  # noqa: E402
 
 #: seed noise of a solution's share p: a sqrt(p (1 - p)) (STATUS 3.2)
@@ -239,12 +240,12 @@ _CFG = {}
 
 
 def fit_prior(js, what):
-    """The prior stored with a fit (read_prior_file.config_for_fit), cached by its record; checked
+    """The prior stored with a fit (read_prior_file.prior_file_for_fit), cached by its record; checked
     with reweight.check_fit."""
     rec = js.get("prior")
     key = (json.dumps(rec, sort_keys=True, default=str), ((js.get("emulator") or {}).get("md5")))
     if key not in _CFG:
-        _CFG[key] = FC.config_for_fit(js, what=what)
+        _CFG[key] = FC.prior_file_for_fit(js, what=what)
     cfg = _CFG[key]
     RW.check_fit(js, cfg)
     return cfg
@@ -265,16 +266,16 @@ def _load(path):
 
 
 def has_prior_file(prior_dir, name):
-    return any(os.path.exists(os.path.join(prior_dir, n + ".toml"))
+    return any(os.path.exists(os.path.join(prior_dir, prior_file_name(n)))
                for n in (name, RUN_PRIOR_FILES.get(name, name)))
 
 
 def prior_file(prior_dir, name, fit_cfg=None):
-    """The prior file of a prior name: <name>.toml; for a name of the finished prior-choice runs,
-    RUN_PRIOR_FILES[name] instead when <name>.toml is missing or is not the prior the name's
+    """The prior file of a prior name: priors_<name>.toml; for a name of the finished prior-choice
+    runs, RUN_PRIOR_FILES[name] instead when priors_<name>.toml is missing or is not the prior the name's
     fits stored (fit_cfg), and the other is."""
-    path = os.path.join(prior_dir, name + ".toml")
-    alt = os.path.join(prior_dir, RUN_PRIOR_FILES.get(name, name) + ".toml")
+    path = os.path.join(prior_dir, prior_file_name(name))
+    alt = os.path.join(prior_dir, prior_file_name(RUN_PRIOR_FILES.get(name, name)))
     if alt != path and (not os.path.exists(path) or (
             fit_cfg is not None and not same_prior(_load(path), fit_cfg)
             and os.path.exists(alt) and same_prior(_load(alt), fit_cfg))):
@@ -860,7 +861,7 @@ def stage2_galaxy(task):
                 try:
                     cfg_a = fit_prior(sa, f"{key[1]}_{pa}")
                     cfg_b_fit = fit_prior(sb, f"{key[1]}_{pb}")
-                except FC.PriorConfigError as e:
+                except FC.PriorFileError as e:
                     raise RW.Refused(f"stored prior: {e}") from None
                 tcfg = prior_file(prior_dir, pb, cfg_b_fit)
                 r["prior_file_matches_b"] = same_prior(tcfg, cfg_b_fit)
@@ -1373,7 +1374,7 @@ def run_stage2(a):
     a.seed_ref = [p.strip() for p in a.seed_ref.split(",") if p.strip()]
     for p in a.priors:
         if not has_prior_file(a.prior_dir, p):
-            raise SystemExit(f"no prior file {p}.toml in {a.prior_dir}")
+            raise SystemExit(f"no prior file {prior_file_name(p)} in {a.prior_dir}")
     os.makedirs(a.out, exist_ok=True)
     idx, n_json = index_fits(a.results, set(a.priors))
     print(f"stage2: {n_json} fit summaries read, {len(idx)} galaxies ({time.time() - t0:.0f} s)")
@@ -1457,7 +1458,7 @@ def main(argv=None):
     s = sub.add_parser("stage2", help="check the ESS-fraction rule for re-weight or refit on fits under "
                                       "several priors")
     s.add_argument("results", help="shard folder (<run>/shards) or a plain folder of fits")
-    s.add_argument("--prior-dir", required=True, help="folder of the prior files <prior>.toml")
+    s.add_argument("--prior-dir", required=True, help="folder of the prior files priors_<prior>.toml")
     s.add_argument("--priors", default=",".join(DEFAULT_PRIORS_STAGE2))
     s.add_argument("--seed-ref", default="production", help="priors whose seed 1 vs seed 0 is the reference")
     s.add_argument("--set", default=None, help="the set CSV (field,id and any of z_spec,mag444,half,role,"

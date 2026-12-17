@@ -21,12 +21,12 @@ the rename leaves the old index, i.e. the fits of that append are simply not the
 
 Index (JSON): {"format", "name", "length" (committed bytes), "appends", "updated_utc",
 "fits": {stem: {"state": "DONE" | "BAD_INPUT", "spectra": bool, "prior", "logZ", "reason",
-"manifest", "prior_sha256", "band_set", "job", "packed_utc", "m": {suffix: [offset, size, crc32]},
+"config_used", "prior_sha256", "band_set", "job", "packed_utc", "m": {suffix: [offset, size, crc32]},
 "prev": the entry it replaced}},
-"extra": {member: [offset, size, crc32]}}. manifest, prior_sha256 and band_set come from the fit's
-json (fit_record): the sha256 of the run manifest it was made under (None without one), its prior
-file's content hash and its band set, so a fit can be checked against a manifest from its index
-entry alone; an entry written before they existed has none of them (no manifest). A fit packed again (e.g. spectra added later) gets a
+"extra": {member: [offset, size, crc32]}}. config_used, prior_sha256 and band_set come from the fit's
+json (fit_record): the sha256 of the run config it was made under (None without one), its prior
+file's content hash and its band set, so a fit can be checked against a config from its index
+entry alone; an entry written before they existed has none of them (no config). A fit packed again (e.g. spectra added later) gets a
 new entry pointing at its new members and keeps the replaced one as "prev" (used if the new one is
 found damaged); tar keeps both copies, `tar -x` (which keeps the last) the newer one.
 
@@ -63,14 +63,14 @@ NAME_RE = re.compile(r"^(\d+)-(\d+)$")
 
 
 #: the keys of an index entry that describe the fit (append copies them from the fit's info)
-ENTRY_KEYS = ("state", "spectra", "prior", "logZ", "reason", "manifest", "prior_sha256", "band_set")
+ENTRY_KEYS = ("state", "spectra", "prior", "logZ", "reason", "config_used", "prior_sha256", "band_set")
 
 
 def fit_record(js):
-    """The index entry's keys taken from a fit's json (dict): manifest (the run manifest's
+    """The index entry's keys taken from a fit's json (dict): config_used (the run config's
     sha256, or None), prior_sha256 (prior.file_sha256) and band_set (photometry.band_set)."""
-    m = js.get("manifest")
-    return {"manifest": m.get("sha256") if isinstance(m, dict) else (m or None),
+    m = js.get("config_used")
+    return {"config_used": m.get("sha256") if isinstance(m, dict) else (m or None),
             "prior_sha256": (js.get("prior") or {}).get("file_sha256"),
             "band_set": (js.get("photometry") or {}).get("band_set")}
 
@@ -201,7 +201,7 @@ def committed(idx):
 
 def append(tar_path, idx_path, fits, extras=(), job="", expect=None):
     """Append fits to the shard, crash-safely (module doc). fits: list of
-    (stem, info, files): info = {"state", "spectra", "prior", "logZ", "reason", "manifest",
+    (stem, info, files): info = {"state", "spectra", "prior", "logZ", "reason", "config_used",
     "prior_sha256", "band_set"} (ENTRY_KEYS; those absent are left out), files = list of
     (suffix, local path); extras: list of (member name, local path). One fit's files are in memory
     at a time (read, crc32, written). A fit whose files cannot all be read is skipped (and

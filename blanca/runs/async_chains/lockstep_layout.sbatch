@@ -5,7 +5,7 @@
 # A job array over a task list, CHUNK lines per element. Each line:
 #   STRATEGY CATALOG ID SEED        STRATEGY = blackjax | async
 # Every fit runs `lockstep_fit.py --strategy STRATEGY -- run_fits.py <production settings>`
-# (prior file minerva_nss/prior_files/production.toml, 1000 live points, 100 deleted per
+# (prior file minerva_nss/prior_files/priors_production.toml, 1000 live points, 100 deleted per
 # iteration, 32 inner steps, 1e6 prior start, mass integrated out; no postprocessing; 4000
 # posterior draws kept).
 # Results: RESULTS_ROOT/RUN/<STRATEGY>/<ID>_seed<S>.{json,log,_draws.npz,_counts.npz}

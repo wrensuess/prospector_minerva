@@ -60,7 +60,7 @@ Writes (PRIVATE; MINERVA data never goes in this repo):
         catalogues and copies of them are never changed; the truth lives only in the csv)
   <OUT>/benchmark_tasks.txt                       CATALOG ID PRIOR SEED (blanca/
         tasklist_layout.sbatch), PRIOR = production
-        (minerva_nss/prior_files/production.toml), SEED = 0
+        (minerva_nss/prior_files/priors_production.toml), SEED = 0
   <OUT>/benchmark_tasks_miri.txt                  the same lines for galaxies with n_miri > 0
         (the MIRI run, band set bb_mb_miri)
 

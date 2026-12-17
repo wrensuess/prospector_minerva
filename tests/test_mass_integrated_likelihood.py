@@ -116,7 +116,7 @@ def main():
     ap.add_argument("--live", default=None, help="diag npz: late live points to test at")
     ap.add_argument("--n-acc", type=int, default=100)
     ap.add_argument("--priors", default=None,
-                    help="prior file (default minerva_nss/prior_files/production.toml)")
+                    help="prior file (default minerva_nss/prior_files/priors_production.toml)")
     ap.add_argument("--band-set", choices=BAND_SET_NAMES, default="bb_mb",
                     help="the bands read from the catalogue (default bb_mb)")
     a = ap.parse_args()

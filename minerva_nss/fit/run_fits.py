@@ -20,17 +20,17 @@ bb_mb_miri. Output names carry the band set: one galaxy writes <out>/<id>_<tag>_
 <out>/<id>_<prefix>_<band set>_seed<S> for a --tag <prefix>_seed<S>; a worker writes
 <id>_<PRIOR>_<band set>_seed<S> (utils.fit_stem).
 
-A run manifest (--manifest FILE, production_run/run_manifest.py) defines the band set, the
+A run config (--config-used FILE, production_run/run_config.py) defines the band set, the
 sampler and product settings and the seed; the fit takes them from it and refuses, before any
-work, an option given otherwise, a catalogue not in the manifest or with other band columns, a
+work, an option given otherwise, a catalogue not in the config or with other band columns, a
 prior file that hashes otherwise, another seed, and other code, libraries, emulator or network
-precision. A galaxy with use_phot != 1 is bad input. The fit JSON records the manifest's sha256
-and run ("manifest").
+precision. A galaxy with use_phot != 1 is bad input. The fit JSON records the config's sha256
+and run ("config_used").
 
 Worker mode (--worker; the job scripts' fit lines, contract in blanca/README.md): fits queue items
 `Q/<ID>_<PRIOR>_<BANDSET>_seed<SEED>` (one line `CATALOG ID PRIOR SEED OUTDIR`; the band set is
 the worker's) until --max-fits fits have started or the queue is empty; each fit as
-`run_fits.py --catalog CATALOG --id ID --seed SEED --priors minerva_nss/prior_files/PRIOR.toml
+`run_fits.py --catalog CATALOG --id ID --seed SEED --priors minerva_nss/prior_files/priors_PRIOR.toml
 --out OUTDIR <the worker's per-fit options>` would run it, its files named by the item, with its
 own log OUTDIR/<stem>.log, its rc in PD/<stem>.rc and its _post.h5 queued for spectra
 (--spec-queue). An item whose name is not the fit's name is refused (rc 1). See worker_main.
@@ -58,8 +58,9 @@ from efsps_photfit.catalog import CatalogRefusal, _norm_id
 from minerva_nss.fit.read_photometry import DEFAULT_BAND_SET, REPEATED_ID, read_photometry
 from minerva_nss.priors.mass_and_redshift_priors import use_tabulated_mass_prior
 from minerva_nss.provenance import provenance, write_json_atomic
-from minerva_nss.utils import (BAND_SET_NAMES, WEIGHT_KEEP, fit_tag, kish_ess, split_band_set,
-                               store_log_columns, weighted_quantiles, write_atomic)
+from minerva_nss.utils import (BAND_SET_NAMES, WEIGHT_KEEP, fit_tag, kish_ess, prior_file_name,
+                               prior_name, split_band_set, store_log_columns, weighted_quantiles,
+                               write_atomic)
 from minerva_nss.products import posterior_store
 from minerva_nss.fit import fit_engine
 from minerva_nss.fit.async_update import STRATEGIES
@@ -98,13 +99,13 @@ def _per_object_refusal(e):
 def write_bad_input(args, reason, t_fit0=None, elapsed_from="process start (imports included)",
                     cfg=None):
     """<out>/<id>_<tag>.json = {"status": "bad_input", "reason", "id", "tag", "catalog",
-    "manifest", "photometry": {"band_set"}, "prior" (file and hashes, given cfg),
+    "config_used", "photometry": {"band_set"}, "prior" (file and hashes, given cfg),
     "provenance"}, with no logZ; fit_one returns it (exit code 0)."""
     t_fit0 = _T_PROCESS0 if t_fit0 is None else t_fit0
     os.makedirs(args.out, exist_ok=True)
     gid = _norm_id(args.id)
     out = {"status": "bad_input", "reason": reason, "id": gid, "tag": args.tag,
-           "catalog": os.path.abspath(args.catalog), "manifest": _manifest_record(args),
+           "catalog": os.path.abspath(args.catalog), "config_used": _config_used_record(args),
            "photometry": {"band_set": _band_set(args)},
            "provenance": provenance(catalog=args.catalog, emulator={"path": read_prior_file.EMULATOR}),
            "process_elapsed_s": time.time() - t_fit0, "process_elapsed_from": elapsed_from}
@@ -120,10 +121,10 @@ def _band_set(args):
     return getattr(args, "band_set", None) or DEFAULT_BAND_SET
 
 
-def _manifest_record(args):
-    """{"sha256", "run"} of the run manifest the fit is made under, or None."""
-    man = getattr(args, "manifest_data", None)
-    return None if man is None else {"sha256": man["sha256"], "run": man["defines"]["run"]}
+def _config_used_record(args):
+    """{"sha256", "run"} of the run config the fit is made under, or None."""
+    conf = getattr(args, "config_data", None)
+    return None if conf is None else {"sha256": conf["sha256"], "run": conf["defines"]["run"]}
 
 
 def _refuse_exact_mass_prior(cfg, mass_prior):
@@ -213,8 +214,8 @@ def _check_options(args):
     if args.num_inner_steps is None:
         args.num_inner_steps = default_inner_steps(args.mass_coord)
     try:
-        cfg = read_prior_file.as_config(args.priors)
-    except read_prior_file.PriorConfigError as e:
+        cfg = read_prior_file.as_prior_file(args.priors)
+    except read_prior_file.PriorFileError as e:
         raise SystemExit(f"REFUSED prior file: {e}")
     if cfg.dust_cap() is not None and args.mass_coord != "marginal":
         raise SystemExit(f"REFUSED: {cfg.label()} sets av_cap, which lives in the mass integral: "
@@ -228,8 +229,8 @@ def _check_options(args):
     if args.save_draws <= 0 and not args.no_postprocess:
         raise SystemExit("REFUSED: --save-draws 0: the _post.h5 holds the stored posterior "
                          "(add --no-postprocess for no stored posterior)")
-    if getattr(args, "manifest_data", None) is not None:
-        _check_manifest_fit(args, cfg)
+    if getattr(args, "config_data", None) is not None:
+        _check_config_fit(args, cfg)
     return cfg
 
 
@@ -241,31 +242,30 @@ def default_inner_steps(mass_coord):
 _CATALOG_CHECKED = {}
 
 
-def _check_manifest_fit(args, cfg):
-    """Refuse (SystemExit) this fit under the run manifest: its catalogue not in the manifest or
+def _check_config_fit(args, cfg):
+    """Refuse (SystemExit) this fit under the run config: its catalogue not in the config or
     with other band columns or size (checked once per catalogue and process), its prior not the
-    manifest's (name and file hash), its seed not the seed rule's."""
-    from minerva_nss.production_run import run_manifest as RM
-    man = args.manifest_data
-    key = (man["sha256"], os.path.realpath(args.catalog))
+    config's (name and file hash), its seed not the seed rule's."""
+    from minerva_nss.production_run import run_config as RC
+    conf = args.config_data
+    key = (conf["sha256"], os.path.realpath(args.catalog))
     if key not in _CATALOG_CHECKED:
-        _CATALOG_CHECKED[key] = RM.check_catalog(man, args.catalog)
+        _CATALOG_CHECKED[key] = RC.check_catalog(conf, args.catalog)
     reasons = list(_CATALOG_CHECKED[key])
-    name = os.path.basename(args.priors or read_prior_file.DEFAULT_PRIORS)
-    name = name[:-5] if name.endswith(".toml") else name
-    r = RM.check_prior(man, name, cfg.file_sha256)
+    name = prior_name(args.priors or read_prior_file.DEFAULT_PRIORS)
+    r = RC.check_prior(conf, name, cfg.file_sha256)
     if r:
         reasons.append(r)
-    if args.seed != man["defines"]["seed"]["seed"]:
-        reasons.append(f"seed {args.seed}, the seed rule's {man['defines']['seed']['seed']}")
+    if args.seed != conf["defines"]["seed"]["seed"]:
+        reasons.append(f"seed {args.seed}, the seed rule's {conf['defines']['seed']['seed']}")
     if reasons:
-        raise SystemExit(f"REFUSED (manifest {args.manifest}): " + "; ".join(reasons))
+        raise SystemExit(f"REFUSED (config {args.config_used}): " + "; ".join(reasons))
 
 
 def _selected(args, phot):
-    """Reason the galaxy is outside the manifest's selection (use_phot != 1), or None."""
-    from minerva_nss.production_run import run_manifest as RM
-    entry = RM.find_catalog(args.manifest_data, args.catalog)
+    """Reason the galaxy is outside the config's selection (use_phot != 1), or None."""
+    from minerva_nss.production_run import run_config as RC
+    entry = RC.find_catalog(args.config_data, args.catalog)
     sel = entry["selection"]
     v = (phot.meta or {}).get(sel["column"])
     if v is None or v != sel["equals"]:
@@ -286,7 +286,7 @@ def _read_inputs(args, cfg):
         if not _per_object_refusal(e):
             raise                      # the catalogue itself is unreadable: not this galaxy's
         raise _BadInput(str(e))
-    if getattr(args, "manifest_data", None) is not None:
+    if getattr(args, "config_data", None) is not None:
         why = _selected(args, phot)
         if why:
             raise _BadInput(why)
@@ -363,7 +363,7 @@ def _fit_summary(args, cfg, model, phot, res):
                            "net": C.net_for_md5(model.emu.md5)}
     summary["emu_dtype"] = res["emu_dtype"]
     summary["provenance"] = provenance(catalog=args.catalog, emulator=summary["emulator"])
-    summary["manifest"] = _manifest_record(args)
+    summary["config_used"] = _config_used_record(args)
     summary["photometry"] = {k: phot.meta.get(k) for k in ("band_set", "dropped_bands",
                                                          "left_out_by_band_set",
                                                          "masked_negative", "mu_source",
@@ -741,7 +741,7 @@ def _run_item(args, stem, fields):
         print(_affinity_line(), flush=True)
         try:
             fa = argparse.Namespace(**vars(args))
-            fa.catalog, fa.id, fa.priors, fa.out = catalog, gid, f"minerva_nss/prior_files/{prior}.toml", outdir
+            fa.catalog, fa.id, fa.priors, fa.out = catalog, gid, f"minerva_nss/prior_files/{prior_file_name(prior)}", outdir
             fa.tag, fa.seed = fit_tag(prior, seed, _band_set(args)), int(seed)   # files <id>_<tag>
             if f"{gid}_{fa.tag}" != stem:
                 raise SystemExit(f"REFUSED: queue item {stem} is not named as its fit's files "
@@ -789,7 +789,7 @@ def build_parser():
     p.add_argument("--out", default=None, help="output folder (default results)")
     p.add_argument("--tag", default=None,
                    help="output name tag, with the band set added (one_galaxy_tag): default jax "
-                        "-> <id>_jax_<band set>; with --manifest, <prior>_seed<S> -> "
+                        "-> <id>_jax_<band set>; with --config-used, <prior>_seed<S> -> "
                         "<id>_<prior>_<band set>_seed<S> as the run's workers name it")
     # defaults: the production settings
     p.add_argument("--n-live", type=int, default=1000)
@@ -839,7 +839,7 @@ def build_parser():
                    help="the prior file (read_prior_file.py): every parameter's prior, the redshift "
                         "(free, fixed, or each galaxy's catalogue value), the chained mass / "
                         "metallicity / SFH priors and the A_V cap. Default "
-                        "minerva_nss/prior_files/production.toml. The fit JSON stores the prior "
+                        "minerva_nss/prior_files/priors_production.toml. The fit JSON stores the prior "
                         "used and its sha256 (\"prior\")")
     p.add_argument("--full-npz", dest="full_npz", action="store_true", default=True,
                    help="write <id>_<tag>.npz, all weighted samples (~14 MB; the default). With "
@@ -869,8 +869,8 @@ def build_parser():
                         "bb_mb (and the JWST medium bands; default) or bb_mb_miri (and MIRI: MIRI "
                         "is fitted only with this band set). In the output names")
     p.add_argument("--include-miri", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--manifest", default=None, metavar="FILE",
-                   help="the run manifest (production_run/run_manifest.py): band set, sampler and "
+    p.add_argument("--config-used", default=None, metavar="FILE",
+                   help="the run config (production_run/run_config.py): band set, sampler and "
                         "product settings and seed come from it; options that differ, and a "
                         "catalogue, prior file, code or environment other than its own, are "
                         "refused before any work")
@@ -893,8 +893,8 @@ def build_parser():
     return p
 
 
-#: run_fits options whose value a run manifest sets: dest -> (section, key) of the manifest
-MANIFEST_OPTIONS = {
+#: run_fits options whose value a run config sets: dest -> (section, key) of the config
+CONFIG_OPTIONS = {
     **{k: ("sampler", k) for k in ("n_live", "num_delete", "num_inner_steps", "strategy",
                                    "termination", "n_prior_start", "keep_discards",
                                    "resample_dropped", "mass_coord", "mass_prior",
@@ -912,20 +912,20 @@ def given_options(argv):
     return set(vars(q.parse_args(argv)))
 
 
-def apply_manifest(args, given):
-    """Load the run manifest of --manifest into args.manifest_data and take the band set, the
+def apply_config_used(args, given):
+    """Load the run config of --config-used into args.config_data and take the band set, the
     sampler and product settings and (one galaxy) the seed from it. SystemExit, one line, before
-    any work: an unreadable or edited manifest; an option in `given` (destinations given on the
-    command line) whose value differs from the manifest's; --spec-queue when the manifest makes
+    any work: an unreadable or edited config; an option in `given` (destinations given on the
+    command line) whose value differs from the config's; --spec-queue when the config makes
     no spectra; another postprocessing format; this process's code, libraries, emulator or
     network precision; a prior file whose content changed."""
-    from minerva_nss.production_run import run_manifest as RM
+    from minerva_nss.production_run import run_config as RC
     from minerva_nss.production_run.pipeline_status import FORMAT_VERSION
     try:
-        man = RM.load(args.manifest)
-    except RM.ManifestError as e:
-        raise SystemExit(f"REFUSED manifest: {e}")
-    d = man["defines"]
+        conf = RC.load(args.config_used)
+    except RC.ConfigError as e:
+        raise SystemExit(f"REFUSED config: {e}")
+    d = conf["defines"]
     reasons = []
 
     def take(dest, want):
@@ -934,26 +934,26 @@ def apply_manifest(args, given):
             got = int(got)
         if dest in given and got != want:
             reasons.append(f"--{dest.replace('_', '-')} {getattr(args, dest)!r} differs from the "
-                           f"manifest's {want!r}")
+                           f"config's {want!r}")
         setattr(args, dest, want)
 
-    for dest, (section, key) in MANIFEST_OPTIONS.items():
+    for dest, (section, key) in CONFIG_OPTIONS.items():
         v = d[section][key]
         take(dest, (not v) if dest == "no_postprocess" else v)
     take("band_set", d["band_set"]["name"])
     if not args.worker:
         take("seed", d["seed"]["seed"])
     if args.spec_queue and not d["products"]["spectra"]:
-        reasons.append("--spec-queue given, but the manifest's products make no spectra")
+        reasons.append("--spec-queue given, but the config's products make no spectra")
     if d["products"]["post_h5_format"] != FORMAT_VERSION:
-        reasons.append(f"postprocess.py writes format {FORMAT_VERSION}, the manifest's "
+        reasons.append(f"postprocess.py writes format {FORMAT_VERSION}, the config's "
                        f"{d['products']['post_h5_format']}")
-    reasons += RM.check_environment(man, e_fsps=False) + RM.check_prior_files(man)
+    reasons += RC.check_environment(conf, e_fsps=False) + RC.check_prior_files(conf)
     if reasons:
-        raise SystemExit(f"REFUSED (manifest {args.manifest}): " + "; ".join(reasons))
-    for n in RM.manifest_notes(man):
-        print(f"[manifest] note: {n}", flush=True)
-    args.manifest_data = man
+        raise SystemExit(f"REFUSED (config {args.config_used}): " + "; ".join(reasons))
+    for n in RC.config_notes(conf):
+        print(f"[config] note: {n}", flush=True)
+    args.config_data = conf
 
 
 def one_galaxy_tag(tag, band_set):
@@ -975,7 +975,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.include_miri:
         raise SystemExit("REFUSED: --include-miri is no longer an option: use --band-set bb_mb_miri")
-    args.manifest_data = None
+    args.config_data = None
     if args.worker:
         given = [o for o in ITEM_OPTIONS if getattr(args, o) is not None]
         if given:
@@ -984,19 +984,18 @@ def main(argv=None):
         missing = [o for o in ("queue", "pass_dir", "worker_id") if getattr(args, o) is None]
         if missing:
             p.error("--worker needs " + ", ".join("--" + o.replace("_", "-") for o in missing))
-        if args.manifest:
-            apply_manifest(args, given_options(argv))
+        if args.config_used:
+            apply_config_used(args, given_options(argv))
         return worker_main(args)
     if args.catalog is None or args.id is None:
         p.error("the following arguments are required: "
                 + ", ".join(o for o, v in (("--catalog", args.catalog), ("--id", args.id)) if v is None))
     args.out = "results" if args.out is None else args.out
-    if args.manifest:
-        apply_manifest(args, given_options(argv))
+    if args.config_used:
+        apply_config_used(args, given_options(argv))
     args.seed = 0 if args.seed is None else args.seed
-    if args.tag is None and args.manifest:      # the name a worker of the run gives the fit
-        prior = os.path.basename(args.priors or read_prior_file.DEFAULT_PRIORS)
-        args.tag = fit_tag(prior[:-5] if prior.endswith(".toml") else prior, args.seed,
+    if args.tag is None and args.config_used:      # the name a worker of the run gives the fit
+        args.tag = fit_tag(prior_name(args.priors or read_prior_file.DEFAULT_PRIORS), args.seed,
                            args.band_set)
     else:
         try:

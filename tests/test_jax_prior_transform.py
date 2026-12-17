@@ -8,13 +8,13 @@ Same u in, compare theta out. Every comparison is reported by redshift bin.
   3. z windows (the windows of the windowed NSS run, plus narrow ones on the switches)
   4. unit-cube edges: u in {0, 1e-300, 1e-15, 1e-9, 0.5, 1-1e-9, 1-1e-16, 1}; where theta
      differs, judged in probability (see tail_check)
-  4b. efsps's own joint prior (minerva_nss/prior_files/efsps_original.toml: n(z),
+  4b. efsps's own joint prior (minerva_nss/prior_files/priors_efsps_original.toml: n(z),
       const_phi=False, floor 10^7)
   5. internals in isolation: z_eff and expected ratios vs sfh.ExpectedRatios
   6. single-row call (un-jitted) == jitted vmap; timing
 
 Run:  ~/anaconda3/envs/yaargh/bin/python tests/test_jax_prior_transform.py [--n 200000] [--priors FILE]
-(--priors: the prior file under test, default minerva_nss/prior_files/production.toml)
+(--priors: the prior file under test, default minerva_nss/prior_files/priors_production.toml)
 """
 import argparse
 import os
@@ -67,7 +67,7 @@ def build(phot, fix_z=None, z_window=None, emu_cache={}):
     if key not in emu_cache:
         emu_cache[key] = PhotEmulator(EMULATOR, bands=phot.bands,
                                       expected_md5=list(C.KNOWN_EMULATOR_MD5))
-    return _tab(_model(emu_cache[key], phot, read_prior_file.as_config(PRIORS), fix_z, z_window))
+    return _tab(_model(emu_cache[key], phot, read_prior_file.as_prior_file(PRIORS), fix_z, z_window))
 
 
 def _model(emu, phot, cfg, fix_z=None, z_window=None):
@@ -231,7 +231,7 @@ def main():
     ap.add_argument("--catalog", default=os.path.join(DATA_DIR, "uncover_test.csv"))
     ap.add_argument("--id", default="58858")
     ap.add_argument("--priors", default=read_prior_file.DEFAULT_PRIORS,
-                    help="prior file under test (default minerva_nss/prior_files/production.toml)")
+                    help="prior file under test (default minerva_nss/prior_files/priors_production.toml)")
     args = ap.parse_args()
     global MASS_PRIOR, PRIORS
     MASS_PRIOR = args.mass_prior
@@ -331,11 +331,11 @@ def main():
             print(f"      worst: {me.free[j]} at u={ue[i, j]!r} (z u={ue[i, 0]!r}): "
                   f"numpy {a[i, j]!r} jax {b[i, j]!r}")
 
-    # ---- 4b. the other joint prior: efsps's (efsps_original.toml: n(z) l20t18,
-    # const_phi=False, floor 10^7, efsps duste rows); production.toml has uniform z,
+    # ---- 4b. the other joint prior: efsps's (priors_efsps_original.toml: n(z) l20t18,
+    # const_phi=False, floor 10^7, efsps duste rows); priors_production.toml has uniform z,
     # const_phi=True, floor 10^6, production duste priors --------------------------------
     mc = _tab(_model(model.emu, phot, read_prior_file.load(os.path.join(PRIOR_FILES_DIR,
-                                                                    "efsps_original.toml"))))
+                                                                    "priors_efsps_original.toml"))))
     uc = rng.random((args.n_fixed * 5, mc.n_dim))
     a, b = compare(mc, JaxPriorTransform(mc), uc)
     report_by_z(mc, uc, a[:, 0], a, b, f"4b. efsps joint prior (n(z), const_phi=False, "

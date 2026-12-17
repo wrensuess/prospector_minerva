@@ -1,6 +1,7 @@
-# Legacy: the production prior of 2026-11-13 to 2026-11-16, before the A_V cap's node at
-# log M 7 (the weekend runs of 2026-11-13: specz1k_pp, dust48_pp, conv21_pp). Not for new fits.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/prod_20261113.toml --diff minerva_nss/prior_files/production.toml
+# CANDIDATE, not adopted: the Leja+20 mass prior made flat in
+# log M below Leja+20's completeness limit; uniform z as in production. Only logmass differs
+# from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_leja20_flat_below_completeness.toml --diff minerva_nss/prior_files/priors_production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
@@ -10,9 +11,11 @@ zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20" }
-#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at its
-#   z = 0.2 / z = 3 forms outside 0.2–3). Top-hat in log M:  prior = "uniform"
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20", flat_below = "completeness" }
+#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at z 0.2
+#   below z 0.2 and at z 3 above z 3) above its completeness limit, the mass down to
+#   which Leja+20 measured it (10^8.6 at z 0.2, 10^9.1 at z 1, 10^10.15 at z 3);
+#   flat in log M below it
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }
@@ -27,8 +30,9 @@ dust_index     = { prior = "uniform", bounds = [-2.0, 0.5] }                  # 
 dust1_fraction = { prior = "truncnormal", bounds = [0.0, 2.0], mu = 1.0, sigma = 0.3 }   # birth-cloud dust1 / dust2
 # Cap on A_V at low stellar mass, against the dusty-dwarf trap: the dust2 prior is
 # unchanged below the cap and falls off as a half-Gaussian of this width above it.
-# A_V 1 below 10^8, linear to 4.344 mag (dust2 4, no cap) at 10^9; no node at 10^7.
-av_cap = { mass_nodes = [8.0, 9.0], av_max = [1.0, 4.344], width = 0.2172 }   # mass_nodes in log10 M*/Msun; av_max and width in mag
+# Flat below the first node, linear between nodes; 4.344 mag = dust2 4, the top of its
+# range, so there is no cap above 10^9.
+av_cap = { mass_nodes = [7.0, 8.0, 9.0], av_max = [0.5, 1.0, 4.344], width = 0.2172 }   # mass_nodes in log10 M*/Msun; av_max and width in mag
 # emission
 duste_umin  = { prior = "truncnormal", bounds = [0.1, 25.0], mu = 1.0, sigma = 10.0 }    # minimum radiation-field intensity
 duste_qpah  = { prior = "truncnormal", bounds = [0.0, 7.0], mu = 2.0, sigma = 2.0 }      # PAH mass fraction, %; emulator clips to [0.47, 4.58]

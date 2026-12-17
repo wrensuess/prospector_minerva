@@ -1,4 +1,4 @@
-"""The parts of a prior file (read_prior_file.py, prior_files/*.toml) that efsps-photfit does not
+"""The parts of a prior file (read_prior_file.py, prior_files/priors_*.toml) that efsps-photfit does not
 have, in NumPy, and the step that puts them on a built efsps FitModel.
 
 efsps-photfit is used unmodified. build_model.build(phot, priors=...) builds the FitModel from the
@@ -96,7 +96,7 @@ def ppf_value_np(kind, args, u, lo, hi):
 #     d_max(M) = interp(M, mass_nodes, dust2_max)          (linear between nodes, flat outside)
 #
 # M = log10 formed mass (efsps logmass). The prior file gives the cap in A_V (mag), av_max and
-# width; dust2 (the diffuse tau_V) = A_V / AV_PER_DUST2, and read_prior_file.PriorConfig.dust_cap()
+# width; dust2 (the diffuse tau_V) = A_V / AV_PER_DUST2, and read_prior_file.PriorFile.dust_cap()
 # hands the cap over in dust2 units as {"mass_nodes", "dust2_max", "dust2_width"}.
 #
 # The joint prior is pi'(theta) = pi(theta) w(theta) / C with one global constant C = E_pi[w],
@@ -107,7 +107,7 @@ def ppf_value_np(kind, args, u, lo, hi):
 
 #: A_V [mag] = AV_PER_DUST2 x dust2 (a code constant, recorded with every fit)
 AV_PER_DUST2 = 1.086
-#: the keys of a cap in dust2 units (read_prior_file.PriorConfig.dust_cap)
+#: the keys of a cap in dust2 units (read_prior_file.PriorFile.dust_cap)
 CAP_KEYS = ("mass_nodes", "dust2_max", "dust2_width")
 
 
@@ -160,7 +160,7 @@ def check_model(model, cfg):
 
 
 def apply_nss_priors(model, cfg):
-    """Put the parts of a prior (read_prior_file.PriorConfig) that efsps lacks on a FitModel built
+    """Put the parts of a prior (read_prior_file.PriorFile) that efsps lacks on a FitModel built
     from the same prior's table (build_model.build does both), in place; returns the model.
 
     - 1-D kinds: recorded in model.nss_prior_overrides {name: (kind, args)} (read by the JAX

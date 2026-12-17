@@ -58,7 +58,7 @@ Every command runs from the repository root; nothing needs installing
 - A 1-second smoke fit:
   `python -m minerva_nss.fit.run_fits --catalog minerva_nss/data/uncover_test.csv --id 58858 --tag smoke --n-live 200 --num-delete 20 --max-seconds 1 --out /tmp`.
 - To see the prior a fit uses:
-  `python -m minerva_nss.priors.show_prior minerva_nss/prior_files/production.toml`.
+  `python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_production.toml`.
 
 For MINERVA galaxies, set `NSS_PRIVATE` to the private folder and name a catalogue subset
 there, e.g. `--catalog $NSS_PRIVATE/catalogs/minerva_uds_test9.fits`. The subsets are never
@@ -73,9 +73,9 @@ run imports (24 Python files).
 |---|---|
 | `fit/` | One fit: `run_fits.py`, `sampler.py`, `async_update.py`, `fit_engine.py`, `likelihood.py`, `mass_integrated_likelihood.py`, `jax_prior_transform.py`, `build_model.py`, `read_photometry.py`. |
 | `priors/` | The code for prior files: `read_prior_file.py`, `apply_priors.py`, `mass_and_redshift_priors.py`, `show_prior.py`. |
-| `prior_files/` | The 17 prior files; `production.toml` is the default. |
+| `prior_files/` | The 17 prior files; `priors_production.toml` is the default. |
 | `products/` | What follows a fit: `postprocess.py`, `posterior_store.py`, `generate_spectra.py`, `make_catalog.py`, `reweight.py`. |
-| `production_run/` | Many fits on Blanca: `run_manifest.py`, `shards.py`, `pipeline_status.py`, `check_setup.py`. |
+| `production_run/` | Many fits on Blanca: `run_config.py`, `shards.py`, `pipeline_status.py`, `check_setup.py`. |
 | `data/` | The four data files the run code reads. |
 | top of the package | `provenance.py` and `utils.py`, the shared helpers and path constants. |
 
@@ -102,13 +102,22 @@ The folders at the repository root:
 The private catalogue subsets (`minerva_*.fits`) are in `$NSS_PRIVATE/catalogs`, where tests
 read them and `blanca/make_bundle.sh` takes them from. The Blanca bundle ships
 `minerva_nss/`, `tests/`, `blanca/` and `studies/` (five tests of the run code use study
-code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earlier names.
+code). `git log --follow` gives a file's earlier names.
+
+**What a person edits.** Two kinds of file, and nothing else:
+
+| File | What it is | Written by |
+|---|---|---|
+| `minerva_nss/prior_files/priors_<name>.toml` | The priors of a fit. To change one, copy a file under a new name and edit the copy. `<name>` is the PRIOR of task lists and of fit names. | a person |
+| `config.toml`, one per run | What the run fits and where its results go: run name, catalogue, band set, the path of the prior file, results root. Read by the driver's `init` (not built; §8). | a person |
+| `<run folder>/task_list.txt` | One line per fit: `CATALOG ID PRIOR SEED`. | the code |
+| `<run folder>/config_used.json` | The run config: the settings the run uses, with checksums of the catalogues, prior files and code. Every fit is checked against it. Never edited: an edited copy is refused, and a changed setting needs a new run name. | the code |
 
 **The run code, file by file**
 
 | File | Role |
 |---|---|
-| `fit/run_fits.py` | **The runner:** the command line, the queue worker (`--worker`, which the job scripts use) and `fit_one`, one fit as a short list of steps. `--band-set {bb,bb_mb,bb_mb_miri}`; `--priors FILE`; `--manifest FILE` takes the settings from the run's manifest and refuses whatever differs from it. Files are named `<ID>_<PRIOR>_<BANDSET>_seed<S>` (`<id>_<tag>_<bandset>` for a one-galaxy run). The JSON stores the full prior, its sha256, the settings, a `status` and provenance. Defaults are the production setting (STATUS §2.1). Tests: `tests/test_fit_guards.py`, `tests/test_run_fits.py`. |
+| `fit/run_fits.py` | **The runner:** the command line, the queue worker (`--worker`, which the job scripts use) and `fit_one`, one fit as a short list of steps. `--band-set {bb,bb_mb,bb_mb_miri}`; `--priors FILE`; `--config-used FILE` takes the settings from the run config and refuses whatever differs from it. Files are named `<ID>_<PRIOR>_<BANDSET>_seed<S>` (`<id>_<tag>_<bandset>` for a one-galaxy run). The JSON stores the full prior, its sha256, the settings, a `status` and provenance. Defaults are the production setting (STATUS §2.1). Tests: `tests/test_fit_guards.py`, `tests/test_run_fits.py`. |
 | `fit/sampler.py` | The sampling core: the prior start, the rebuilding of dropped draws from the seed, the NSS loop, posterior weights. |
 | `fit/async_update.py` | The slice-chain update production uses: asynchronous chains (`--strategy async`, the default) or blackjax's own (`blackjax`). Tests: `tests/test_async_update.py`, `tests/test_lockstep_wiring.py`. |
 | `fit/fit_engine.py` | Compile once per worker process: an engine of compiled functions keyed on the settings and the prior; the cache of the prior draws' network outputs; the memory helpers. The docstring is the design. Tests: `tests/test_compile_once.py` (~10 min). |
@@ -117,18 +126,18 @@ code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earli
 | `fit/jax_prior_transform.py` | JAX port of the efsps-photfit prior transform, built from the numpy model's own tables. |
 | `fit/build_model.py` | `build(phot, priors=...)`: the efsps `FitModel` from a prior file. |
 | `fit/read_photometry.py` | One reader for UNCOVER and MINERVA SUPER catalogues (FITS) and efsps CSV, and the band-set lists (PRODUCTION_PLAN §3). A band column in no list is refused; UVIS `f275wu` and `f336wu` are mapped; F098M and F470N are dropped. Masks fluxes < −5σ. An id on more than one row is refused. |
-| `priors/read_prior_file.py` | **The prior file:** loads, checks and hashes `prior_files/<name>.toml`; refuses anything it cannot honour, naming the line. The docstring lists every entry and prior kind. Rebuilds from the prior stored with a fit go through `config_for_fit`. Tests: `tests/test_read_prior_file.py`. |
+| `priors/read_prior_file.py` | **The prior file:** loads, checks and hashes `prior_files/priors_<name>.toml`; refuses anything it cannot honour, naming the line. The docstring lists every entry and prior kind. Rebuilds from the prior stored with a fit go through `prior_file_for_fit`. Tests: `tests/test_read_prior_file.py`. |
 | `priors/apply_priors.py` | Applies a prior file to a built efsps model (efsps stays unmodified): the NSS-only prior kinds, the redshift prior, the mass priors, and the low-mass A_V cap (not renormalised at each mass; STATUS §3.5). Paths that cannot apply the cap refuse a file with it on. Tests: `tests/test_apply_priors.py`, `tests/test_dust_prior.py`. |
 | `priors/mass_and_redshift_priors.py` | The tabulated mass prior (the default), the top-hat, the table for COSMOS2020 or any `flat_below`, the mass functions and dV/dz. `--mass-prior exact` is refused for every prior but the plain tabulated one. Tests: `tests/test_mass_prior_kinds.py`, `tests/test_tabulated_mass_prior.py`. |
 | `priors/show_prior.py` | Shows, compares and plots a prior file: `python -m minerva_nss.priors.show_prior FILE [--diff OTHER] [--plot PNG]`. The plot shows the file's prior in grey and the one a fit uses, with the A_V cap, in red. |
-| `prior_files/` | `production.toml` (Leja+20 flat below 10⁹); candidates, none adopted: `tophat.toml`, `afe_free.toml`, `leja20_*.toml`, `cosmos2020*.toml`, `prospector_beta.toml`; earlier settings, not for new fits: `efsps_original.toml`, `prod_20261113.toml`, `prod_20261116.toml` (Leja+20 at every mass). Delete none. |
+| `prior_files/` | `priors_production.toml` (Leja+20 flat below 10⁹); candidates, none adopted: `priors_tophat.toml`, `priors_afe_free.toml`, `priors_leja20_*.toml`, `priors_cosmos2020*.toml`, `priors_prospector_beta.toml`; earlier settings, not for new fits: `priors_efsps_original.toml`, `priors_prod_20261113.toml`, `priors_prod_20261116.toml` (Leja+20 at every mass). Delete none. |
 | `products/postprocess.py` | Run at the end of every fit: one `<name>_post.h5` (format 4; the layout is in the docstring) with percentiles from the full posterior, the stored posterior, 1,000 draws kept as rows of it, best fit, SFH, model photometry. `--regenerate FILE` rebuilds a file from its stored posterior. Tests: `tests/test_postprocess.py`. |
 | `products/posterior_store.py` | The stored posterior of a fit: 2,000 weighted points in the `_post.h5`. **Every reader goes through `load_draws`** (`.percentiles`, `.pz`, `.solutions`, `.ess`, `.equal_weight_draws`); never take `np.percentile` of the file's columns. Tests: `tests/test_posterior_store.py`. |
 | `products/generate_spectra.py` | Spectra (E-FSPS SpecModel) and rest-frame colours, added to the `_post.h5`: best fit and 16/50/84th percentiles on one observed-frame grid. Runs in Blanca jobs as "drains" (`--queue`) inside the fits' pool; restartable. Needs the efsps env. Tests: `tests/test_generate_spectra.py`. |
 | `products/make_catalog.py` | Gathers every `_post.h5` (read in place from the shards) into the release files of one field: the SPS catalogue, `quant_`, `sfh_`, and `chains_` and `spec_` in parts of 30,000 galaxies. One field per results folder (STATUS §3.9). |
-| `products/reweight.py` | `python -m minerva_nss.products.reweight RESULTS --prior NEW.toml`: a new redshift or mass prior applied to finished fits; writes `reweight_<new>.csv` and `refit_<new>.txt` (STATUS §2.6). Tests: `tests/test_reweight.py`. |
-| `production_run/run_manifest.py` | The run manifest, one JSON that defines a run: `write`, `write --spot-check-of`, `check`, and `settings` / `check --job` for the job script. The docstring is the layout. Tests: `tests/test_run_manifest.py`. |
-| `production_run/pipeline_status.py` | Where each fit of a task list stands (FIT / POST / SPEC / DONE / GAVE_UP / OTHER_MANIFEST) and what still has to run; the restart logic of the job script, its packer (`--pack`) and start-up repair (`--prepare`); also the way to check a run by hand (read-only). Exits 19 on OTHER_MANIFEST. Tests: `tests/test_pipeline_status.py`. |
+| `products/reweight.py` | `python -m minerva_nss.products.reweight RESULTS --prior priors_NEW.toml`: a new redshift or mass prior applied to finished fits; writes `reweight_<new>.csv` and `refit_<new>.txt` (STATUS §2.6). Tests: `tests/test_reweight.py`. |
+| `production_run/run_config.py` | The run config (`config_used.json`), one JSON that defines a run: `write`, `write --spot-check-of`, `check`, and `settings` / `check --job` for the job script. The docstring is the layout. Tests: `tests/test_run_config.py`. |
+| `production_run/pipeline_status.py` | Where each fit of a task list stands (FIT / POST / SPEC / DONE / GAVE_UP / OTHER_CONFIG) and what still has to run; the restart logic of the job script, its packer (`--pack`) and start-up repair (`--prepare`); also the way to check a run by hand (read-only). Exits 19 on OTHER_CONFIG. Tests: `tests/test_pipeline_status.py`. |
 | `production_run/shards.py` | The results file of one array element: an append-only tar and a JSON index that is the commit record. `read_fits` is the one reader of packed results. The docstring is the format. Tests: `tests/test_shard_readers.py`. |
 | `production_run/check_setup.py` | Checks a new environment against `requirements_nss.txt`, efsps-photfit's commit and the emulator's md5. |
 | `utils.py`, `provenance.py` | Helpers several run files share, each written once (weighted percentiles, safe writes, the fit file-name rule, the spectra's wavelength grid, paths); code and library versions, host, CPU and checksums for every product. Tests: `tests/test_utils.py`, `tests/test_refusals_and_records.py`. |
@@ -137,7 +146,7 @@ code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earli
 
 | File | Role |
 |---|---|
-| `blanca/tasklist_layout.sbatch` | The job array: task lines `CATALOG ID PRIOR SEED`, 20 fits per job as queue workers, spectra in the same pool, results on the node's disk and packed into one shard per element. Submitted with `MANIFEST=<file>` (RUN alone on a resubmission); `EXTRA` adds options. |
+| `blanca/tasklist_layout.sbatch` | The job array: task lines `CATALOG ID PRIOR SEED`, 20 fits per job as queue workers, spectra in the same pool, results on the node's disk and packed into one shard per element. Submitted with `CONFIG_USED=<file>` (RUN alone on a resubmission); `EXTRA` adds options. |
 | `blanca/rehearsal/` | The job script run on the Mac with Slurm and `mpirun` faked: `rehearse.py` (chaos mode ~5 min; `--mode load`, `real`, `real-chaos` ~30 min, `missing`), `lock_race.sh`, `helpers_test.sh`. |
 | `blanca/chaos_monkey.sh`, `chaos_stages.py`, `check_restart_test.py`, `restart_test_tasks.txt` | The restart test with injected failures: `CHAOS=1` with `--ntasks=5`, ~1.6 h on CASA's own node. |
 | `blanca/catalog_runs.sbatch`, `make_bundle.sh` | The catalogue job; the bundle builder. |
@@ -222,8 +231,8 @@ code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earli
 - `--constraint=skylake` can land on Cascade Lake.
 - Build the bundle with `EFSPS_PARENT=... NSS_PRIVATE=... bash blanca/make_bundle.sh`; it
   is written to `bundles/` at the top of the repository (git-ignored).
-- Every run writes its manifest first (`run_manifest write`, on the login node), checks it
-  (`run_manifest check`) and submits with `MANIFEST=<file>`.
+- Every run writes its run config first (`run_config write`, on the login node), checks it
+  (`run_config check`) and submits with `CONFIG_USED=<file>`.
 - Results are one shard per array element in `RESULTS_ROOT/<RUN>/shards/`
   (`RESULTS_ROOT=/scratch/alpine/$USER/nss_results`).
 - Jobs ask for 40 GB (STATUS §2.2). Runs may use up to the 2,000 preemptable cores at once.
@@ -241,19 +250,20 @@ code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earli
 - **NSS's quoted log Z error covers shrinkage only,** not imperfect mixing: judge per-galaxy
   differences against seed repeats, not one fit (STATUS §3.2).
 - **A fit can miss a narrow solution** with no sign of it in that fit (STATUS §3.4).
-- **A manifest belongs to one run name.** A different manifest for the same RUN, or
-  finished fits in the run folder made under another manifest or before manifests, stop the
-  job (exit 9; the status tool lists them as OTHER_MANIFEST). Nothing is refitted by
-  itself: a changed setting, catalogue or prior file needs a new manifest and a new RUN.
-- **`production.toml` changed content on 2026-12-15.** In the stage-2 and stage-3 results
-  `production` is `prod_20261116.toml` and `leja20_flat_below_1e9` is today's production.
-  Results made before manifests are told apart only by run name, so never reuse one; the Z1
-  results sit under `<RUN>/mass/`.
+- **A run config belongs to one run name.** A different run config for the same RUN, or
+  finished fits in the run folder made under another run config or before run configs,
+  stop the job (exit 9; the status tool lists them as OTHER_CONFIG). Nothing is refitted
+  by itself: a changed setting, catalogue or prior file needs a new run config and a new
+  RUN.
+- **`priors_production.toml` changed content on 2026-12-15.** In the stage-2 and stage-3
+  results `production` is `priors_prod_20261116.toml` and `leja20_flat_below_1e9` is
+  today's production. Results made before run configs are told apart only by run name, so
+  never reuse one; the Z1 results sit under `<RUN>/mass/`.
 - **Per-fit files in the older format** (format 3, with a separate `_draws.npz`): the
   status tool redoes such a fit, `generate_spectra.py` refuses it, `make_catalog.py` and
   `posterior_store.load_draws` still read it.
 - **One field per results folder** until `make_catalog.py` selects fits by its catalogue.
-- An `EXTRA` option that disagrees with the manifest stops the element at its start.
+- An `EXTRA` option that disagrees with the run config stops the element at its start.
 - Never change CHUNK within a run: shards are named by their element's first and last
   line. A new CHUNK needs a new RUN name.
 - One queue item is one fit; never edit a pass's `fitq/` by hand while the pass runs.
@@ -265,16 +275,19 @@ code). Files were renamed on 2026-12-14; `git log --follow` gives a file's earli
 
 ## 8. Design notes for tasks not yet built
 
-- **The driver (plan O2):** `init` writes the manifest and the task list from
-  `use_phot = 1` minus the galaxies whose band set is unchanged; `submit` stays within
-  2,000 cores and refuses if the run already has jobs queued; `status` gives one line per
-  element plus totals and failures with reasons; `reweight` calls `reweight.main`.
+- **The driver (plan O2):** `init` reads the run's `config.toml` and writes the task list
+  and the run config into the run folder, from `use_phot = 1` minus the galaxies whose
+  band set is unchanged; it sets the fits per element so that a run needs at most 1,000
+  array elements (STATUS §5). `submit` stays within 2,000 cores and refuses if the run
+  already has jobs queued; `status` gives one line per element plus totals and failures
+  with reasons; `collect` calls `make_catalog.main`; `reweight` calls `reweight.main`.
 - **`/pl/active` (plan O9):** if it is not visible inside a job (it is on the login node),
   finished shards are copied from a login or compile node.
 - **Re-weighting to a likelihood setting (not built):** zero points or a damping-wing
   correction, applied by re-running the emulator on the stored points (~40 µs each).
-- **Catalogue builder (plan P5):** the field taken from the manifest, and only that field's
-  fits selected; one job per field; deep validation sends a bad file back to the fit queue.
+- **Catalogue builder (plan P5):** the field taken from the run config, and only that
+  field's fits selected; one job per field; deep validation sends a bad file back to the
+  fit queue.
 - **Team documentation (plan P6):** columns and units; how to get p(z), solutions, draws,
   SFHs and spectra; what differs from spsv1.0 (stellar-mass table, SFR definition, best
   fit, χ², 10 SFH bins, spectra on an observed-frame grid, files in parts); whether the

@@ -1,17 +1,23 @@
-# CANDIDATE, not adopted: production.toml with a top-hat mass prior, flat in log10 M on
-# [6, 12.5] at every z. Only logmass differs from production.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/tophat.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
+# CANDIDATE, not adopted: the COSMOS2020 (Weaver+23) mass function
+# as the mass prior, and redshift weighted by the number of galaxies at each z (zred
+# "galaxy_counts"). Only zred and logmass differ from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_cosmos2020_counts.toml --diff minerva_nss/prior_files/priors_production.toml [--plot p.png]
 
 [redshift]
-zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
+zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }  # emulator range is 0.01–15
+#   p(z) ∝ comoving volume at z × number of galaxies per volume in the mass range,
+#   from the logmass mass function; high z is less likely because there are fewer
+#   galaxies (the mass function is held at z 7 above z 7)
 #  or  zred = { fixed = 2.31 }                              every galaxy at this z
 #  or  zred = { fixed = "catalog", column = "z_spec" }      each galaxy at its catalogue spec-z
 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "uniform", bounds = [6.0, 12.5] }
-#   log10 formed stellar mass; top-hat: flat in log M at every z (production: mass_function)
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "cosmos2020" }
+#   log10 formed stellar mass; COSMOS2020 (Weaver+23) mass function at the galaxy's z,
+#   held at z 0.35 below z 0.35 and at z 7 above z 7; its low-mass slope carried on
+#   down to 10^6
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }

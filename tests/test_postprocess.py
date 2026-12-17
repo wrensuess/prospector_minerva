@@ -75,7 +75,7 @@ from minerva_nss.priors import read_prior_file   # noqa: E402
 summ = json.load(open(args.stem + ".json"))
 band_set, bands = fit_bands(args.catalog, summ.get("photometry") or {})   # the fit's own bands
 phot = read_photometry(args.catalog, [args.id], band_set=band_set, bands=bands)[0]
-cfg = read_prior_file.config_for_fit(summ, args.priors, what=args.stem + ".json",   # the fit's own prior
+cfg = read_prior_file.prior_file_for_fit(summ, args.priors, what=args.stem + ".json",   # the fit's own prior
                                 catalog=args.catalog, gid=args.id)
 model = build(phot, priors=cfg)
 fix_z = cfg.fixed.get("zred")                                   # a fixed-redshift fit

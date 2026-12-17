@@ -3,13 +3,13 @@ logmass mass_function = "cosmos2020" / flat_below = ..., zred prior = "galaxy_co
 mass_and_redshift_priors.py, mass_and_redshift_priors.ShapedMassPrior,
 mass_and_redshift_priors.GalaxyCountsRedshiftPrior).
 
- 1. the production prior: production.toml's content hash and content (Leja+20, flat in log M
+ 1. the production prior: priors_production.toml's content hash and content (Leja+20, flat in log M
     below 10^9; uniform z) and the class its model gets; the previous production prior
-    (prod_20261116.toml) is unchanged: its content hash, the classes and provenance its model
+    (priors_prod_20261116.toml) is unchanged: its content hash, the classes and provenance its model
     gets, and its numpy and JAX transforms bitwise against the stored reference of the code
     before prior files (test_data/prior_ref_production_652a242.npz, free z);
  2. for production, prod_20261116 and every candidate mass prior file
-    (minerva_nss/prior_files/leja20_*.toml, minerva_nss/prior_files/cosmos2020*.toml):
+    (minerva_nss/prior_files/priors_leja20_*.toml, minerva_nss/prior_files/priors_cosmos2020*.toml):
     at z 0.5, 3, 8 and 12, the numpy and JAX ln p(log M | z) (TabulatedMassPrior.log_pdf vs
     linear_mass.LinearMass.log_mass_prior, the formula MassMarginal uses too) and mass inverse
     CDFs agree; the whole numpy and JAX transforms agree on 20000 draws; JAX mass draws follow
@@ -44,7 +44,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the repos
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "studies"))   # studies this test imports
 sys.path.insert(0, os.environ.get("EFSPS_PARENT", "/Users/wren/Projects/MINERVA/efsps-photfit"))
 from minerva_nss.priors import read_prior_file as FC   # noqa: E402
-from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR   # noqa: E402
+from minerva_nss.utils import DATA_DIR, PRIOR_FILES_DIR, prior_file_name   # noqa: E402
 
 PRIORS = PRIOR_FILES_DIR
 UNCOVER = os.path.join(DATA_DIR, "uncover_test.csv")
@@ -96,12 +96,12 @@ def main():
     import prior_candidates as PC
     from efsps_photfit import priors as EP
     phot = read_photometry(UNCOVER, ["58858"])[0]
-    cfgs = {f: FC.load(os.path.join(PRIORS, f + ".toml")) for f in ("production", PREVIOUS) + CANDIDATES}
+    cfgs = {f: FC.load(os.path.join(PRIORS, prior_file_name(f))) for f in ("production", PREVIOUS) + CANDIDATES}
 
     # ---- 1. production; the previous production unchanged -----------------------------------
     print("1. production; the previous production unchanged")
     P = cfgs["production"]
-    check("production.toml content hash", P.sha256 == PRODUCTION_SHA256, P.sha256)
+    check("priors_production.toml content hash", P.sha256 == PRODUCTION_SHA256, P.sha256)
     check("production content: Leja+20 flat below 10^9, uniform z",
           P.content["stars"]["logmass"] == {"prior": "mass_function", "bounds": [6.0, 12.5],
                                             "mass_function": "leja20", "flat_below": 9.0}
@@ -111,7 +111,7 @@ def main():
     check("production model: ShapedMassPrior, uniform z",
           type(m.mprior) is ShapedMassPrior and isinstance(m.zprior, UniformRedshiftPrior))
     P = cfgs[PREVIOUS]
-    check(f"{PREVIOUS}.toml content hash", P.sha256 == PREVIOUS_SHA256, P.sha256)
+    check(f"{prior_file_name(PREVIOUS)} content hash", P.sha256 == PREVIOUS_SHA256, P.sha256)
     check(f"{PREVIOUS} content: logmass and zred entries as before",
           P.content["stars"]["logmass"] == {"prior": "mass_function", "bounds": [6.0, 12.5],
                                             "mass_function": "leja20"}

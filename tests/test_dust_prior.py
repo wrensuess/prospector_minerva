@@ -1,6 +1,6 @@
 """Tests for the A_V cap (apply_priors.py, MassMarginal(dust_cap=...), prior file entry av_cap).
 
-1. ln w: JAX vs numpy for the production cap, the 2026-11-11 cap (prod_20261113.toml) and a
+1. ln w: JAX vs numpy for the production cap, the 2026-11-11 cap (priors_prod_20261113.toml) and a
    four-node test cap, at random (dust2, M) including every node; the cap's values at the nodes
    (A_V 0.5 / 1 / 4.344 mag at log M 7 / 8 / 9 = dust2 0.46 / 0.92 / 4); flat outside the end
    nodes; above log M 8 production equals the 2026-11-11 cap; the 2026-11-11 cap by interp
@@ -44,8 +44,8 @@ from minerva_nss.utils import PRIOR_FILES_DIR
 
 FAILS = []
 #: the caps under test, from the prior files (their numbers live nowhere else), in dust2 units
-PROD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "production.toml")).dust_cap()
-OLD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "prod_20261113.toml")).dust_cap()
+PROD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "priors_production.toml")).dust_cap()
+OLD = read_prior_file.load(os.path.join(PRIOR_FILES_DIR, "priors_prod_20261113.toml")).dust_cap()
 #: a four-node test cap (any number of nodes is allowed)
 FOUR = {"mass_nodes": (6.5, 7.2, 8.4, 10.0), "dust2_max": (0.3, 0.5, 1.5, 4.0), "dust2_width": 0.15}
 

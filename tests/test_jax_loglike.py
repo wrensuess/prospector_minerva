@@ -73,12 +73,12 @@ def main():
     ap.add_argument("--catalog", default=os.path.join(DATA_DIR, "uncover_test.csv"))
     ap.add_argument("--id", default="58858")
     ap.add_argument("--priors", default=None,
-                    help="prior file (default minerva_nss/prior_files/production.toml)")
+                    help="prior file (default minerva_nss/prior_files/priors_production.toml)")
     args = ap.parse_args()
     TJP.MASS_PRIOR = args.mass_prior
     if args.priors:
         TJP.PRIORS = TJP.read_prior_file.load(args.priors)
-    print(TJP.read_prior_file.as_config(TJP.PRIORS).summary_line())
+    print(TJP.read_prior_file.as_prior_file(TJP.PRIORS).summary_line())
     rng = np.random.default_rng(2)
     phot = read_photometry(args.catalog, [args.id])[0]
     model = build(phot)

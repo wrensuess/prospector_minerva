@@ -3,25 +3,25 @@
 # physical core per fit), as a job ARRAY: element i runs lines [CHUNK i + 1, CHUNK (i + 1)] of a
 # task list, one fit per line:   CATALOG ID PRIOR SEED   (blanca/runs/dust/make_dust_tasks.py and
 # blanca/runs/benchmark/make_benchmark_sample.py write them). PRIOR names the prior file
-# minerva_nss/prior_files/<PRIOR>.toml (read_prior_file.py; e.g. production): the fit runs with
-# run_fits.py --priors minerva_nss/prior_files/<PRIOR>.toml and stores that prior; a PRIOR without
+# minerva_nss/prior_files/priors_<PRIOR>.toml (read_prior_file.py; e.g. production): the fit runs with
+# run_fits.py --priors minerva_nss/prior_files/priors_<PRIOR>.toml and stores that prior; a PRIOR without
 # its file stops the element (exit 9) before any work.
 #
-# Every run has a run manifest (minerva_nss/production_run/run_manifest.py, blanca/README.md "The run
-# manifest"): one small JSON, written on the login node before submitting, that fixes the run name,
+# Every run has a run config (minerva_nss/production_run/run_config.py, blanca/README.md "The run
+# config"): one small JSON, written on the login node before submitting, that fixes the run name,
 # RESULTS_ROOT, the task list (its sha256), the catalogues, the band set, the sampler and product
 # settings, the prior files' content, the seed, the code commits, the emulator and the library
 # versions. The job takes RUN, RESULTS_ROOT, TASKLIST and SPECTRA from it, and every fit worker runs
-# with --manifest (the band set, sampler settings and products come from it). Submit with
-# MANIFEST=<file>: the first element copies it to RESULTS_ROOT/RUN/manifest.json (atomically; the
+# with --config-used (the band set, sampler settings and products come from it). Submit with
+# CONFIG_USED=<file>: the first element copies it to RESULTS_ROOT/RUN/config_used.json (atomically; the
 # first copy wins), and every later start, requeue or resubmission runs under that copy (a
-# resubmission needs MANIFEST, or RUN and RESULTS_ROOT to find the copy). A MANIFEST that differs from
-# the run folder's copy, settings given that disagree with it, or no manifest at all stop the element
+# resubmission needs CONFIG_USED, or RUN and RESULTS_ROOT to find the copy). A CONFIG_USED that differs from
+# the run folder's copy, settings given that disagree with it, or no config at all stop the element
 # (exit 9) before any work. At its start each element also checks (seconds) this node's code,
 # efsps-photfit and E-FSPS commits, emulator, libraries and NSS_EMU_DTYPE, the prior files, the
 # catalogues' size, rows and band columns (their sha256 once per run: the first element that passes
-# leaves a stamp in .state/) and the fit workers' options against the manifest, and pipeline_status.py
-# --prepare refuses a task list that is not the manifest's and results made under another manifest
+# leaves a stamp in .state/) and the fit workers' options against the config, and pipeline_status.py
+# --prepare refuses a task list that is not the config's and results made under another config
 # (or none): any of these stops the element (exit 9) before any work, and nothing is refitted.
 # The fits' files are named <ID>_<PRIOR>_<BANDSET>_seed<SEED> (utils.fit_stem).
 #
@@ -105,24 +105,24 @@
 #   8  pipeline_status.py itself failed (a bug or a broken environment); see the .out
 #   9  malformed task-list line (its line number is in the .out), a PRIOR without its prior file,
 #      the element's lines overlap another shard of the run (never change CHUNK within a run), or
-#      the run manifest refuses: no manifest, a MANIFEST other than the run folder's copy, settings
+#      the run config refuses: no config, a CONFIG_USED other than the run folder's copy, settings
 #      that disagree with it, this node's code or environment, a catalogue, prior file, task list
-#      or EXTRA option that is not the manifest's, or results made under another manifest (start a
+#      or EXTRA option that is not the config's, or results made under another config (start a
 #      new RUN or delete them); the .out says which
 #   (a bash error before the first status could also give 1, 2 or 127)
 #
 # Settings (via --export=ALL,NAME=value,...):
-#   MANIFEST   the run manifest (run_manifest.py write; a path, relative to nss_test/ or absolute).
+#   CONFIG_USED the run config (run_config.py write; a path, relative to nss_test/ or absolute).
 #              Needed at the first submission; later ones may give it again (it must be the run
 #              folder's copy) or leave it out and give RUN (and RESULTS_ROOT) instead
-#   TASKLIST, RUN, RESULTS_ROOT, SPECTRA   taken from the manifest (task list and catalogue paths
+#   TASKLIST, RUN, RESULTS_ROOT, SPECTRA   taken from the config (task list and catalogue paths
 #              relative to nss_test/; RESULTS_ROOT in production /scratch/alpine/$USER/nss_results,
 #              since /projects is nearly full; SPECTRA 1: spectra are part of "done"). Given as well,
-#              each must agree with the manifest
+#              each must agree with the config
 #   CHUNK      fits per array element                       (default 20)
 #   EXTRA      run_fits.py options added to the default --no-full-npz (only the json, the log
 #              and _post.h5 are written, not the ~14 MB full sample file;
-#              EXTRA=--full-npz undoes it: the last one given wins). An option the manifest fixes
+#              EXTRA=--full-npz undoes it: the last one given wins). An option the config fixes
 #              otherwise (sampler, products) stops the element at its start (exit 9)
 #   SPEC_WIDTH spectra processes computing at once, at most (default 4; memory: see --mem below)
 #   WORKER_FITS fits one worker process takes at most (default 10): it compiles once for them (the
@@ -157,8 +157,8 @@
 # Worker lines per pass: ceil(fits / WORKER_FITS), plus what the shorter first wave lacks,
 # ceil((20 WORKER_FITS - its sum) / WORKER_FITS) (9 lines for WORKER_FITS 10), plus 20 spare.
 # Submit (from /projects/$USER/nss_blanca/nss_test/blanca, after `module load slurm/blanca`):
-#   sbatch --array=0-28 --export=ALL,MANIFEST=<the manifest> tasklist_layout.sbatch
-# Output: RESULTS_ROOT/$RUN/manifest.json (the run's manifest) and RESULTS_ROOT/$RUN/shards/<first>-<last>.tar
+#   sbatch --array=0-28 --export=ALL,CONFIG_USED=<the config> tasklist_layout.sbatch
+# Output: RESULTS_ROOT/$RUN/config_used.json (the run's config) and RESULTS_ROOT/$RUN/shards/<first>-<last>.tar
 # with, per fit, <PRIOR>/<ID>_<PRIOR>_<BANDSET>_seed<S>.json,
 # .log and _post.h5 (with spectra and the stored posterior: 2000 weighted samples,
 # posterior_store.py; read it with posterior_store.load_draws); a fit that was not postprocessed
@@ -206,7 +206,7 @@ export SLURM_EXPORT_ENV=ALL
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
-# TASKLIST, RUN, RESULTS_ROOT and SPECTRA come from the run manifest (below)
+# TASKLIST, RUN, RESULTS_ROOT and SPECTRA come from the run config (below)
 CHUNK=${CHUNK:-20}
 WOPTS="--no-full-npz${EXTRA:+ $EXTRA}"   # the fit workers' per-fit options: EXTRA adds to the default
 SPEC_WIDTH=${SPEC_WIDTH:-4}
@@ -275,47 +275,47 @@ bg_wait() {
     return $rc
 }
 
-# ---- the run manifest: RUN, RESULTS_ROOT, TASKLIST, SPECTRA and the band set ------------------
-no_manifest() {     # $1: what is missing
+# ---- the run config: RUN, RESULTS_ROOT, TASKLIST, SPECTRA and the band set ------------------
+no_config_used() {     # $1: what is missing
     echo "!! $1"
-    echo "!! every run needs a run manifest. Write one on the login node, from $NSS_ROOT (seconds), e.g."
-    echo "!!   python -m minerva_nss.production_run.run_manifest write --tasklist <TASKLIST> --band-set bb_mb --results-root <RESULTS_ROOT> --run <RUN> --out <RUN>_manifest.json"
-    echo "!! and submit with --export=ALL,MANIFEST=<RUN>_manifest.json (blanca/README.md, \"The run manifest\")"
+    echo "!! every run needs a run config. Write one on the login node, from $NSS_ROOT (seconds), e.g."
+    echo "!!   python -m minerva_nss.production_run.run_config write --tasklist <TASKLIST> --band-set bb_mb --results-root <RESULTS_ROOT> --run <RUN> --out <RUN>_config_used.json"
+    echo "!! and submit with --export=ALL,CONFIG_USED=<RUN>_config_used.json (blanca/README.md, \"The run config\")"
     echo "===== $(date) exit 9"
     exit 9
 }
-if [ -n "$MANIFEST" ]; then
-    MANIFEST_SRC=$MANIFEST
+if [ -n "$CONFIG_USED" ]; then
+    CONFIG_USED_SRC=$CONFIG_USED
 elif [ -n "$RUN" ]; then            # a resubmission: the run folder's copy
     RESULTS_ROOT=${RESULTS_ROOT:-$NSS_ROOT/results}
-    MANIFEST_SRC=$RESULTS_ROOT/$RUN/manifest.json
+    CONFIG_USED_SRC=$RESULTS_ROOT/$RUN/config_used.json
 else
-    no_manifest "no MANIFEST given (nor a RUN whose folder holds the run's copy)"
+    no_config_used "no CONFIG_USED given (nor a RUN whose folder holds the run's copy)"
 fi
-MS=$(shared python -m minerva_nss.production_run.run_manifest settings --manifest "$MANIFEST_SRC" 2>&1); R=$?
-if [ $R = 124 ]; then echo "!! could not read $MANIFEST_SRC within ${SHARED_TIMEOUT} s (shared filesystem); resubmit"; echo "===== $(date) exit 5"; exit 5; fi
+MS=$(shared python -m minerva_nss.production_run.run_config settings --config-used "$CONFIG_USED_SRC" 2>&1); R=$?
+if [ $R = 124 ]; then echo "!! could not read $CONFIG_USED_SRC within ${SHARED_TIMEOUT} s (shared filesystem); resubmit"; echo "===== $(date) exit 5"; exit 5; fi
 if [ $R != 0 ]; then
-    [ -n "$MANIFEST" ] || [ -e "$MANIFEST_SRC" ] || no_manifest "no MANIFEST given, and the run folder has no copy ($MANIFEST_SRC)"
+    [ -n "$CONFIG_USED" ] || [ -e "$CONFIG_USED_SRC" ] || no_config_used "no CONFIG_USED given, and the run folder has no copy ($CONFIG_USED_SRC)"
     echo "$MS"
-    echo "!! the manifest $MANIFEST_SRC cannot be used (see above): stopping before any work"
+    echo "!! the config $CONFIG_USED_SRC cannot be used (see above): stopping before any work"
     echo "===== $(date) exit 9"
     exit 9
 fi
 mval() { printf '%s\n' "$MS" | sed -n "$1p"; }
 M_RUN=$(mval 1); M_ROOT=$(mval 2); M_TASKLIST=$(mval 3); BANDSET=$(mval 4); M_SPECTRA=$(mval 5); M_SHA=$(mval 6)
 DISAGREE=""
-[ -z "$RUN" ] || [ "$RUN" = "$M_RUN" ] || DISAGREE="$DISAGREE RUN=$RUN (the manifest's $M_RUN);"
-[ -z "$RESULTS_ROOT" ] || [ "${RESULTS_ROOT%/}" = "${M_ROOT%/}" ] || DISAGREE="$DISAGREE RESULTS_ROOT=$RESULTS_ROOT (the manifest's $M_ROOT);"
-[ -z "$TASKLIST" ] || [ "$TASKLIST" = "$M_TASKLIST" ] || [ "$TASKLIST" -ef "$M_TASKLIST" ] || DISAGREE="$DISAGREE TASKLIST=$TASKLIST (the manifest's $M_TASKLIST);"
-[ -z "$SPECTRA" ] || [ "$SPECTRA" = "$M_SPECTRA" ] || DISAGREE="$DISAGREE SPECTRA=$SPECTRA (the manifest's $M_SPECTRA);"
+[ -z "$RUN" ] || [ "$RUN" = "$M_RUN" ] || DISAGREE="$DISAGREE RUN=$RUN (the config's $M_RUN);"
+[ -z "$RESULTS_ROOT" ] || [ "${RESULTS_ROOT%/}" = "${M_ROOT%/}" ] || DISAGREE="$DISAGREE RESULTS_ROOT=$RESULTS_ROOT (the config's $M_ROOT);"
+[ -z "$TASKLIST" ] || [ "$TASKLIST" = "$M_TASKLIST" ] || [ "$TASKLIST" -ef "$M_TASKLIST" ] || DISAGREE="$DISAGREE TASKLIST=$TASKLIST (the config's $M_TASKLIST);"
+[ -z "$SPECTRA" ] || [ "$SPECTRA" = "$M_SPECTRA" ] || DISAGREE="$DISAGREE SPECTRA=$SPECTRA (the config's $M_SPECTRA);"
 if [ -n "$DISAGREE" ]; then
-    echo "!! settings given that the manifest $MANIFEST_SRC sets otherwise:$DISAGREE"
-    echo "!! leave them out (the manifest sets them), or write a new manifest for a new RUN; stopping before any work"
+    echo "!! settings given that the config $CONFIG_USED_SRC sets otherwise:$DISAGREE"
+    echo "!! leave them out (the config sets them), or write a new config for a new RUN; stopping before any work"
     echo "===== $(date) exit 9"
     exit 9
 fi
 RUN=$M_RUN; RESULTS_ROOT=$M_ROOT; TASKLIST=$M_TASKLIST; SPECTRA=$M_SPECTRA
-echo "manifest $MANIFEST_SRC: run $RUN, band set $BANDSET, sha256 $M_SHA"
+echo "config $CONFIG_USED_SRC: run $RUN, band set $BANDSET, sha256 $M_SHA"
 [ -f "$TASKLIST" ] || { echo "no task list $TASKLIST"; exit 1; }
 RES=$RESULTS_ROOT/$RUN
 STATE=$RES/.state
@@ -505,23 +505,23 @@ if out=$(shared python -c "$IOCHECK_PY" "$STATE" 3 2>&1); then echo "I/O check, 
 else bad_node "shared folder $STATE: ${out:-no answer within ${SHARED_TIMEOUT} s}"; fi
 for c in "$SELFQ" "$BREAKS"; do fetch_count "$c"; done
 
-# ---- the run folder's copy of the manifest: the first element puts it there (a hard link: the
+# ---- the run folder's copy of the config: the first element puts it there (a hard link: the
 # first copy wins); every later start, requeue or resubmission runs under it. This run uses its
-# node-local copy $L/manifest.json (the fit workers and pipeline_status.py get it)
-RUN_MANIFEST=$RES/manifest.json
-if ! shared cp "$RUN_MANIFEST" "$L/manifest.json" 2> /dev/null; then
-    t=$RUN_MANIFEST.new.$JOBID.$$
-    if shared cp "$MANIFEST_SRC" "$t"; then
-        shared ln "$t" "$RUN_MANIFEST" 2> /dev/null && echo "manifest copied to $RUN_MANIFEST: the run's manifest from now on"
+# node-local copy $L/config_used.json (the fit workers and pipeline_status.py get it)
+RUN_CONFIG_USED=$RES/config_used.json
+if ! shared cp "$RUN_CONFIG_USED" "$L/config_used.json" 2> /dev/null; then
+    t=$RUN_CONFIG_USED.new.$JOBID.$$
+    if shared cp "$CONFIG_USED_SRC" "$t"; then
+        shared ln "$t" "$RUN_CONFIG_USED" 2> /dev/null && echo "config copied to $RUN_CONFIG_USED: the run's config from now on"
         shared rm -f "$t"
     fi
-    shared cp "$RUN_MANIFEST" "$L/manifest.json" \
-        || { echo "!! could not put the manifest in $RUN_MANIFEST and read it back within ${SHARED_TIMEOUT} s"; requeue_self "shared filesystem not answering" || finish 5; }
+    shared cp "$RUN_CONFIG_USED" "$L/config_used.json" \
+        || { echo "!! could not put the config in $RUN_CONFIG_USED and read it back within ${SHARED_TIMEOUT} s"; requeue_self "shared filesystem not answering" || finish 5; }
 fi
-LS=$(python -m minerva_nss.production_run.run_manifest settings --manifest "$L/manifest.json" 2>&1)
+LS=$(python -m minerva_nss.production_run.run_config settings --config-used "$L/config_used.json" 2>&1)
 if [ "$(printf '%s\n' "$LS" | sed -n 6p)" != "$M_SHA" ]; then
-    echo "!! MANIFEST=$MANIFEST_SRC (sha256 $M_SHA) is not this run's manifest $RUN_MANIFEST ($(printf '%s\n' "$LS" | sed -n 6p | grep . || printf '%s' "$LS" | head -c 300)):"
-    echo "!! a run's results all come from one manifest. Resubmit with the run's own manifest (or with RUN and RESULTS_ROOT only), or start a new RUN; nothing ran"
+    echo "!! CONFIG_USED=$CONFIG_USED_SRC (sha256 $M_SHA) is not this run's config $RUN_CONFIG_USED ($(printf '%s\n' "$LS" | sed -n 6p | grep . || printf '%s' "$LS" | head -c 300)):"
+    echo "!! a run's results all come from one config. Resubmit with the run's own config (or with RUN and RESULTS_ROOT only), or start a new RUN; nothing ran"
     finish 9
 fi
 
@@ -585,10 +585,10 @@ take_lock
 # ---- every prior file this element's lines name must exist (lines counted over non-blank ones,
 # as pipeline_status.py counts them)
 MISSING_PRIORS=$(awk -v a="$FIRST" -v b="$LAST" 'NF { n++; if (n >= a && n <= b) print $3 }' "$TASKLIST" \
-    | sort -u | while read -r P; do [ -f "minerva_nss/prior_files/$P.toml" ] || echo "$P"; done | tr '\n' ' ')
+    | sort -u | while read -r P; do [ -f "minerva_nss/prior_files/priors_$P.toml" ] || echo "$P"; done | tr '\n' ' ')
 if [ -n "$MISSING_PRIORS" ]; then
     echo "!! $TASKLIST lines $FIRST-$LAST name prior(s) without a file in $NSS_ROOT/minerva_nss/prior_files: $MISSING_PRIORS"
-    echo "!! the third column is PRIOR = minerva_nss/prior_files/<PRIOR>.toml (e.g. production); fix the task list and resubmit"
+    echo "!! the third column is PRIOR = minerva_nss/prior_files/priors_<PRIOR>.toml (e.g. production); fix the task list and resubmit"
     finish 9
 fi
 
@@ -601,17 +601,17 @@ if [ "$SPECTRA" = 1 ] && ! { [ -x "$EFSPS_ENV/bin/python" ] && [ -d "$EFSPS_SRC/
     SPECTRA=0; SPEC_SETUP_MISSING=1
 fi
 
-# ---- the start check against the manifest: this node's code and environment (E-FSPS too when
+# ---- the start check against the config: this node's code and environment (E-FSPS too when
 # spectra are made), the prior files, the catalogues (sha256 once per run: a stamp in .state/) and
 # the fit workers' options (EXTRA included). Seconds; any mismatch stops the element before any work
-echo "$(date) checking this node, the prior files, the catalogues and the fit workers' options against the manifest"
-bounded "$PREPARE_TIMEOUT" python -u -m minerva_nss.production_run.run_manifest check --job --manifest "$L/manifest.json" \
+echo "$(date) checking this node, the prior files, the catalogues and the fit workers' options against the config"
+bounded "$PREPARE_TIMEOUT" python -u -m minerva_nss.production_run.run_config check --job --config-used "$L/config_used.json" \
     --stamp "$STATE/catalogs_sha256_checked" --worker-options="$WOPTS" --spectra "$SPECTRA"; R=$?
 case $R in
     0) ;;
     124) echo "!! the start check did not end within $PREPARE_TIMEOUT s (shared filesystem?)"
          requeue_self "start check hung" || finish 5 ;;
-    *) echo "!! this node, the run's files or EXTRA do not match the run's manifest (see above): stopping before any work"
+    *) echo "!! this node, the run's files or EXTRA do not match the run's config (see above): stopping before any work"
        finish 9 ;;
 esac
 
@@ -624,12 +624,12 @@ status() {          # pipeline_status.py on this element, in job mode (node-loca
     python -u -m minerva_nss.production_run.pipeline_status --root "$NSS_ROOT" --run "$RUN" --tasklist "$TASKLIST" \
         --results-root "$RESULTS_ROOT" --first $FIRST --last $LAST --spectra $SPECTRA \
         --max-fails $MAX_FAILS --breaker-min $BREAKER_MIN --breaker-frac $BREAKER_FRAC \
-        --manifest "$L/manifest.json" --local "$L" --job-ref "$JOBREF" "$@"
+        --config-used "$L/config_used.json" --local "$L" --job-ref "$JOBREF" "$@"
 }
 status_failed() {   # $1: exit status of pipeline_status.py outside its documented set
     if [ "$1" = 13 ]; then echo "!! malformed task list (see above): fix it and resubmit"; finish 9; fi
     if [ "$1" = 19 ]; then
-        echo "!! refused under the run's manifest (see above): a task list or prior file that is not the manifest's, or results under another manifest; start a new RUN or delete them. Nothing is refitted"
+        echo "!! refused under the run's config (see above): a task list or prior file that is not the config's, or results under another config; start a new RUN or delete them. Nothing is refitted"
         finish 9
     fi
     echo "!! pipeline_status.py failed with exit $1 (a Python error or bad arguments, see above)"; finish 8
@@ -868,7 +868,7 @@ for PASS in $(seq 1 $MAX_PASSES); do
         # mark yet) gets the worker's exit code, after 2 s (a job-wide kill leaves none). Every line
         # ends with <name>.rc (the worker's exit code; 0 for a line that ran none); <name>.claimed
         # exists only for a line that ran its worker.
-        local nm=$1 W="$WCMD --worker-id $1 --max-fits $2 --manifest $L/manifest.json $WOPTS"
+        local nm=$1 W="$WCMD --worker-id $1 --max-fits $2 --config-used $L/config_used.json $WOPTS"
         if [ $BREAK_ALL = 1 ]; then W="python -u -c \"raise SystemExit('CHAOS: simulated broken setup, every fit worker fails before taking a fit')\""; fi
         echo "cd $NSS_ROOT && if [ \$(date +%s) -gt $LATEST_START ]; then for f in $FQ/*; do [ -e \"\$f\" ] || continue; s=\${f##*/}; mv \"\$f\" $FQ/.taken/\$s 2> /dev/null && : > $PD/\$s.skip; done; rc=0; elif [ -z \"\$(ls -A $FQ | grep -v '^\.')\" ]; then rc=0; else : >> $PD/$nm.claimed; { $AFF; $TIMEV $W; } > $PD/$nm.log 2>&1; rc=\$?; if [ \$rc -ne 0 ]; then sleep 2; s=\$(tail -n 1 $PD/$nm.claimed); if [ -n \"\$s\" ] && [ ! -e $PD/\$s.rc ] && [ ! -e $PD/\$s.skip ]; then echo \$rc > $PD/\$s.rc.tmp && mv $PD/\$s.rc.tmp $PD/\$s.rc; fi; fi; fi; echo \$rc > $PD/$nm.rc.tmp && mv $PD/$nm.rc.tmp $PD/$nm.rc"
     }

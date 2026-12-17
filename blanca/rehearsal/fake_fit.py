@@ -14,11 +14,11 @@ and stderr of each fit sent to OUTDIR/<stem>.log (affinity line first, a peak-me
 queues each fitted galaxy for spectra in QS, writes PD/<stem>.rc after each fit, prints one line
 per fit, and exits 0 after M fits or when the queue is empty.
 
-With --manifest FILE among the per-fit options (the job script always gives it), as run_fits.py: a
+With --config-used FILE among the per-fit options (the job script always gives it), as run_fits.py: a
 queue item must be named as its fit's files, <ID>_<PRIOR>_<BANDSET>_seed<SEED> with the
-manifest's band set, and its catalogue, prior and seed must be the manifest's, else the fit is
-refused (rc 1, the worker goes on); every json records the manifest ({"sha256", "run"}),
-photometry.band_set and prior.file_sha256 (here the manifest's hash of that prior file: a real fit
+config's band set, and its catalogue, prior and seed must be the config's, else the fit is
+refused (rc 1, the worker goes on); every json records the config ({"sha256", "run"}),
+photometry.band_set and prior.file_sha256 (here the config's hash of that prior file: a real fit
 refuses a prior file that hashes otherwise, so it records the same)."""
 import json
 import os
@@ -44,43 +44,43 @@ def opt(name, default=None, args=None):
     return args[args.index(name) + 1] if name in args else default
 
 
-def records(man, prior):
-    """What run_fits.py records of the manifest, band set and prior file in a fit's json."""
-    if man is None:
+def records(conf, prior):
+    """What run_fits.py records of the config, band set and prior file in a fit's json."""
+    if conf is None:
         return {}
-    d = man["defines"]
+    d = conf["defines"]
     p = d["priors"].get(prior) or {}
-    return {"manifest": {"sha256": man["sha256"], "run": d["run"]},
+    return {"config_used": {"sha256": conf["sha256"], "run": d["run"]},
             "photometry": {"band_set": d["band_set"]["name"]},
             "prior": {"file": p.get("file"), "file_sha256": p.get("sha256")}}
 
 
-def manifest_refusal(man, catalog, prior, seed):
-    """Why run_fits.py --manifest would refuse this fit (its catalogue, prior or seed), or None."""
-    d = man["defines"]
-    why = [w for w, bad in ((f"catalogue {catalog} is not in the manifest",
+def config_refusal(conf, catalog, prior, seed):
+    """Why run_fits.py --config-used would refuse this fit (its catalogue, prior or seed), or None."""
+    d = conf["defines"]
+    why = [w for w, bad in ((f"catalogue {catalog} is not in the config",
                              catalog not in [c["path"] for c in d["catalogs"]]),
-                            (f"prior {prior} is not in the manifest", prior not in d["priors"]),
+                            (f"prior {prior} is not in the config", prior not in d["priors"]),
                             (f"seed {seed}, the seed rule's {d['seed']['seed']}",
                              int(seed) != d["seed"]["seed"])) if bad]
     return "; ".join(why) or None
 
 
-def full_npz(args, man):
+def full_npz(args, conf):
     """Whether run_fits.py would write the full .npz: the last of --full-npz / --no-full-npz
-    given, else the manifest's products, else yes."""
+    given, else the config's products, else yes."""
     flags = [a for a in args if a in ("--full-npz", "--no-full-npz")]
     if flags:
         return flags[-1] == "--full-npz"
-    return bool(man["defines"]["products"]["full_npz"]) if man else True
+    return bool(conf["defines"]["products"]["full_npz"]) if conf else True
 
 
-def fit(catalog, gid, tag, out, args, man=None, prior=None):
+def fit(catalog, gid, tag, out, args, conf=None, prior=None):
     """One fake fit, as `run_fits.py --catalog ... --id ... --tag ... --out ...` writes it."""
     os.makedirs(out, exist_ok=True)
     stem = os.path.join(out, f"{gid}_{tag}")
     print(f"[{gid}] fake fit (rehearsal), tag {tag}", flush=True)
-    rec = records(man, prior)
+    rec = records(conf, prior)
     if gid == "9999999":
         FO.write_json(stem + ".json", dict(rec, status="bad_input", reason=f"{catalog}: object {gid} not found.",
                                            id=gid, tag=tag))
@@ -91,7 +91,7 @@ def fit(catalog, gid, tag, out, args, man=None, prior=None):
     dt = float(os.environ.get("FAKE_FIT_S", 0)) or 3.0 + (zlib.crc32(gid.encode()) % 300) / 100.0
     time.sleep(dt)
     logz = FO.fake_logz(gid)
-    if full_npz(args, man):
+    if full_npz(args, conf):
         np.savez_compressed(stem + ".npz", u=np.zeros((3, 2)), theta=np.zeros((3, 2)), logl=np.zeros(3),
                             w=np.ones(3), logz_draws=np.zeros(3), names=np.array(["a", "b"]))
     FO.write_post(stem + "_post.h5", logz)
@@ -131,8 +131,8 @@ def worker():
         else:
             per_fit.append(argv[i])
             i += 1
-    man = json.load(open(opt("--manifest", args=per_fit))) if "--manifest" in per_fit else None
-    band_set = man["defines"]["band_set"]["name"] if man else None
+    conf = json.load(open(opt("--config-used", args=per_fit))) if "--config-used" in per_fit else None
+    band_set = conf["defines"]["band_set"]["name"] if conf else None
     taken = os.path.join(q, ".taken")
     os.makedirs(taken, exist_ok=True)
     engine, started, t_w = None, 0, time.time()
@@ -186,10 +186,10 @@ def worker():
             if f"{gid}_{tag}" != stem:
                 raise SystemExit(f"REFUSED: queue item {stem} is not named as its fit's files "
                                  f"({gid}_{tag}, band set {band_set})")
-            why = manifest_refusal(man, cat, prior, seed) if man else None
+            why = config_refusal(conf, cat, prior, seed) if conf else None
             if why:
-                raise SystemExit(f"REFUSED (manifest): {why}")
-            status = fit(cat, gid, tag, out, per_fit, man, prior)
+                raise SystemExit(f"REFUSED (config): {why}")
+            status = fit(cat, gid, tag, out, per_fit, conf, prior)
             rc = 0
         except SystemExit as e:
             traceback.print_exc()

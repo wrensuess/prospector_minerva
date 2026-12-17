@@ -169,7 +169,7 @@ check("2g within seed: equal sets pass, a set 3x larger with small errors fails"
                                                     {k: (v if k in ST.P90_KEYS else 0.01) for k, v in qs.items()}))
 
 # shared fake-fit material ------------------------------------------------------------------
-prod, top = FC.load(os.path.join(PRIORS, "production.toml")), FC.load(os.path.join(PRIORS, "tophat.toml"))
+prod, top = FC.load(os.path.join(PRIORS, "priors_production.toml")), FC.load(os.path.join(PRIORS, "priors_tophat.toml"))
 md5 = FC.emulator_md5()
 tmp = tempfile.mkdtemp(prefix="test_p1_study_")
 NAMES = ["zred", "logmass", "dust2", "fagn"]

@@ -83,7 +83,7 @@ Files of FORMAT_VERSION 3 (before the stored posterior moved in) had float64 per
 
 Standalone, from a fit's full sample file (<id>_<tag>.npz, run_fits.py without --no-full-npz):
     python -m minerva_nss.products.postprocess --catalog CAT --id ID --npz RUN/ID_TAG.npz [--json RUN/ID_TAG.json]
-The model is rebuilt with the prior stored in the fit's json (read_prior_file.config_for_fit); a
+The model is rebuilt with the prior stored in the fit's json (read_prior_file.prior_file_for_fit); a
 fit made before prior files existed stores none and needs --priors FILE. The stored posterior is
 built again from the samples, as the fit built it (same seed: the same rows).
 
@@ -534,7 +534,7 @@ def regenerate(path, out=None, priors=None, draws=None):
             if str(np.asarray(store.get("format", "")).item() or "") != posterior_store.FORMAT:
                 raise ValueError(f"{draws}: not a stored posterior of format {posterior_store.FORMAT}")
         old_rows = f["draws/rows"][()] if "draws/rows" in f else None
-    cfg = read_prior_file.config_for_fit(summary, priors, what=path)
+    cfg = read_prior_file.prior_file_for_fit(summary, priors, what=path)
     model = build(phot, priors=cfg)
     d = posterior_store.load_draws(dict(store))
     seed = int(store["seed"])
@@ -611,9 +611,9 @@ def main():
                          f"bands_used {used}")
     from minerva_nss.priors import read_prior_file
     try:                                   # the fit's own prior, never a default
-        cfg = read_prior_file.config_for_fit(summary, args.priors, what=js, catalog=args.catalog,
+        cfg = read_prior_file.prior_file_for_fit(summary, args.priors, what=js, catalog=args.catalog,
                                         gid=args.id)
-    except read_prior_file.PriorConfigError as e:
+    except read_prior_file.PriorFileError as e:
         raise SystemExit(f"REFUSED: {e}")
     print(f"[{phot.id}] rebuilding the model with the fit's {cfg.summary_line()}", flush=True)
     model = build(phot, priors=cfg)

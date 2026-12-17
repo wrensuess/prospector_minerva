@@ -80,7 +80,7 @@ check("1a CSV, an id on two rows: the photometry reader and the redshift look-up
       "other ids are read", e1 is not None and e2 is not None and "each object once" in str(e1)
       and "each object once" in str(e2) and ok_other, f"{e1!r}")
 args = run_fits.build_parser().parse_args(
-    ["--catalog", pd, "--id", gid, "--priors", "minerva_nss/prior_files/production.toml",
+    ["--catalog", pd, "--id", gid, "--priors", "minerva_nss/prior_files/priors_production.toml",
      "--out", tmp])
 with quiet:
     run_fits.fit_one(args, t_fit0=0.0, elapsed_from="test")
@@ -135,7 +135,7 @@ check("2a a CSV with a MIRI band and band set bb_mb_miri: refused; with bb_mb it
 # 3. fit_one: refusal before the catalogue is read --------------------------------------------
 args = run_fits.build_parser().parse_args(
     ["--catalog", os.path.join(tmp, "no_such_catalogue.fits"), "--id", "1",
-     "--priors", "minerva_nss/prior_files/efsps_original.toml",
+     "--priors", "minerva_nss/prior_files/priors_efsps_original.toml",
      "--mass-coord", "marginal", "--mass-prior", "exact", "--out", tmp])
 try:
     with quiet:

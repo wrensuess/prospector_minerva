@@ -1,6 +1,6 @@
 """Check that this machine is set up to run the fits: Python and library versions against
 blanca/requirements_nss.txt, efsps-photfit at the expected commit, the emulator file (by md5),
-and, if all of those pass, that prior_files/production.toml loads.
+and, if all of those pass, that prior_files/priors_production.toml loads.
 
     python -m minerva_nss.production_run.check_setup
 

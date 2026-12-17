@@ -1,16 +1,16 @@
 """One prior file per run: read, check and hash it, and rebuild a fit's prior from the copy stored
 with the fit. show_prior.py shows, compares and plots a prior.
 
-A prior file (prior_files/<name>.toml) is the COMPLETE prior of a fit, grouped by physics in five
+A prior file (prior_files/priors_<name>.toml) is the COMPLETE prior of a fit, grouped by physics in five
 sections, [redshift], [stars], [dust], [agn] and [nebular]. Every emulator input (the nine SFH
 ratios as one entry, logsfr_ratios), logmass and the A_V cap (av_cap) appear exactly once.
 Nothing is inherited from code defaults. build_model.build(phot, priors=...) turns the file into
 a FitModel: the efsps-photfit table through efsps's own config.apply_overrides (efsps-photfit
 stays unmodified), then the NSS-only kinds and the chained z / mass priors through
 apply_priors.apply_nss_priors(model, cfg). run_fits.py --priors FILE (default
-prior_files/production.toml) fits with it and stores the prior it used, and its hash, in the fit
+prior_files/priors_production.toml) fits with it and stores the prior it used, and its hash, in the fit
 JSON; postprocessing, spectra and analysis reruns rebuild the model from that stored copy
-(config_for_fit), never from defaults.
+(prior_file_for_fit), never from defaults.
 
 Entries
 -------
@@ -78,7 +78,7 @@ from minerva_nss.priors.apply_priors import AV_PER_DUST2                        
 from minerva_nss.priors.mass_and_redshift_priors import BREAKS, MASS_FUNCTIONS   # noqa: E402
 
 EMULATOR = EMULATOR_PATH
-DEFAULT_PRIORS = os.path.join(PRIOR_FILES_DIR, "production.toml")
+DEFAULT_PRIORS = os.path.join(PRIOR_FILES_DIR, "priors_production.toml")
 #: the mass prior's CDF grid step, dex (a code constant, recorded with every fit)
 MASS_GRID_STEP = 0.01
 
@@ -116,11 +116,11 @@ JOINT_EFSPS = {"zred": "nzsfh-zred", "logmass": "nzsfh-mass", "logzsol": "nzsfh-
 AV_CAP_KEYS = ("mass_nodes", "av_max", "width")
 
 
-class PriorConfigError(ValueError):
+class PriorFileError(ValueError):
     """A prior file (or stored prior) the code cannot honour; the message names the culprit."""
 
 
-class BadRedshift(PriorConfigError):
+class BadRedshift(PriorFileError):
     """This galaxy's catalogue redshift is missing or invalid (the fit is bad_input)."""
 
 
@@ -172,7 +172,7 @@ def check_emulator(summary, what="this fit"):
         warnings.warn(f"{what}: its JSON records no emulator md5; cannot confirm it was made "
                       "with this emulator")
     elif md5 != emulator_md5():
-        raise PriorConfigError(f"{what}: made with emulator {md5}, this code loads "
+        raise PriorFileError(f"{what}: made with emulator {md5}, this code loads "
                                f"{emulator_md5()}: refusing to rebuild it with another emulator")
 
 
@@ -188,36 +188,36 @@ def _limit(name, limits):
 # ------------------------------------------------------------------ validation
 def _num(v, what):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise PriorConfigError(f"{what} must be a number, not {v!r}")
+        raise PriorFileError(f"{what} must be a number, not {v!r}")
     v = float(v)
     if not math.isfinite(v):
-        raise PriorConfigError(f"{what} must be finite, not {v!r}")
+        raise PriorFileError(f"{what} must be finite, not {v!r}")
     return v
 
 
 def _fixed(name, sec, e, limits):
     extra = sorted(set(e) - {"fixed", "column"})
     if extra:
-        raise PriorConfigError(f"{name}: a fixed entry takes only `fixed` (and, for zred, "
+        raise PriorFileError(f"{name}: a fixed entry takes only `fixed` (and, for zred, "
                                f"`column`), not {extra}")
     if name == "logmass":
-        raise PriorConfigError("logmass: must be free (it sets the flux normalisation)")
+        raise PriorFileError("logmass: must be free (it sets the flux normalisation)")
     if name in ("logzsol", "logsfr_ratios"):
-        raise PriorConfigError(f"{name}: cannot be fixed; MassMarginal (the mass integral) needs "
+        raise PriorFileError(f"{name}: cannot be fixed; MassMarginal (the mass integral) needs "
                                "logzsol and every SFH ratio free")
     if name == "zred" and isinstance(e["fixed"], str):
         if e["fixed"] != "catalog":
-            raise PriorConfigError(f"zred: fixed must be a number or \"catalog\", not {e['fixed']!r}")
+            raise PriorFileError(f"zred: fixed must be a number or \"catalog\", not {e['fixed']!r}")
         col = e.get("column")
         if not isinstance(col, str) or not col:
-            raise PriorConfigError("zred: fixed = \"catalog\" needs column = \"<catalogue column>\"")
+            raise PriorFileError("zred: fixed = \"catalog\" needs column = \"<catalogue column>\"")
         return Param(name, sec, "catalog", column=col), {"fixed": "catalog", "column": col}
     if "column" in e:
-        raise PriorConfigError(f"{name}: `column` goes only with zred = {{ fixed = \"catalog\" }}")
+        raise PriorFileError(f"{name}: `column` goes only with zred = {{ fixed = \"catalog\" }}")
     v = _num(e["fixed"], f"{name}: fixed value")
     lim = _limit(name, limits)
     if lim is not None and not lim[0] <= v <= lim[1]:
-        raise PriorConfigError(f"{name}: fixed at {v}, outside the emulator's trained range "
+        raise PriorFileError(f"{name}: fixed at {v}, outside the emulator's trained range "
                                f"[{lim[0]}, {lim[1]}]")
     return Param(name, sec, "fixed", value=v), {"fixed": v}
 
@@ -227,35 +227,35 @@ def _free(name, sec, e, limits):
     kinds = CHAINED.get(name, KINDS)
     if kind not in kinds:
         if name in CHAINED:
-            raise PriorConfigError(f"{name}: prior {kind!r} is not allowed; {name} is chained "
+            raise PriorFileError(f"{name}: prior {kind!r} is not allowed; {name} is chained "
                                    f"(Prospector-beta) and takes {sorted(kinds)}")
         own = [p for p, ks in CHAINED.items() if kind in ks and kind != "uniform"]
         if own:
-            raise PriorConfigError(f"{name}: prior {kind!r} is only for {own}; known kinds: "
+            raise PriorFileError(f"{name}: prior {kind!r} is only for {own}; known kinds: "
                                    f"{sorted(KINDS)}")
-        raise PriorConfigError(f"{name}: unknown prior kind {kind!r}; known: {sorted(kinds)}")
+        raise PriorFileError(f"{name}: unknown prior kind {kind!r}; known: {sorted(kinds)}")
     want = kinds[kind]
     opt = OPTIONAL_ARGS.get(kind, ())
     extra = sorted(set(e) - {"prior", "bounds"} - set(want) - set(opt))
     if extra:
-        raise PriorConfigError(f"{name}: unknown argument(s) {extra} for prior {kind!r} "
+        raise PriorFileError(f"{name}: unknown argument(s) {extra} for prior {kind!r} "
                                f"(it takes {list(want) + [f'{a} (optional)' for a in opt] or 'none'})")
     missing = [a for a in want if a not in e]
     if missing:
-        raise PriorConfigError(f"{name}: prior {kind!r} needs argument(s) {missing}")
+        raise PriorFileError(f"{name}: prior {kind!r} needs argument(s) {missing}")
     if "bounds" not in e:
-        raise PriorConfigError(f"{name}: a free parameter needs bounds = [lo, hi]")
+        raise PriorFileError(f"{name}: a free parameter needs bounds = [lo, hi]")
     b = e["bounds"]
     if not isinstance(b, list) or len(b) != 2:
-        raise PriorConfigError(f"{name}: bounds must be [lo, hi], not {b!r}")
+        raise PriorFileError(f"{name}: bounds must be [lo, hi], not {b!r}")
     lo, hi = _num(b[0], f"{name}: lower bound"), _num(b[1], f"{name}: upper bound")
     if not lo < hi:
-        raise PriorConfigError(f"{name}: empty bounds [{lo}, {hi}]")
+        raise PriorFileError(f"{name}: empty bounds [{lo}, {hi}]")
     args = []
     for a in want:
         if a in STRING_ARGS:
             if e[a] not in STRING_ARGS[a]:
-                raise PriorConfigError(f"{name}: {a} = {e[a]!r} is not one of {list(STRING_ARGS[a])}")
+                raise PriorFileError(f"{name}: {a} = {e[a]!r} is not one of {list(STRING_ARGS[a])}")
             args.append((a, e[a]))
         else:
             args.append((a, _num(e[a], f"{name}: {a}")))
@@ -264,26 +264,26 @@ def _free(name, sec, e, limits):
     ad = dict(args)
     for a in ("sigma", "t_scale"):
         if a in ad and not ad[a] > 0:
-            raise PriorConfigError(f"{name}: {a} must be > 0, not {ad[a]}")
+            raise PriorFileError(f"{name}: {a} must be > 0, not {ad[a]}")
     if kind in LOG_KINDS and not lo > 0:
-        raise PriorConfigError(f"{name}: prior {kind!r} needs positive bounds, not [{lo}, {hi}]")
+        raise PriorFileError(f"{name}: prior {kind!r} needs positive bounds, not [{lo}, {hi}]")
     if name == "logsfr_ratios" and lo != -hi:
-        raise PriorConfigError(f"logsfr_ratios: bounds must be symmetric, [-h, h] (h is also the "
+        raise PriorFileError(f"logsfr_ratios: bounds must be symmetric, [-h, h] (h is also the "
                                f"Student-t offset's truncation), not [{lo}, {hi}]")
     flo, fhi = lo, hi
     lim = _limit(name, limits)
     if lim is not None:
         flo, fhi = max(lo, lim[0]), min(hi, lim[1])
         if not flo < fhi:
-            raise PriorConfigError(f"{name}: science bounds [{lo}, {hi}] and the emulator's "
+            raise PriorFileError(f"{name}: science bounds [{lo}, {hi}] and the emulator's "
                                    f"trained range [{lim[0]}, {lim[1]}] do not overlap")
         if kind in LOG_KINDS and not flo > 0:
-            raise PriorConfigError(f"{name}: prior {kind!r} needs a positive lower bound after "
+            raise PriorFileError(f"{name}: prior {kind!r} needs a positive lower bound after "
                                    f"clipping to the emulator's range, not {flo}")
     if kind == "log_flat_gauss_tail":
         a_, b_ = math.log10(flo), math.log10(fhi)
         if not a_ <= ad["x0"] <= b_:
-            raise PriorConfigError(f"{name}: x0 = {ad['x0']} must lie inside log10 of the final "
+            raise PriorFileError(f"{name}: x0 = {ad['x0']} must lie inside log10 of the final "
                                    f"bounds, [{a_:.6g}, {b_:.6g}]")
     return Param(name, sec, "free", kind, (lo, hi), tuple(args)), \
         {"prior": kind, "bounds": [lo, hi], **dict(args)}
@@ -292,28 +292,28 @@ def _free(name, sec, e, limits):
 def _flat_below(name, v, mass_function, lo, hi):
     """flat_below of a mass_function prior: "knee", "completeness" or a log10 M in [lo, hi]."""
     if not BREAKS[mass_function]:
-        raise PriorConfigError(f"{name}: mass_function = {mass_function!r} takes no flat_below "
+        raise PriorFileError(f"{name}: mass_function = {mass_function!r} takes no flat_below "
                                "(it has no knee or completeness limit here)")
     if isinstance(v, str):
         if v not in BREAKS[mass_function]:
-            raise PriorConfigError(f"{name}: flat_below = {v!r} is not one of "
+            raise PriorFileError(f"{name}: flat_below = {v!r} is not one of "
                                    f"{list(BREAKS[mass_function])} or a number (log10 M)")
         return v
     v = _num(v, f"{name}: flat_below")
     if not lo <= v <= hi:
-        raise PriorConfigError(f"{name}: flat_below = {v} (log10 M) lies outside the logmass "
+        raise PriorFileError(f"{name}: flat_below = {v} (log10 M) lies outside the logmass "
                                f"bounds [{lo}, {hi}]")
     return v
 
 
 def _entry(name, sec, e, limits):
     if not isinstance(e, dict):
-        raise PriorConfigError(f"{name}: expected an inline table like {{ prior = \"uniform\", "
+        raise PriorFileError(f"{name}: expected an inline table like {{ prior = \"uniform\", "
                                f"bounds = [lo, hi] }} or {{ fixed = value }}, not {e!r}")
     if "fixed" in e:
         return _fixed(name, sec, e, limits)
     if "prior" not in e:
-        raise PriorConfigError(f"{name}: give `prior = KIND` (free) or `fixed = VALUE`; got "
+        raise PriorFileError(f"{name}: give `prior = KIND` (free) or `fixed = VALUE`; got "
                                f"keys {sorted(e)}")
     return _free(name, sec, e, limits)
 
@@ -322,62 +322,62 @@ def _av_cap(e):
     if e == "none":
         return "none"
     if not isinstance(e, dict):
-        raise PriorConfigError(f"av_cap: give {{ mass_nodes = [...], av_max = [...], width = W }} "
+        raise PriorFileError(f"av_cap: give {{ mass_nodes = [...], av_max = [...], width = W }} "
                                f"or \"none\", not {e!r}")
     extra = sorted(set(e) - set(AV_CAP_KEYS))
     if extra:
-        raise PriorConfigError(f"av_cap: unknown key(s) {extra}; it takes {list(AV_CAP_KEYS)}")
+        raise PriorFileError(f"av_cap: unknown key(s) {extra}; it takes {list(AV_CAP_KEYS)}")
     missing = [k for k in AV_CAP_KEYS if k not in e]
     if missing:
-        raise PriorConfigError(f"av_cap: {missing} missing")
+        raise PriorFileError(f"av_cap: {missing} missing")
     nodes, avm = e["mass_nodes"], e["av_max"]
     if not isinstance(nodes, list) or not isinstance(avm, list):
-        raise PriorConfigError("av_cap: mass_nodes and av_max must be lists")
+        raise PriorFileError("av_cap: mass_nodes and av_max must be lists")
     nodes = [_num(v, "av_cap: mass_nodes") for v in nodes]
     avm = [_num(v, "av_cap: av_max") for v in avm]
     if len(nodes) < 2:
-        raise PriorConfigError(f"av_cap: needs at least 2 mass_nodes, got {len(nodes)}")
+        raise PriorFileError(f"av_cap: needs at least 2 mass_nodes, got {len(nodes)}")
     if len(nodes) != len(avm):
-        raise PriorConfigError(f"av_cap: {len(nodes)} mass_nodes but {len(avm)} av_max values")
+        raise PriorFileError(f"av_cap: {len(nodes)} mass_nodes but {len(avm)} av_max values")
     if any(b <= a for a, b in zip(nodes[:-1], nodes[1:])):
-        raise PriorConfigError(f"av_cap: mass_nodes must increase strictly, got {nodes}")
+        raise PriorFileError(f"av_cap: mass_nodes must increase strictly, got {nodes}")
     if any(v < 0 for v in avm):
-        raise PriorConfigError(f"av_cap: av_max must be >= 0, got {avm}")
+        raise PriorFileError(f"av_cap: av_max must be >= 0, got {avm}")
     w = _num(e["width"], "av_cap: width")
     if not w > 0:
-        raise PriorConfigError(f"av_cap: width must be > 0, not {w}")
+        raise PriorFileError(f"av_cap: width must be > 0, not {w}")
     return {"mass_nodes": nodes, "av_max": avm, "width": w}
 
 
 def _validate(raw, limits):
     """raw (parsed TOML or stored content) -> (params, av_cap, canonical content)."""
     if not isinstance(raw, dict):
-        raise PriorConfigError("a prior file is a TOML document of sections")
+        raise PriorFileError("a prior file is a TOML document of sections")
     unknown = [s for s in raw if s not in SECTIONS]
     if unknown:
-        raise PriorConfigError(f"unknown section(s) or top-level key(s) {unknown}; the sections "
+        raise PriorFileError(f"unknown section(s) or top-level key(s) {unknown}; the sections "
                                f"are {list(SECTIONS)}")
     emu_names = [n for n in limits if n not in RATIOS]
     no_section = [n for n in emu_names if n not in SECTION_OF]
     if no_section or not set(RATIOS) <= set(limits):
-        raise PriorConfigError(f"the emulator's input(s) {no_section} have no section in this "
+        raise PriorFileError(f"the emulator's input(s) {no_section} have no section in this "
                                "code (read_prior_file.SECTIONS); refusing")
     seen, params, canon, cap = {}, {}, {s: {} for s in SECTIONS}, None
     for sec in SECTIONS:
         block = raw.get(sec, {})
         if not isinstance(block, dict):
-            raise PriorConfigError(f"[{sec}] must be a section of inline tables")
+            raise PriorFileError(f"[{sec}] must be a section of inline tables")
         for name, e in block.items():
             if name not in SECTION_OF:
-                raise PriorConfigError(f"[{sec}] {name}: unknown parameter (not an emulator input, "
+                raise PriorFileError(f"[{sec}] {name}: unknown parameter (not an emulator input, "
                                        "logmass, logsfr_ratios or av_cap)")
             if name in seen:
-                raise PriorConfigError(f"{name}: appears in [{seen[name]}] and [{sec}]; each "
+                raise PriorFileError(f"{name}: appears in [{seen[name]}] and [{sec}]; each "
                                        "parameter appears once")
             if SECTION_OF[name] != sec:
-                raise PriorConfigError(f"{name}: belongs in [{SECTION_OF[name]}], not [{sec}]")
+                raise PriorFileError(f"{name}: belongs in [{SECTION_OF[name]}], not [{sec}]")
             if name != "av_cap" and name not in ("logmass", "logsfr_ratios") and name not in limits:
-                raise PriorConfigError(f"{name}: not an input of this emulator")
+                raise PriorFileError(f"{name}: not an input of this emulator")
             seen[name] = sec
             if name == "av_cap":
                 cap = canon[sec][name] = _av_cap(e)
@@ -386,30 +386,30 @@ def _validate(raw, limits):
     missing = [n for n in SECTION_OF if n not in seen
                and (n in ("logmass", "logsfr_ratios", "av_cap") or n in limits)]
     if missing:
-        raise PriorConfigError(f"missing: {', '.join(f'{m} (in [{SECTION_OF[m]}])' for m in missing)}; "
+        raise PriorFileError(f"missing: {', '.join(f'{m} (in [{SECTION_OF[m]}])' for m in missing)}; "
                                "every emulator input, logmass and av_cap must be given")
     # combinations
     z, m = params["zred"], params["logmass"]
     n = (m.bounds[1] - m.bounds[0]) / MASS_GRID_STEP
     if abs(n - round(n)) > 1e-6:
-        raise PriorConfigError(f"logmass: bounds {list(m.bounds)} are not a whole number of the "
+        raise PriorFileError(f"logmass: bounds {list(m.bounds)} are not a whole number of the "
                                f"mass grid's {MASS_GRID_STEP}-dex steps")
     if z.status == "free" and z.prior == "number_density" and m.prior != "mass_function":
-        raise PriorConfigError("zred: prior \"number_density\" is derived from the mass function; "
+        raise PriorFileError("zred: prior \"number_density\" is derived from the mass function; "
                                f"it needs logmass prior \"mass_function\", not {m.prior!r} (use "
                                "zred prior \"uniform\" with a top-hat mass prior)")
     if z.status == "free" and z.prior == "number_density" and \
             m.arg("mass_function") not in ("leja20", "leja20_tacchella18"):
-        raise PriorConfigError("zred: prior \"number_density\" is efsps's n(z) table, made from a "
+        raise PriorFileError("zred: prior \"number_density\" is efsps's n(z) table, made from a "
                                "Leja+20 mass function; there is none for logmass mass_function = "
                                f"{m.arg('mass_function')!r} (use zred prior \"galaxy_counts\")")
     if z.status == "free" and z.prior == "galaxy_counts" and m.prior != "mass_function":
-        raise PriorConfigError("zred: prior \"galaxy_counts\" counts galaxies with the logmass "
+        raise PriorFileError("zred: prior \"galaxy_counts\" counts galaxies with the logmass "
                                f"prior's mass function; it needs logmass prior \"mass_function\", "
                                f"not {m.prior!r} (use zred prior \"uniform\" with a top-hat mass "
                                "prior)")
     if cap != "none" and params["dust2"].status != "free":
-        raise PriorConfigError("dust2: fixed, but av_cap is set; the cap acts on a free dust2 "
+        raise PriorFileError("dust2: fixed, but av_cap is set; the cap acts on a free dust2 "
                                "(av_cap = \"none\", or free dust2)")
     canon = {s: v for s, v in canon.items() if v}
     return params, cap, canon
@@ -428,7 +428,7 @@ def fmt_value(v):
 
 
 # ------------------------------------------------------------------ the config
-class PriorConfig:
+class PriorFile:
     """A checked prior. path: the file; content: the canonical dict (hashed, stored with fits);
     sha256; params: {name: Param} in section order; av_cap: "none" or its table (mag);
     notes: {name: the comment on / under its line} (shown by show_prior.py, not hashed);
@@ -441,7 +441,7 @@ class PriorConfig:
         self.sha256 = content_hash(self.content)
         self.path = os.path.abspath(path) if path else None
         self.notes = notes or {}
-        self.source = None                      # the file's PriorConfig, if derived
+        self.source = None                      # the file's PriorFile, if derived
         self.zred_from = None                   # {"column", "value"} for a catalogue redshift
 
     # -- views ------------------------------------------------------------------------
@@ -492,7 +492,7 @@ class PriorConfig:
         lo, hi = self.params["logmass"].bounds
         n = (hi - lo) / MASS_GRID_STEP
         if abs(n - round(n)) > 1e-6:
-            raise PriorConfigError(f"logmass: bounds [{lo}, {hi}] are not a whole number of "
+            raise PriorFileError(f"logmass: bounds [{lo}, {hi}] are not a whole number of "
                                    f"{MASS_GRID_STEP}-dex mass-grid steps")
         return int(round(n)) + 1
 
@@ -523,7 +523,7 @@ class PriorConfig:
         out = dict(const_phi=self.const_phi, logsfr_ratio_tscale=r.arg("t_scale"),
                    logsfr_ratio_halfwidth=r.bounds[1], mass_grid_points=self.mass_grid_points)
         if set(out) != set(C.NZSFH):
-            raise PriorConfigError(f"efsps-photfit's NZSFH has keys {sorted(C.NZSFH)}; this code "
+            raise PriorFileError(f"efsps-photfit's NZSFH has keys {sorted(C.NZSFH)}; this code "
                                    f"sets {sorted(out)}")
         return out
 
@@ -533,7 +533,7 @@ class PriorConfig:
         as a placeholder log-uniform row with the science bounds (apply_priors.apply_nss_priors
         replaces its transform)."""
         if self.z_kind == "catalog":
-            raise PriorConfigError("zred comes from the catalogue: resolve it for the galaxy "
+            raise PriorFileError("zred comes from the catalogue: resolve it for the galaxy "
                                    "first (resolve_redshift / run_fits.py)")
         ov = {}
         for n, p in self.params.items():
@@ -556,7 +556,7 @@ class PriorConfig:
                 ov[r] = row
         table_names = {r.name for r in C.PARAMETER_TABLE}
         if set(ov) != table_names:
-            raise PriorConfigError(f"rows {sorted(set(ov) ^ table_names)} differ from efsps-photfit's "
+            raise PriorFileError(f"rows {sorted(set(ov) ^ table_names)} differ from efsps-photfit's "
                                    "config table; refusing")
         return ov
 
@@ -581,7 +581,7 @@ class PriorConfig:
     def _derived(self, zentry):
         raw = json.loads(json.dumps(self.content))
         raw["redshift"]["zred"] = zentry
-        new = PriorConfig(raw, path=self.path, limits=self.limits, notes=self.notes)
+        new = PriorFile(raw, path=self.path, limits=self.limits, notes=self.notes)
         new.source = self.source or self
         return new
 
@@ -589,16 +589,16 @@ class PriorConfig:
         """The same prior with zred fixed at `fixed`, or its bounds narrowed to `window`
         (as efsps's table_for_run does); the stored prior then shows what was used."""
         if fixed is not None and window is not None:
-            raise PriorConfigError("give either a fixed redshift or a window, not both")
+            raise PriorFileError("give either a fixed redshift or a window, not both")
         if fixed is not None:
             return self._derived({"fixed": float(fixed)})
         if window is not None:
             z = self.params["zred"]
             if z.status != "free":
-                raise PriorConfigError("a redshift window needs a free zred")
+                raise PriorFileError("a redshift window needs a free zred")
             lo, hi = float(window[0]), float(window[1])
             if not lo < hi:
-                raise PriorConfigError(f"empty redshift window {window}")
+                raise PriorFileError(f"empty redshift window {window}")
             return self._derived({"prior": z.prior,
                                   "bounds": [max(lo, z.bounds[0]), min(hi, z.bounds[1])]})
         return self
@@ -671,7 +671,7 @@ def _refuse_repeated(path, gid, rows):
 
 def catalog_value(path, gid, column):
     """One galaxy's value of a catalogue column (FITS or CSV, rows found by id). A column the
-    catalogue lacks is a PriorConfigError (the whole run is misconfigured); an id it lacks or
+    catalogue lacks is a PriorFileError (the whole run is misconfigured); an id it lacks or
     a non-numeric value is BadRedshift, and so is an id on several rows (the photometry reader
     refuses it too, read_photometry.refuse_repeated)."""
     from efsps_photfit.catalog import _norm_id
@@ -682,7 +682,7 @@ def catalog_value(path, gid, column):
         with fits.open(path, memmap=True) as hd:
             d = hd[1].data
             if column not in d.names:
-                raise PriorConfigError(f"{path} has no column {column!r} (prior file: zred = "
+                raise PriorFileError(f"{path} has no column {column!r} (prior file: zred = "
                                        "{ fixed = \"catalog\" })")
             ids, vals = d["id"], d[column]
             if ids.dtype.kind not in "iu":
@@ -697,7 +697,7 @@ def catalog_value(path, gid, column):
         from astropy.table import Table
         t = Table.read(path, format="ascii.csv")
         if column not in t.colnames:
-            raise PriorConfigError(f"{path} has no column {column!r} (prior file: zred = "
+            raise PriorFileError(f"{path} has no column {column!r} (prior file: zred = "
                                    "{ fixed = \"catalog\" })")
         rows = [i for i, v in enumerate(t["id"]) if _norm_id(v) == want]
         _refuse_repeated(path, gid, rows)
@@ -749,7 +749,7 @@ def _notes(text):
 
 
 def load(path, limits=None):
-    """Read and check a prior file -> PriorConfig (PriorConfigError if it cannot be honoured).
+    """Read and check a prior file -> PriorFile (PriorFileError if it cannot be honoured).
     limits: the emulator's {input: (lo, hi)}; default the production emulator file's."""
     import tomllib                     # Python >= 3.11; stored priors (from_record) need none
     with open(path, "rb") as fh:
@@ -757,52 +757,52 @@ def load(path, limits=None):
     try:
         raw = tomllib.loads(data.decode())
     except tomllib.TOMLDecodeError as e:
-        raise PriorConfigError(f"{path}: not valid TOML: {e}") from None
+        raise PriorFileError(f"{path}: not valid TOML: {e}") from None
     try:
-        return PriorConfig(raw, path=path, limits=limits, notes=_notes(data.decode()))
-    except PriorConfigError as e:
+        return PriorFile(raw, path=path, limits=limits, notes=_notes(data.decode()))
+    except PriorFileError as e:
         raise type(e)(f"{path}: {e}") from None
 
 
 def from_content(content, path=None, limits=None):
-    """A stored canonical content (fit JSON "prior.content") -> PriorConfig."""
-    return PriorConfig(json.loads(json.dumps(content)), path=path, limits=limits)
+    """A stored canonical content (fit JSON "prior.content") -> PriorFile."""
+    return PriorFile(json.loads(json.dumps(content)), path=path, limits=limits)
 
 
 def from_record(rec, limits=None):
-    """A fit JSON's "prior" record -> the PriorConfig the fit used; refuses a record whose
+    """A fit JSON's "prior" record -> the PriorFile the fit used; refuses a record whose
     content does not hash to its sha256, or made with other code constants."""
     if not isinstance(rec, dict) or "content" not in rec or "sha256" not in rec:
-        raise PriorConfigError("the fit's stored prior is incomplete (needs content and sha256)")
+        raise PriorFileError("the fit's stored prior is incomplete (needs content and sha256)")
     cc = rec.get("code_constants", {})
     now = {"mass_grid_step": MASS_GRID_STEP, "av_per_dust2": AV_PER_DUST2}
     if cc != now:
-        raise PriorConfigError(f"the fit was made with code constants {cc}, this code has {now}")
+        raise PriorFileError(f"the fit was made with code constants {cc}, this code has {now}")
     cfg = from_content(rec["content"], limits=limits)
     if cfg.sha256 != rec["sha256"]:
-        raise PriorConfigError(f"the fit's stored prior hashes to {cfg.sha256}, not its recorded "
+        raise PriorFileError(f"the fit's stored prior hashes to {cfg.sha256}, not its recorded "
                                f"{rec['sha256']}: refusing to rebuild from it")
     cfg.path = rec.get("file")
     if rec.get("file_content") is not None:
         src = from_content(rec["file_content"], path=rec.get("file"), limits=limits)
         if src.sha256 != rec.get("file_sha256"):
-            raise PriorConfigError("the fit's stored prior file content does not match its hash")
+            raise PriorFileError("the fit's stored prior file content does not match its hash")
         cfg.source = src
     cfg.zred_from = rec.get("zred_from_catalog")
     return cfg
 
 
-def as_config(priors=None, limits=None):
-    """None -> prior_files/production.toml; a path -> load it; a PriorConfig -> itself."""
-    if isinstance(priors, PriorConfig):
+def as_prior_file(priors=None, limits=None):
+    """None -> prior_files/priors_production.toml; a path -> load it; a PriorFile -> itself."""
+    if isinstance(priors, PriorFile):
         return priors
     return load(DEFAULT_PRIORS if priors is None else priors, limits=limits)
 
 
-def config_for_fit(summary, priors=None, what="this fit", catalog=None, gid=None):
+def prior_file_for_fit(summary, priors=None, what="this fit", catalog=None, gid=None):
     """The prior to rebuild an existing fit's model with: the one stored in its JSON summary.
     A fit without one (made before prior files existed) is refused unless `priors` (a path
-    or PriorConfig, e.g. from --priors) is given; then the fit's own settings.fix_z /
+    or PriorFile, e.g. from --priors) is given; then the fit's own settings.fix_z /
     settings.z_window are applied, what the fit's JSON recorded about its prior is checked
     against the file (check_old_fit: a contradiction is refused, what cannot be checked is a
     warning), and a catalogue redshift is resolved with catalog / gid. Given both, they must
@@ -812,26 +812,26 @@ def config_for_fit(summary, priors=None, what="this fit", catalog=None, gid=None
     rec = (summary or {}).get("prior")
     if rec is None:
         if priors is None:
-            raise PriorConfigError(
+            raise PriorFileError(
                 f"{what}: the fit's JSON stores no prior (it predates prior files, 2026-11-23); "
                 "give --priors FILE explicitly with the prior it was fitted with (e.g. "
-                "minerva_nss/prior_files/prod_20261113.toml for fits of 2026-11-13 to "
-                "2026-11-16, minerva_nss/prior_files/prod_20261116.toml after)")
-        cfg = as_config(priors)
+                "minerva_nss/prior_files/priors_prod_20261113.toml for fits of 2026-11-13 to "
+                "2026-11-16, minerva_nss/prior_files/priors_prod_20261116.toml after)")
+        cfg = as_prior_file(priors)
         st = (summary or {}).get("settings") or {}
         cfg = cfg.with_redshift(fixed=st.get("fix_z"), window=st.get("z_window"))
         check_old_fit(summary, cfg, what)
         if cfg.z_kind == "catalog":
             if catalog is None:
-                raise PriorConfigError(f"{what}: the prior takes zred from the catalogue; "
+                raise PriorFileError(f"{what}: the prior takes zred from the catalogue; "
                                        "give the catalogue and id")
             cfg = cfg.resolve_redshift(catalog, gid)
         return cfg
     cfg = from_record(rec)
     if priors is not None:
-        other = as_config(priors)
+        other = as_prior_file(priors)
         if other.sha256 not in (cfg.sha256, cfg.file_sha256):
-            raise PriorConfigError(f"{what}: --priors {other.label()} (sha256 {other.sha256[:16]}) "
+            raise PriorFileError(f"{what}: --priors {other.label()} (sha256 {other.sha256[:16]}) "
                                    f"differs from the prior stored with the fit (sha256 "
                                    f"{cfg.sha256[:16]}); drop --priors to use the stored one")
     return cfg
@@ -933,7 +933,7 @@ def check_old_fit(summary, cfg, what="this fit"):
         if "zred" not in over and "logmass" not in over:
             unchecked.append("the z and mass priors (not in nss_prior_overrides)")
     if bad:
-        raise PriorConfigError(f"{what}: the prior file {cfg.label()} contradicts what the fit "
+        raise PriorFileError(f"{what}: the prior file {cfg.label()} contradicts what the fit "
                                "recorded: " + "; ".join(bad))
     msgs = [f"{what}: made before prior files; its JSON cannot confirm {u} of {cfg.label()}"
             for u in unchecked]
@@ -976,9 +976,9 @@ def window_prior_mass(summary, priors=None, what="this fit"):
     windows must share it)."""
     import numpy as np
     win = z_window_of(summary)
-    cfg = config_for_fit(summary, priors, what=what)
+    cfg = prior_file_for_fit(summary, priors, what=what)
     if win is None or cfg.z_kind not in ("uniform", "number_density", "galaxy_counts"):
-        raise PriorConfigError(f"{what}: zred is {cfg.z_kind} in this fit (not free): it has no "
+        raise PriorFileError(f"{what}: zred is {cfg.z_kind} in this fit (not free): it has no "
                                "redshift window")
     lo, hi = win
     flo, fhi = cfg.source.final_bounds("zred") if cfg.source is not None else cfg.limits["zred"]

@@ -45,9 +45,9 @@ import av_cap_normalisation as ST                        # noqa: E402
 
 FAILS = []
 T0 = time.time()
-PROD = FC.load(os.path.join(PRIOR_FILES_DIR, "production.toml"))
-OLD = FC.load(os.path.join(PRIOR_FILES_DIR, "prod_20261116.toml"))
-OTHER = FC.load(os.path.join(PRIOR_FILES_DIR, "tophat.toml"))
+PROD = FC.load(os.path.join(PRIOR_FILES_DIR, "priors_production.toml"))
+OLD = FC.load(os.path.join(PRIOR_FILES_DIR, "priors_prod_20261116.toml"))
+OTHER = FC.load(os.path.join(PRIOR_FILES_DIR, "priors_tophat.toml"))
 
 
 def check(name, ok, detail=""):
@@ -240,9 +240,9 @@ with open(set_csv, "w", newline="") as fh:
     wr.writerow(["field", "id", "z_spec", "mag444", "role", "weight", "mag", "z_eazy", "cls"])
     for i, g in enumerate(gids):
         wr.writerow(["UDS", g, 7.0 if i != 1 else 2.0, 27.0, "core", 10.0, 27.0, 6.9, "trap" if i != 1 else "control"])
-args = ["--prior", os.path.join(PRIOR_FILES_DIR, "production.toml"),
-        "--via", os.path.join(PRIOR_FILES_DIR, "prod_20261116.toml"),
-        "--assume-prior", os.path.join(PRIOR_FILES_DIR, "prod_20261116.toml"), "--jobs", "1"]
+args = ["--prior", os.path.join(PRIOR_FILES_DIR, "priors_production.toml"),
+        "--via", os.path.join(PRIOR_FILES_DIR, "priors_prod_20261116.toml"),
+        "--assume-prior", os.path.join(PRIOR_FILES_DIR, "priors_prod_20261116.toml"), "--jobs", "1"]
 out1 = os.path.join(tmp, "out_plain")
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
@@ -251,7 +251,7 @@ by = {(r["id"], r["route"], r["seed"]): r for r in rows1}
 check("6a specz: one row per usable fit; routes by stored sha256 (tags ignored); the assumed prior recorded; "
       "the other prior left out",
       len(rows1) == 6 and by[(gids[0], "direct", 0)]["prior_tag"] == "prodA"
-      and by[(gids[0], "via", 0)]["pieces"] == "logmass" and by[(gids[2], "via", 0)]["assumed_prior"] == "prod_20261116.toml"
+      and by[(gids[0], "via", 0)]["pieces"] == "logmass" and by[(gids[2], "via", 0)]["assumed_prior"] == "priors_prod_20261116.toml"
       and not any(r["id"] == gids[3] for r in rows1), f"({sorted(by)})")
 r0 = by[(gids[0], "direct", 0)]
 check("6b the two-solution fake: (b) moves weight to the low-mass, low-z solution",
@@ -283,7 +283,7 @@ check("6f catalog: rows, summary and tables written",
       len(rows3) == 6 and all(os.path.exists(os.path.join(out3, f)) for f in
                               ("catalog_summary.txt", "catalog_fits.csv", "catalog_galaxies.csv", "catalog_mag.csv")))
 outp = os.path.join(tmp, "out_prior")
-ST.main(["prior", "--prior", os.path.join(PRIOR_FILES_DIR, "production.toml"), "--out", outp])
+ST.main(["prior", "--prior", os.path.join(PRIOR_FILES_DIR, "priors_production.toml"), "--out", outp])
 for f in os.listdir(out3):
     shutil.copy(os.path.join(out3, f), out1)
 for f in os.listdir(outp):

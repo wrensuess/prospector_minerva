@@ -1,4 +1,4 @@
-"""The mass and redshift priors of a prior file (read_prior_file.py, prior_files/*.toml) that
+"""The mass and redshift priors of a prior file (read_prior_file.py, prior_files/priors_*.toml) that
 efsps-photfit does not have, in NumPy.
 
 efsps-photfit is used unmodified. build_model.build(phot, priors=...) builds the FitModel from the

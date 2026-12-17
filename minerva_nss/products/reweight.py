@@ -1,7 +1,7 @@
 """Apply a new prior file to finished fits by importance re-weighting their stored posteriors.
 A products tool: it reads fits, it does not fit; the fitter never imports it.
 
-    python -m minerva_nss.products.reweight RESULTS --prior minerva_nss/prior_files/NEW.toml
+    python -m minerva_nss.products.reweight RESULTS --prior minerva_nss/prior_files/priors_NEW.toml
         [--from-prior TAG] [--out-csv T.csv] [--refit-list REFIT.txt] [--write-weights DIR]
         [--min-ess-frac F] [--min-ess N] [--max-khat K]
 
@@ -17,7 +17,7 @@ Each fit's posterior is p_old(theta) ~ L(theta) pi_old(theta). Under the new pri
 L pi_new = p_old x r, r = pi_new / pi_old, so each stored point's weight is multiplied by r
 (computed in the physical parameters, theta as stored), and
     new log Z = old log Z + log sum_i v_i r_i          (v: the stored weights, normalised).
-pi_old is the prior stored in the fit's JSON (read_prior_file.config_for_fit), pi_new the file.
+pi_old is the prior stored in the fit's JSON (read_prior_file.prior_file_for_fit), pi_new the file.
 Only the prior's pieces that differ between the two are evaluated; identical pieces cancel
 exactly and are never computed. The pieces:
   redshift   p(z): uniform, number_density (efsps's n(z)) or galaxy_counts, on the final
@@ -79,7 +79,7 @@ import numpy as np
 from minerva_nss.priors import read_prior_file as FC
 from minerva_nss.products import posterior_store as PS
 from minerva_nss.priors.apply_priors import lnw_np
-from minerva_nss.utils import kish_ess, parse_stem
+from minerva_nss.utils import kish_ess, parse_stem, prior_name as prior_name_of
 
 #: refit if ESS after / ESS before re-weighting is below this (why 0.5: module docstring)
 MIN_ESS_FRAC = 0.5
@@ -132,7 +132,7 @@ def _support(name, old_b, new_b):
 
 
 def plan(old, new):
-    """The prior pieces that differ between the fit's prior `old` and `new` (PriorConfigs), as a
+    """The prior pieces that differ between the fit's prior `old` and `new` (PriorFiles), as a
     list of names ("zred", "logmass", "av_cap" or a parameter); Refused if the change cannot be
     re-weighted."""
     comps = []
@@ -380,7 +380,7 @@ def _logsumexp(a):
 
 def reweight_draws(draws, old_cfg, new_cfg):
     """A fit's stored posterior (posterior_store.PosteriorDraws) re-weighted from its prior
-    old_cfg to new_cfg (read_prior_file.PriorConfigs) -> (new weights, normalised; info dict:
+    old_cfg to new_cfg (read_prior_file.PriorFiles) -> (new weights, normalised; info dict:
     pieces, n_points, ess_store, ess, khat, dlogZ, n_zero (points the new prior excludes),
     n_outside_old). Raises Refused if the change cannot be re-weighted."""
     pieces = plan(old_cfg, new_cfg)
@@ -514,8 +514,8 @@ def reweight_fit(stem, summary, draws_src, new_cfg, min_ess_frac=MIN_ESS_FRAC, m
         if draws_src is None:
             raise Refused("no stored posterior (_post.h5 or _draws.npz)")
         try:
-            old_cfg = FC.config_for_fit(summary, what=stem)
-        except FC.PriorConfigError as e:
+            old_cfg = FC.prior_file_for_fit(summary, what=stem)
+        except FC.PriorFileError as e:
             raise Refused(f"the fit's prior: {e}") from None
         check_fit(summary, old_cfg)
         try:
@@ -552,7 +552,7 @@ def reweight_fit(stem, summary, draws_src, new_cfg, min_ess_frac=MIN_ESS_FRAC, m
 
 
 def prior_name(cfg):
-    return os.path.splitext(os.path.basename(cfg.path))[0] if cfg.path else "stored_prior"
+    return prior_name_of(cfg.path) if cfg.path else "stored_prior"
 
 
 def refit_line(summary, new_cfg):
@@ -572,7 +572,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("results", help="a folder of fits (<id>_<tag>.json + _post.h5 or _draws.npz) or a "
                     "shard folder")
-    ap.add_argument("--prior", required=True, help="the new prior file (prior_files/<name>.toml)")
+    ap.add_argument("--prior", required=True, help="the new prior file (prior_files/priors_<name>.toml)")
     ap.add_argument("--from-prior", default=None,
                     help="only fits of this prior tag (stems <id>_<TAG>[_<BANDSET>]_seed<S>)")
     ap.add_argument("--out-csv", default=None, help="the table (default reweight_<new prior>.csv "
@@ -592,7 +592,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         new_cfg = FC.load(a.prior)
-    except FC.PriorConfigError as e:
+    except FC.PriorFileError as e:
         raise SystemExit(f"REFUSED prior file: {e}")
     name = prior_name(new_cfg)
     out_csv = a.out_csv or f"reweight_{name}.csv"

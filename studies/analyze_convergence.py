@@ -58,7 +58,7 @@ def load(root):
 
 def prior_halfwidths(catalog, gal, z, cfg, n=20000, seed=1):
     """Prior p16-p84 half-width per parameter, at the galaxy's redshift (zred: free-z prior),
-    under cfg (read_prior_file.PriorConfig: the prior the fits were made with)."""
+    under cfg (read_prior_file.PriorFile: the prior the fits were made with)."""
     from minerva_nss.fit.build_model import build
     from minerva_nss.fit.read_photometry import read_photometry
     phot = read_photometry(catalog, [gal])[0]
@@ -129,8 +129,8 @@ def main():
         for g in gals:
             run0 = next(r for (gg, *_), v in groups.items() if gg == g for r in v)
             try:
-                cfg = read_prior_file.config_for_fit(run0, a.priors, what=f"galaxy {g}'s fits")
-            except read_prior_file.PriorConfigError as e:
+                cfg = read_prior_file.prior_file_for_fit(run0, a.priors, what=f"galaxy {g}'s fits")
+            except read_prior_file.PriorFileError as e:
                 raise SystemExit(f"REFUSED: {e} (or use --no-prior)")
             ph = prior_halfwidths(a.catalog, g, zref[g], cfg)
             ref = st[(g, kref, 1000, "std")] if (g, kref, 1000, "std") in st else st[

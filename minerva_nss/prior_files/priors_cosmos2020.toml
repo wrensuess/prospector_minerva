@@ -1,6 +1,6 @@
-# CANDIDATE, not adopted: the COSMOS2020 (Weaver+23) mass prior,
-# flat in log M below 10^9; uniform z as in production. Only logmass differs from production.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/cosmos2020_flat_below_1e9.toml --diff minerva_nss/prior_files/production.toml [--plot p.png]
+# CANDIDATE, not adopted: the COSMOS2020 (Weaver+23) mass function
+# as the mass prior; uniform z as in production. Only logmass differs from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_cosmos2020.toml --diff minerva_nss/prior_files/priors_production.toml [--plot p.png]
 
 [redshift]
 zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
@@ -10,9 +10,10 @@ zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "cosmos2020", flat_below = 9.0 }
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "cosmos2020" }
 #   log10 formed stellar mass; COSMOS2020 (Weaver+23) mass function at the galaxy's z,
-#   held at z 0.35 below z 0.35 and at z 7 above z 7, above 10^9; flat in log M below it
+#   held at z 0.35 below z 0.35 and at z 7 above z 7; its low-mass slope carried on
+#   down to 10^6
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }

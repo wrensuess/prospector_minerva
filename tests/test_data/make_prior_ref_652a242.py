@@ -1,5 +1,5 @@
 """Generator of test_data/prior_ref_production_652a242.npz, the stored reference that
-test_read_prior_file.py holds prior_files/prod_20261116.toml to (the production prior until
+test_read_prior_file.py holds prior_files/priors_prod_20261116.toml to (the production prior until
 2026-12-15).
 
 It ran ONCE against the code before prior files existed (commit 652a242, exported with

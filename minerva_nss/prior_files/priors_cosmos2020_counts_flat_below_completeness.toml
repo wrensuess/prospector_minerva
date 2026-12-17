@@ -1,19 +1,23 @@
-# Legacy: the production prior of 2026-11-16 to 2026-12-15, the Leja+20 mass function at every
-# mass; every fit tagged "production" in that time used it. Not for new fits. Only logmass
-# differs from production.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/prod_20261116.toml --diff minerva_nss/prior_files/production.toml
+# CANDIDATE, not adopted: the COSMOS2020 (Weaver+23) mass prior,
+# flat in log M below its completeness limit, and redshift weighted by the number of galaxies at
+# each z (zred "galaxy_counts"). Only zred and logmass differ from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_cosmos2020_counts_flat_below_completeness.toml --diff minerva_nss/prior_files/priors_production.toml [--plot p.png]
 
 [redshift]
-zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
+zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }  # emulator range is 0.01–15
+#   p(z) ∝ comoving volume at z × number of galaxies per volume in the mass range,
+#   from the logmass mass function; high z is less likely because there are fewer
+#   galaxies (the mass function is held at z 7 above z 7)
 #  or  zred = { fixed = 2.31 }                              every galaxy at this z
 #  or  zred = { fixed = "catalog", column = "z_spec" }      each galaxy at its catalogue spec-z
 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20" }
-#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at its
-#   z = 0.2 / z = 3 forms outside 0.2–3). Top-hat in log M:  prior = "uniform"
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "cosmos2020", flat_below = "completeness" }
+#   log10 formed stellar mass; COSMOS2020 (Weaver+23) mass function at the galaxy's z,
+#   held at z 0.35 below z 0.35 and at z 7 above z 7; flat below its completeness
+#   limit (10^8 at z 0.35, 10^9 at z 3)
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }

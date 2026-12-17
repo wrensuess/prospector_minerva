@@ -1,24 +1,30 @@
-# CANDIDATE, not adopted: prod_20261116.toml (the Leja+20 mass prior at every mass) with
-# [α/Fe] free, uniform over the emulator's range. afe and logmass differ from production.
-#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/afe_free.toml --diff minerva_nss/prior_files/production.toml
+# CANDIDATE, not adopted: the Leja+20 mass prior made flat in
+# log M below Leja+20's completeness limit, and redshift weighted by the number of galaxies at
+# each z (zred "galaxy_counts"). Only zred and logmass differ from production.
+#   python -m minerva_nss.priors.show_prior minerva_nss/prior_files/priors_leja20_counts_flat_below_completeness.toml --diff minerva_nss/prior_files/priors_production.toml [--plot p.png]
 
 [redshift]
-zred = { prior = "uniform", bounds = [0.001, 15.0] }        # emulator range is 0.01–15
+zred = { prior = "galaxy_counts", bounds = [0.001, 15.0] }  # emulator range is 0.01–15
+#   p(z) ∝ comoving volume at z × number of galaxies per volume in the mass range,
+#   from the logmass mass function; that is held at z 3 above z 3, so there p(z)
+#   falls only as the volume per unit z does
 #  or  zred = { fixed = 2.31 }                              every galaxy at this z
 #  or  zred = { fixed = "catalog", column = "z_spec" }      each galaxy at its catalogue spec-z
 
 [stars]
 # Chained priors (Prospector-beta): mass depends on redshift, metallicity on mass,
 # and the SFH on redshift and mass.
-logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20" }
-#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at its
-#   z = 0.2 / z = 3 forms outside 0.2–3). Top-hat in log M:  prior = "uniform"
+logmass = { prior = "mass_function", bounds = [6.0, 12.5], mass_function = "leja20", flat_below = "completeness" }
+#   log10 formed stellar mass; Leja+20 mass function at the galaxy's z (held at z 0.2
+#   below z 0.2 and at z 3 above z 3) above its completeness limit, the mass down to
+#   which Leja+20 measured it (10^8.6 at z 0.2, 10^9.1 at z 1, 10^10.15 at z 3);
+#   flat in log M below it
 logzsol = { prior = "mass_metallicity", bounds = [-1.98, 0.19] }
 #   normal around the Gallazzi+05 median Z at that mass, width P84 − P16
 logsfr_ratios = { prior = "sfh_continuity", bounds = [-5.0, 5.0], t_scale = 0.3 }
 #   all 9 ratios: Student-t around the ratios Prospector-beta expects at (z, M), truncated
 #   at the bounds (symmetric); the emulator clips them to ±4
-afe = { prior = "uniform", bounds = [-0.2, 0.6] }           # [α/Fe], free over the emulator's range (production: fixed = 0.0)
+afe = { fixed = 0.0 }                                       # [α/Fe]; to free it: prior = "uniform", bounds = [-0.2, 0.6]
 
 [dust]
 # attenuation

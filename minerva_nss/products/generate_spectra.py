@@ -12,7 +12,7 @@ script on that list to catch up (any node, preemptable or not).
 Model: E-FSPS SpecModel with the stellar library the w256 photometric emulator was trained on
 (c3k_hr-mist-afe, E-FSPS commit cc1b132), configured like the emulator's inputs: every
 emulator input free except those the FIT's prior fixes, at the fit's values (read from the
-prior stored with the fit, read_prior_file.config_for_fit; production: afe 0, gas_logno 0,
+prior stored with the fit, read_prior_file.prior_file_for_fit; production: afe 0, gas_logno 0,
 gas_logco 0, eline_sigma 100 km/s). One process serves galaxies with the same fixed values
 (normally all of a run); a galaxy whose prior fixes other values is refused (FAILED) and needs
 its own process. Fits made before prior files existed store no prior and need --priors FILE.
@@ -146,7 +146,7 @@ def fit_fixed(path, priors=None):
     from minerva_nss.priors import read_prior_file
     with h5py.File(path, "r") as f:
         summary = json.loads(f["fit"].attrs["summary_json"])
-    cfg = read_prior_file.config_for_fit(summary, priors, what=path)
+    cfg = read_prior_file.prior_file_for_fit(summary, priors, what=path)
     return {k: float(v) for k, v in cfg.fixed_emulator_values().items()}
 
 
